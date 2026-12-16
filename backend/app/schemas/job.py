@@ -1,0 +1,139 @@
+from datetime import date, datetime
+from typing import List, Optional
+from pydantic import BaseModel, Field
+
+
+class JobCreate(BaseModel):
+    job_number: str = Field(..., min_length=1, max_length=64)
+    serial_number: str = Field(..., min_length=1, max_length=64)
+    tool_name: str = Field(..., min_length=1, max_length=200)
+    tool_number: Optional[str] = None
+    description: Optional[str] = None
+    customer_name: Optional[str] = None
+    project_name: Optional[str] = None
+    operation_type: str = "General machining"
+    required_hours: float = Field(..., gt=0)
+    setup_hours: float = Field(0.0, ge=0)
+    assigned_machine_id: Optional[int] = None
+    compatible_machine_ids: List[int] = Field(default_factory=list)
+    priority: str = "NORMAL"
+    planned_start_at: Optional[datetime] = None
+    planned_completion_at: Optional[datetime] = None
+    delivery_deadline: Optional[datetime] = None
+    assigned_operator_id: Optional[int] = None
+    notes: Optional[str] = None
+
+
+class JobUpdate(BaseModel):
+    tool_name: Optional[str] = None
+    tool_number: Optional[str] = None
+    description: Optional[str] = None
+    customer_name: Optional[str] = None
+    project_name: Optional[str] = None
+    operation_type: Optional[str] = None
+    required_hours: Optional[float] = Field(None, gt=0)
+    setup_hours: Optional[float] = Field(None, ge=0)
+    assigned_machine_id: Optional[int] = None
+    compatible_machine_ids: Optional[List[int]] = None
+    priority: Optional[str] = None
+    planned_start_at: Optional[datetime] = None
+    planned_completion_at: Optional[datetime] = None
+    delivery_deadline: Optional[datetime] = None
+    assigned_operator_id: Optional[int] = None
+    notes: Optional[str] = None
+
+
+class JobOut(BaseModel):
+    id: int
+    job_number: str
+    serial_number: str
+    tool_name: str
+    tool_number: Optional[str] = None
+    description: Optional[str] = None
+    customer_name: Optional[str] = None
+    project_name: Optional[str] = None
+    operation_type: str
+    required_hours: float
+    completed_hours: float
+    remaining_hours: float
+    setup_hours: float
+    progress_pct: float
+    is_overrun: bool
+    overrun_hours: float
+    assigned_machine_id: Optional[int] = None
+    assigned_machine_code: Optional[str] = None
+    assigned_machine_name: Optional[str] = None
+    compatible_machine_ids: List[int]
+    assigned_operator_id: Optional[int] = None
+    assigned_operator_name: Optional[str] = None
+    priority: str
+    status: str
+    awaiting_resume: bool
+    is_urgent: bool
+    planned_start_at: Optional[datetime] = None
+    planned_completion_at: Optional[datetime] = None
+    actual_start_at: Optional[datetime] = None
+    actual_completion_at: Optional[datetime] = None
+    delivery_deadline: Optional[datetime] = None
+    notes: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class JobStartRequest(BaseModel):
+    machine_id: Optional[int] = None
+    setup_hours: float = Field(0.0, ge=0)
+    notes: Optional[str] = None
+
+
+class JobProgressRequest(BaseModel):
+    hours_delta: float
+    work_date: Optional[date] = None
+    is_correction: bool = False
+    reason: Optional[str] = None
+
+
+class JobPauseRequest(BaseModel):
+    pause_reason: str = Field(..., min_length=2)
+    safe_stop_confirmed: bool
+    hours_completed_delta: float = Field(0.0, ge=0)
+
+
+class JobResumeRequest(BaseModel):
+    operator_confirmed: bool
+    notes: Optional[str] = None
+
+
+class JobCompleteRequest(BaseModel):
+    final_hours_delta: float = Field(0.0, ge=0)
+    notes: Optional[str] = None
+
+
+class JobCancelRequest(BaseModel):
+    reason: str = Field(..., min_length=2)
+
+
+class UrgentJobInsertRequest(BaseModel):
+    machine_id: int
+    existing_job_id: Optional[int] = None
+    job_number: Optional[str] = None
+    serial_number: Optional[str] = None
+    tool_name: Optional[str] = None
+    tool_number: Optional[str] = None
+    operation_type: str = "Urgent machining"
+    required_hours: Optional[float] = Field(None, gt=0)
+    setup_hours: float = Field(0.5, ge=0)
+    reason: str = Field(..., min_length=2)
+    safe_stop_confirmed: bool = False
+    running_job_completed_delta_hours: float = Field(0.0, ge=0)
+    delivery_deadline: Optional[datetime] = None
+    preview_only: bool = True
+    auto_start_urgent: bool = False
+
+
+class BreakdownReportRequest(BaseModel):
+    machine_id: int
+    downtime_type: str = "BREAKDOWN"
+    reason: str = Field(..., min_length=2)
+    estimated_duration_minutes: int = Field(0, ge=0)
+

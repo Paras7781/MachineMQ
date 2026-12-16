@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: machinaiq-dev-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-machinaiq}
+      POSTGRES_USER: ${POSTGRES_USER:-machinaiq}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-machinaiq_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-machinaiq} -d ${POSTGRES_DB:-machinaiq}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: machinaiq-dev-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-machinaiq}:${POSTGRES_PASSWORD:-machinaiq_dev_password}@postgres:5432/${POSTGRES_DB:-machinaiq}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-me-in-production-at-least-32-chars}
+      COMPANY_TIMEZONE: ${COMPANY_TIMEZONE:-Asia/Kolkata}
+      OPENAPI_ENABLED: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./storage:/app/storage
+      - ./reference:/app/reference:ro
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: machinaiq-dev-web
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  pg_dev_data:
+

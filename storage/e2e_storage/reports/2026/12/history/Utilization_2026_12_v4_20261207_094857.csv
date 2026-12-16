@@ -1,0 +1,7 @@
+﻿Machine,Machine Name,Category,Specifications,Monthly Available Hours,Planned Hours,Actual Hours,Balance Hours,Utilization (%),Actual Utilization (%)
+M1,Okoma 1,Finish machining,"3-Axis VMC, 15000 RPM",594.00,24.00,0.00,570.00,4.04,0.00
+M2,Okoma 2,Finish machining,"3-Axis VMC, 15000 RPM",594.00,24.00,35.00,570.00,4.04,5.89
+M3,SNK,Rough machining,Double Column Machining Center,594.00,24.00,0.00,570.00,4.04,0.00
+M4,Nicolus,Pad/block machining,Bed Type Milling Machine,594.00,12.00,0.00,582.00,2.02,0.00
+M5,Hardford,Pad/block machining,Vertical Machining Center,594.00,12.00,0.00,582.00,2.02,0.00
+OVERALL,All Active Machines,All Categories,,2970.00,96.00,35.00,2874.00,3.23,1.18

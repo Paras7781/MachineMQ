@@ -1,0 +1,76 @@
+{
+  "steps": {
+    "Step 1 - Login & Navigation": "PASS",
+    "Step 2 - Empty Database": "PASS",
+    "Step 3 - Add 5 Machines (98h/d, 2450h/mo)": "PASS",
+    "Step 4 - Add 5 Jobs & 330h Allocation (13.47%)": "PASS",
+    "Step 5 - Capacity Checker (80h Feasible & Shortage Warning)": "PASS",
+    "Step 6 - Production Planning & Overload Prevention": "PASS",
+    "Step 7 - Live Production, Timer, Pause/Resume & Reload": "PASS",
+    "Step 8 - Urgent Interruption (50h + 5h = 55h)": "PASS",
+    "Step 9 - Breakdown & Maintenance (No Double-Count)": "PASS",
+    "Step 10 - Machine Utilization (Daily/Weekly/Monthly)": "PASS",
+    "Step 11 - Dynamic Excel & CSV Reports": "PASS",
+    "Step 12 - Two Side-by-Side Browsers, SSE Sync & RBAC": "PASS",
+    "Step 13 - All 15 Pages & Mobile Responsiveness": "PASS",
+    "Step 14 - Persistence, Recovery & Backend Restart": "PASS"
+  },
+  "calculations": {
+    "Step 3 Capacity": {
+      "expected_daily_h": 98,
+      "expected_monthly_h": 2450,
+      "actual_text_verified": "98h / 2450h (M1=550h..M5=400h)"
+    },
+    "Step 4 Dashboard": {
+      "expected": {
+        "total_h": 2450,
+        "allocated_h": 330,
+        "available_h": 2120,
+        "planned_util_pct": "13.47%"
+      },
+      "actual": "2450h / 330h / 2120h / 13.47%"
+    },
+    "Step 8 Mandatory Urgent": {
+      "tool_b_h": 50,
+      "urgent_h": 5,
+      "combined_h": 55
+    },
+    "Step 9 Overlap Union": {
+      "gross_h": 22,
+      "breakdown_only_net_h": 18,
+      "breakdown_plus_overlapping_maintenance_union_h": 6.0,
+      "net_after_overlap_h": 16
+    }
+  },
+  "errors": [],
+  "downloads": {
+    "v1_tool_a_req": 40,
+    "v2_tool_a_req": 45,
+    "xlsx_path": "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\downloads\\v2_Master_Schedule.xlsx",
+    "csv_path": "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\downloads\\v1_Monthly_Planning.csv"
+  },
+  "screenshots": [
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\01_login.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\02_empty_dashboard.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\03_machines_added.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\03b_capacity_dashboard_2450h.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\04_jobs_330h_13_47pct.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\05a_capacity_checker_shortage.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\05b_capacity_checker_feasible.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\06_planning_overload_blocked.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\07_live_timer_and_10h_progress.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\08a_urgent_preview.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\08b_urgent_and_original_completed.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\09a_breakdown_4h_net_18h.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\09_breakdown_and_overlap_union_16h.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\10_utilization_monthly.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\11_reports_downloads_verified.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\12a_browser1_admin_jobs.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\12b_browser2_operator_sse_sync.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\13_mobile_capacity_dashboard.png",
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\screenshots\\14_final_dashboard_after_restart.png"
+  ],
+  "video_files": [
+    "C:\\Users\\choug\\OneDrive\\Desktop\\MachinaIQ\\storage\\live_demo_unified_demo_3\\video\\page@22622b37bd60bbe2d1cdcb3aed5e1a93.webm"
+  ]
+}

@@ -1,0 +1,486 @@
+import calendar
+from datetime import date, datetime, timedelta
+from typing import List, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.security import AuthenticatedUser, require_permission
+from app.models.job import (
+    DailyMachineAllocation,
+    JobMachineCompatibility,
+    JobStatusHistory,
+    MachineJobQueue,
+    ToolJob,
+)
+from app.models.machine import Machine
+from app.scheduling.calculations import (
+    compute_balance_minutes,
+    compute_utilization_pct,
+    get_machine_period_summary,
+    hours_to_minutes,
+    minutes_to_hours,
+)
+from app.scheduling.capacity_checker import evaluate_new_job_capacity
+from app.scheduling.engine import upsert_daily_allocation
+from app.services.audit_service import record_audit
+from app.services.realtime_service import emit_realtime_event
+from app.services.report_queue_service import enqueue_report_regeneration
+
+router = APIRouter(prefix="/capacity", tags=["Capacity Planning First"])
+
+
+class CapacityCheckRequest(BaseModel):
+    tool_name: str = Field(..., min_length=1, max_length=200)
+    required_hours: float = Field(..., gt=0)
+    setup_hours: float = Field(0.0, ge=0)
+    required_specifications: Optional[str] = None
+    category_id: Optional[int] = None
+    compatible_machine_ids: List[int] = Field(default_factory=list)
+    earliest_start_date: date
+    delivery_deadline: date
+    priority: str = "NORMAL"
+
+
+class ProposedAllocationItem(BaseModel):
+    allocation_date: date
+    hours: float = Field(..., gt=0)
+
+
+class AcceptCheckedJobRequest(BaseModel):
+    job_number: Optional[str] = None
+    serial_number: Optional[str] = None
+    tool_name: str = Field(..., min_length=1, max_length=200)
+    operation_type: str = "General machining"
+    required_hours: float = Field(..., gt=0)
+    setup_hours: float = Field(0.0, ge=0)
+    machine_id: int
+    compatible_machine_ids: List[int] = Field(default_factory=list)
+    delivery_deadline: date
+    priority: str = "NORMAL"
+    allocations: List[ProposedAllocationItem] = Field(default_factory=list)
+    allow_overload: bool = False
+    overload_reason: Optional[str] = None
+
+
+def _resolve_period_dates(
+    period: str,
+    today: date,
+    year: Optional[int],
+    month: Optional[int],
+    start_date: Optional[date],
+    end_date: Optional[date],
+) -> tuple[date, date]:
+    p = period.lower()
+    if p == "daily":
+        d = start_date or today
+        return d, d
+    if p == "weekly":
+        s = start_date or (today - timedelta(days=today.weekday()))
+        return s, s + timedelta(days=6)
+    if p == "custom" and start_date and end_date:
+        if end_date < start_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="end_date must be >= start_date")
+        if (end_date - start_date).days > 180:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Custom range limited to 180 days")
+        return start_date, end_date
+    # Default monthly
+    yr = year or today.year
+    mo = month or today.month
+    days_in_mo = calendar.monthrange(yr, mo)[1]
+    return date(yr, mo, 1), date(yr, mo, days_in_mo)
+
+
+@router.get("/dashboard")
+def get_capacity_dashboard(
+    period: str = Query("monthly"),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    current_user: AuthenticatedUser = Depends(require_permission("dashboard:view")),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    tz = ZoneInfo(settings.COMPANY_TIMEZONE)
+    today = datetime.now(tz).date()
+
+    s_date, e_date = _resolve_period_dates(period, today, year, month, start_date, end_date)
+    week_start = today - timedelta(days=today.weekday())
+    week_end = week_start + timedelta(days=6)
+    mo_yr = year or s_date.year
+    mo_mo = month or s_date.month
+    mo_start = date(mo_yr, mo_mo, 1)
+    mo_end = date(mo_yr, mo_mo, calendar.monthrange(mo_yr, mo_mo)[1])
+
+    machines = (
+        db.scalars(
+            select(Machine)
+            .options(joinedload(Machine.category), joinedload(Machine.capabilities))
+            .where(Machine.is_active.is_(True))
+            .order_by(Machine.sort_order, Machine.machine_code)
+        )
+        .unique()
+        .all()
+    )
+
+    jobs = (
+        db.scalars(
+            select(ToolJob)
+            .options(joinedload(ToolJob.assigned_machine))
+            .where(ToolJob.status != "CANCELLED")
+        )
+        .unique()
+        .all()
+    )
+
+    period_summaries = [get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE) for m in machines]
+    daily_summaries = [get_machine_period_summary(db, m, today, today, settings.COMPANY_TIMEZONE) for m in machines]
+    weekly_summaries = [get_machine_period_summary(db, m, week_start, week_end, settings.COMPANY_TIMEZONE) for m in machines]
+    monthly_summaries = [get_machine_period_summary(db, m, mo_start, mo_end, settings.COMPANY_TIMEZONE) for m in machines]
+
+    total_daily_net_m = sum(s["available_minutes"] for s in daily_summaries)
+    total_weekly_net_m = sum(s["available_minutes"] for s in weekly_summaries)
+    total_monthly_net_m = sum(s["available_minutes"] for s in monthly_summaries)
+
+    gross_m = sum(s["gross_minutes"] for s in period_summaries)
+    unavail_m = sum(s["unavailable_minutes"] for s in period_summaries)
+    net_m = sum(s["available_minutes"] for s in period_summaries)
+    alloc_m = sum(s["planned_minutes"] for s in period_summaries)
+    prod_m = sum(s["actual_minutes"] for s in period_summaries)
+    unalloc_m = compute_balance_minutes(net_m, alloc_m)
+
+    # Remaining job workload (strictly separate from unallocated machine capacity!)
+    remaining_workload_m = sum(j.remaining_minutes for j in jobs if j.status != "COMPLETED")
+
+    planned_util = compute_utilization_pct(alloc_m, net_m)
+    actual_util = compute_utilization_pct(prod_m, net_m)
+
+    # Upcoming queued job per machine
+    q_rows = (
+        db.scalars(
+            select(MachineJobQueue)
+            .options(joinedload(MachineJobQueue.job))
+            .order_by(MachineJobQueue.queue_position)
+        )
+        .unique()
+        .all()
+    )
+    next_job_by_machine: dict[int, ToolJob] = {}
+    for q in q_rows:
+        if q.machine_id not in next_job_by_machine and q.job and q.job.status not in ("COMPLETED", "CANCELLED"):
+            next_job_by_machine[q.machine_id] = q.job
+
+    machine_rows = []
+    overloaded_machines = []
+    underutilized_machines = []
+    for s in period_summaries:
+        nxt = next_job_by_machine.get(s["machine_id"])
+        row = {
+            "machine_id": s["machine_id"],
+            "machine_code": s["machine_code"],
+            "machine_name": s["machine_name"],
+            "category_name": s["category_name"],
+            "operational_status": s["operational_status"],
+            "daily_configured_hours": s["daily_configured_hours"],
+            "working_days": s["working_days"],
+            "gross_hours": s["gross_hours"],
+            "downtime_hours": s["downtime_hours"],
+            "maintenance_hours": s["maintenance_hours"],
+            "breakdown_hours": s["breakdown_hours"],
+            "unavailable_hours": s["unavailable_hours"],
+            "net_capacity_hours": s["net_capacity_hours"],
+            "allocated_hours": s["planned_hours"],
+            "confirmed_productive_hours": s["actual_hours"],
+            "unallocated_hours": s["unallocated_hours"],
+            "planned_utilization_pct": s["planned_utilization_pct"],
+            "actual_utilization_pct": s["actual_utilization_pct"],
+            "capacity_status": s["capacity_status"],
+            "upcoming_job": (
+                {
+                    "id": nxt.id,
+                    "job_number": nxt.job_number,
+                    "tool_name": nxt.tool_name,
+                    "remaining_hours": minutes_to_hours(nxt.remaining_minutes),
+                }
+                if nxt
+                else None
+            ),
+        }
+        machine_rows.append(row)
+        if s["balance_minutes"] < 0:
+            overloaded_machines.append(row)
+        elif s["available_minutes"] > 0 and (s["planned_utilization_pct"] or 0.0) < 50.0:
+            underutilized_machines.append(row)
+
+    # Day-by-day series across selected period
+    daily_series = []
+    if period_summaries:
+        num_d = len(period_summaries[0]["daily"])
+        for i in range(num_d):
+            d_obj = period_summaries[0]["daily"][i].target_date
+            daily_series.append(
+                {
+                    "date": d_obj.isoformat(),
+                    "gross_hours": round(sum(minutes_to_hours(ms["daily"][i].gross_minutes) for ms in period_summaries), 2),
+                    "net_capacity_hours": round(sum(minutes_to_hours(ms["daily"][i].available_minutes) for ms in period_summaries), 2),
+                    "allocated_hours": round(sum(minutes_to_hours(ms["daily"][i].planned_minutes) for ms in period_summaries), 2),
+                    "confirmed_productive_hours": round(sum(minutes_to_hours(ms["daily"][i].actual_minutes) for ms in period_summaries), 2),
+                }
+            )
+
+    # Estimated completion dates for active/scheduled/paused jobs
+    est_completions = []
+    for j in sorted([x for x in jobs if x.status != "COMPLETED"], key=lambda x: (not x.is_urgent, x.id))[:15]:
+        est_dt = j.planned_completion_at
+        if not est_dt and j.assigned_machine:
+            cap_per_day = max(60, j.assigned_machine.daily_available_minutes)
+            est_days = max(1, (j.remaining_minutes + cap_per_day - 1) // cap_per_day)
+            est_dt = datetime.combine(today + timedelta(days=est_days), datetime.min.time(), tzinfo=tz)
+        est_completions.append(
+            {
+                "job_id": j.id,
+                "job_number": j.job_number,
+                "tool_name": j.tool_name,
+                "machine_code": j.assigned_machine.machine_code if j.assigned_machine else None,
+                "status": j.status,
+                "priority": j.priority,
+                "remaining_workload_hours": minutes_to_hours(j.remaining_minutes),
+                "estimated_completion_date": est_dt.date().isoformat() if est_dt else None,
+                "delivery_deadline": j.delivery_deadline.date().isoformat() if j.delivery_deadline else None,
+            }
+        )
+
+    return {
+        "period": period,
+        "start_date": s_date.isoformat(),
+        "end_date": e_date.isoformat(),
+        "summary": {
+            "total_daily_capacity_hours": minutes_to_hours(total_daily_net_m),
+            "total_weekly_capacity_hours": minutes_to_hours(total_weekly_net_m),
+            "total_monthly_capacity_hours": minutes_to_hours(total_monthly_net_m),
+            "gross_capacity_hours": minutes_to_hours(gross_m),
+            "unavailable_hours": minutes_to_hours(unavail_m),
+            "net_available_capacity_hours": minutes_to_hours(net_m),
+            "allocated_machining_hours": minutes_to_hours(alloc_m),
+            "confirmed_productive_hours": minutes_to_hours(prod_m),
+            "remaining_job_workload_hours": minutes_to_hours(remaining_workload_m),
+            "unallocated_capacity_hours": minutes_to_hours(unalloc_m),
+            "planned_utilization_pct": planned_util,
+            "actual_utilization_pct": actual_util,
+            "overall_utilization_pct": planned_util,
+            "overloaded_machines_count": len(overloaded_machines),
+            "underutilized_machines_count": len(underutilized_machines),
+        },
+        "machine_capacity_rows": machine_rows,
+        "overloaded_machines": overloaded_machines,
+        "underutilized_machines": underutilized_machines,
+        "estimated_job_completions": est_completions,
+        "daily_capacity_series": daily_series,
+    }
+
+
+@router.get("/machines")
+def get_machine_wise_capacity(
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    machine_id: Optional[int] = Query(None),
+    current_user: AuthenticatedUser = Depends(require_permission("machines:view")),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    tz = ZoneInfo(settings.COMPANY_TIMEZONE)
+    today = datetime.now(tz).date()
+    s_date, e_date = _resolve_period_dates(
+        "custom" if start_date and end_date else "monthly",
+        today,
+        year,
+        month,
+        start_date,
+        end_date,
+    )
+
+    m_stmt = (
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(Machine.is_active.is_(True))
+        .order_by(Machine.sort_order, Machine.machine_code)
+    )
+    if machine_id is not None:
+        m_stmt = m_stmt.where(Machine.id == machine_id)
+    machines = db.scalars(m_stmt).unique().all()
+
+    out = []
+    for m in machines:
+        s = get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE)
+        q_rows = (
+            db.scalars(
+                select(MachineJobQueue)
+                .options(joinedload(MachineJobQueue.job))
+                .where(MachineJobQueue.machine_id == m.id)
+                .order_by(MachineJobQueue.queue_position)
+            )
+            .unique()
+            .all()
+        )
+        upcoming = [
+            {
+                "job_id": q.job.id,
+                "job_number": q.job.job_number,
+                "tool_name": q.job.tool_name,
+                "status": q.job.status,
+                "priority": q.job.priority,
+                "remaining_hours": minutes_to_hours(q.job.remaining_minutes),
+            }
+            for q in q_rows
+            if q.job and q.job.status not in ("COMPLETED", "CANCELLED")
+        ]
+        out.append(
+            {
+                **{k: v for k, v in s.items() if k != "daily"},
+                "upcoming_jobs": upcoming,
+                "date_calendar": [
+                    {
+                        "date": d.target_date.isoformat(),
+                        "gross_hours": minutes_to_hours(d.gross_minutes),
+                        "downtime_hours": minutes_to_hours(d.downtime_minutes),
+                        "maintenance_hours": minutes_to_hours(d.maintenance_minutes),
+                        "breakdown_hours": minutes_to_hours(d.breakdown_minutes),
+                        "net_capacity_hours": minutes_to_hours(d.available_minutes),
+                        "allocated_hours": minutes_to_hours(d.planned_minutes),
+                        "confirmed_productive_hours": minutes_to_hours(d.actual_minutes),
+                        "unallocated_hours": minutes_to_hours(d.balance_minutes),
+                        "planned_utilization_pct": d.planned_utilization_pct,
+                        "actual_utilization_pct": d.actual_utilization_pct,
+                        "capacity_status": d.capacity_status,
+                        "is_holiday": d.is_holiday,
+                        "holiday_name": d.holiday_name,
+                    }
+                    for d in s["daily"]
+                ],
+            }
+        )
+    return {"start_date": s_date.isoformat(), "end_date": e_date.isoformat(), "machines": out}
+
+
+@router.post("/checker/evaluate")
+def evaluate_capacity_for_new_job(
+    payload: CapacityCheckRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("planning:view")),
+    db: Session = Depends(get_db),
+):
+    if payload.delivery_deadline < payload.earliest_start_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Delivery deadline cannot be earlier than earliest start date.",
+        )
+    return evaluate_new_job_capacity(
+        db,
+        tool_name=payload.tool_name,
+        required_hours=payload.required_hours,
+        setup_hours=payload.setup_hours,
+        required_specifications=payload.required_specifications,
+        category_id=payload.category_id,
+        compatible_machine_ids=payload.compatible_machine_ids or None,
+        earliest_start_date=payload.earliest_start_date,
+        delivery_deadline=payload.delivery_deadline,
+        priority=payload.priority,
+    )
+
+
+@router.post("/checker/accept", status_code=status.HTTP_201_CREATED)
+def accept_and_schedule_checked_job(
+    payload: AcceptCheckedJobRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("jobs:create")),
+    db: Session = Depends(get_db),
+):
+    if payload.allocations and not current_user.has_permission("planning:edit"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing planning:edit permission to commit daily allocations.",
+        )
+    machine = db.get(Machine, payload.machine_id)
+    if not machine or not machine.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected machine not found or inactive")
+
+    tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
+    now_dt = datetime.now(tz)
+    gen_num = payload.job_number or f"JOB-{now_dt.strftime('%Y%m%d%H%M%S')}"
+    if db.scalar(select(ToolJob).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job number {gen_num} already exists")
+
+    req_mins = hours_to_minutes(payload.required_hours)
+    setup_mins = hours_to_minutes(payload.setup_hours)
+    deadline_dt = datetime.combine(payload.delivery_deadline, datetime.max.time().replace(microsecond=0), tzinfo=tz)
+
+    job = ToolJob(
+        company_id=current_user.company_id,
+        job_number=gen_num,
+        serial_number=payload.serial_number or gen_num,
+        tool_name=payload.tool_name,
+        operation_type=payload.operation_type,
+        required_minutes=req_mins,
+        completed_minutes=0,
+        remaining_minutes=req_mins,
+        setup_minutes=setup_mins,
+        assigned_machine_id=machine.id,
+        priority=payload.priority,
+        status="SCHEDULED",
+        is_urgent=payload.priority == "URGENT",
+        delivery_deadline=deadline_dt,
+        created_by_id=current_user.id,
+        notes="Created and confirmed via New Job Capacity Checker",
+    )
+    db.add(job)
+    db.flush()
+
+    compat_ids = set(payload.compatible_machine_ids) | {machine.id}
+    for mid in compat_ids:
+        db.add(JobMachineCompatibility(job_id=job.id, machine_id=mid))
+
+    max_pos = db.scalar(
+        select(func.coalesce(func.max(MachineJobQueue.queue_position), 0)).where(
+            MachineJobQueue.machine_id == machine.id
+        )
+    )
+    db.add(MachineJobQueue(machine_id=machine.id, job_id=job.id, queue_position=(max_pos or 0) + 1))
+    db.add(JobStatusHistory(job_id=job.id, from_status=None, to_status="SCHEDULED", changed_by_id=current_user.id, reason="Accepted via Capacity Checker"))
+    record_audit(
+        db,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        action="CAPACITY_CHECKER_ACCEPT_JOB",
+        entity_type="tool_job",
+        entity_id=job.id,
+        updated_values={"job_number": job.job_number, "machine_code": machine.machine_code, "required_hours": payload.required_hours},
+    )
+    emit_realtime_event(db, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    enqueue_report_regeneration(db, planning_year=now_dt.year, planning_month=now_dt.month, trigger_reason="capacity_checker_accept", triggered_by_id=current_user.id)
+    db.commit()
+
+    # Commit confirmed daily allocations using existing validated scheduling service
+    for alloc in payload.allocations:
+        upsert_daily_allocation(
+            db,
+            machine_id=machine.id,
+            job_id=job.id,
+            allocation_date=alloc.allocation_date,
+            planned_hours=alloc.hours,
+            actor=current_user,
+            allow_overload=payload.allow_overload,
+            overload_reason=payload.overload_reason,
+        )
+
+    return {
+        "job_id": job.id,
+        "job_number": job.job_number,
+        "machine_code": machine.machine_code,
+        "allocations_created": len(payload.allocations),
+    }

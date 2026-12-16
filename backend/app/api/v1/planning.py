@@ -1,0 +1,398 @@
+import calendar
+from datetime import date, datetime, timedelta
+from typing import Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.security import AuthenticatedUser, require_permission
+from app.models.calendar import Holiday, MachineDowntime
+from app.models.job import (
+    DailyMachineAllocation,
+    JobScheduleSegment,
+    MachineJobQueue,
+    ToolJob,
+)
+from app.models.machine import Machine
+from app.scheduling.calculations import get_machine_monthly_summary, minutes_to_hours
+from app.scheduling.engine import upsert_daily_allocation
+from app.schemas.planning import (
+    BulkAllocationRequest,
+    DailyAllocationUpsertRequest,
+    QueueReorderRequest,
+    SegmentRescheduleRequest,
+)
+from app.services.audit_service import record_audit
+from app.services.realtime_service import emit_realtime_event
+from app.services.report_queue_service import enqueue_report_regeneration
+
+router = APIRouter(prefix="/planning", tags=["Production Planning & Gantt"])
+
+
+@router.get("/monthly")
+def get_monthly_planning_matrix(
+    year: int = Query(..., ge=2020, le=2100),
+    month: int = Query(..., ge=1, le=12),
+    machine_id: Optional[int] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    priority: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    current_user: AuthenticatedUser = Depends(require_permission("planning:view")),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    num_days = calendar.monthrange(year, month)[1]
+    dates = [date(year, month, d) for d in range(1, num_days + 1)]
+
+    m_stmt = (
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(Machine.is_active.is_(True))
+        .order_by(Machine.sort_order, Machine.machine_code)
+    )
+    if machine_id is not None:
+        m_stmt = m_stmt.where(Machine.id == machine_id)
+    machines = db.scalars(m_stmt).unique().all()
+
+    j_stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.status != "CANCELLED")
+    if status_filter:
+        j_stmt = j_stmt.where(ToolJob.status == status_filter)
+    if priority:
+        j_stmt = j_stmt.where(ToolJob.priority == priority)
+    if machine_id is not None:
+        j_stmt = j_stmt.where(ToolJob.assigned_machine_id == machine_id)
+    if search:
+        pat = f"%{search.strip()}%"
+        j_stmt = j_stmt.where(
+            ToolJob.tool_name.ilike(pat) | ToolJob.job_number.ilike(pat) | ToolJob.serial_number.ilike(pat)
+        )
+    jobs = db.scalars(j_stmt.order_by(ToolJob.is_urgent.desc(), ToolJob.serial_number, ToolJob.id)).unique().all()
+
+    allocations = db.scalars(
+        select(DailyMachineAllocation).where(
+            DailyMachineAllocation.allocation_date >= dates[0],
+            DailyMachineAllocation.allocation_date <= dates[-1],
+        )
+    ).all()
+    alloc_lookup: Dict[str, float] = {}
+    for a in allocations:
+        alloc_lookup[f"{a.job_id}:{a.machine_id}:{a.allocation_date.isoformat()}"] = minutes_to_hours(a.planned_minutes)
+
+    daily_machine_totals: List[Dict] = []
+    for m in machines:
+        m_sum = get_machine_monthly_summary(db, m, year, month, settings.COMPANY_TIMEZONE)
+        for d_res in m_sum["daily"]:
+            daily_machine_totals.append(
+                {
+                    "date": d_res.target_date.isoformat(),
+                    "machine_id": m.id,
+                    "machine_code": m.machine_code,
+                    "available_hours": minutes_to_hours(d_res.available_minutes),
+                    "planned_hours": minutes_to_hours(d_res.planned_minutes),
+                    "actual_hours": minutes_to_hours(d_res.actual_minutes),
+                    "balance_hours": minutes_to_hours(d_res.balance_minutes),
+                    "planned_utilization_pct": d_res.planned_utilization_pct,
+                    "capacity_status": d_res.capacity_status,
+                    "is_holiday": d_res.is_holiday,
+                    "holiday_name": d_res.holiday_name,
+                }
+            )
+
+    return {
+        "year": year,
+        "month": month,
+        "days_in_month": num_days,
+        "dates": [d.isoformat() for d in dates],
+        "machines": [
+            {
+                "id": m.id,
+                "machine_code": m.machine_code,
+                "machine_name": m.machine_name,
+                "category_name": m.category.name if m.category else "",
+            }
+            for m in machines
+        ],
+        "jobs": [
+            {
+                "id": j.id,
+                "serial_number": j.serial_number,
+                "job_number": j.job_number,
+                "tool_name": j.tool_name,
+                "required_hours": minutes_to_hours(j.required_minutes),
+                "completed_hours": minutes_to_hours(j.completed_minutes),
+                "remaining_hours": minutes_to_hours(j.remaining_minutes),
+                "status": j.status,
+                "priority": j.priority,
+                "is_urgent": j.is_urgent,
+                "assigned_machine_id": j.assigned_machine_id,
+                "assigned_machine_code": j.assigned_machine.machine_code if j.assigned_machine else None,
+            }
+            for j in jobs
+        ],
+        "allocations": alloc_lookup,
+        "daily_summaries": daily_machine_totals,
+    }
+
+
+@router.put("/allocations")
+def upsert_allocation_endpoint(
+    payload: DailyAllocationUpsertRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    db: Session = Depends(get_db),
+):
+    alloc = upsert_daily_allocation(
+        db,
+        machine_id=payload.machine_id,
+        job_id=payload.job_id,
+        allocation_date=payload.allocation_date,
+        planned_hours=payload.planned_hours,
+        actor=current_user,
+        allow_overload=payload.allow_overload,
+        overload_reason=payload.overload_reason,
+    )
+    return {
+        "status": "updated",
+        "allocation_id": alloc.id if alloc else None,
+        "planned_hours": minutes_to_hours(alloc.planned_minutes) if alloc else 0.0,
+    }
+
+
+@router.post("/allocations/bulk")
+def bulk_allocations(
+    payload: BulkAllocationRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    db: Session = Depends(get_db),
+):
+    updated = 0
+    for item in payload.items:
+        upsert_daily_allocation(
+            db,
+            machine_id=item.machine_id,
+            job_id=item.job_id,
+            allocation_date=item.allocation_date,
+            planned_hours=item.planned_hours,
+            actor=current_user,
+            allow_overload=payload.allow_overload,
+            overload_reason=payload.overload_reason,
+        )
+        updated += 1
+    return {"updated_count": updated}
+
+
+@router.post("/queue/reorder")
+def reorder_machine_queue(
+    payload: QueueReorderRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    db: Session = Depends(get_db),
+):
+    machine = db.get(Machine, payload.machine_id)
+    if not machine:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
+
+    existing = db.scalars(
+        select(MachineJobQueue).where(MachineJobQueue.machine_id == payload.machine_id)
+    ).all()
+    by_job = {q.job_id: q for q in existing}
+
+    pos = 1
+    for jid in payload.ordered_job_ids:
+        if jid in by_job:
+            by_job[jid].queue_position = pos
+            pos += 1
+        else:
+            db.add(MachineJobQueue(machine_id=payload.machine_id, job_id=jid, queue_position=pos))
+            pos += 1
+
+    for jid, q in by_job.items():
+        if jid not in payload.ordered_job_ids:
+            q.queue_position = pos
+            pos += 1
+
+    record_audit(
+        db,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        action="QUEUE_REORDER",
+        entity_type="machine",
+        entity_id=payload.machine_id,
+        updated_values={"ordered_job_ids": payload.ordered_job_ids},
+        reason=payload.reason,
+    )
+    emit_realtime_event(
+        db,
+        event_type="schedule.queue_reordered",
+        entity_type="machine",
+        entity_id=payload.machine_id,
+        payload={"machine_id": payload.machine_id, "ordered_job_ids": payload.ordered_job_ids},
+    )
+    db.commit()
+    return {"machine_id": payload.machine_id, "ordered_job_ids": payload.ordered_job_ids}
+
+
+@router.get("/gantt")
+def get_gantt_schedule(
+    start_date: date = Query(...),
+    end_date: date = Query(...),
+    machine_id: Optional[int] = Query(None),
+    job_id: Optional[int] = Query(None),
+    current_user: AuthenticatedUser = Depends(require_permission("planning:view")),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    tz = ZoneInfo(settings.COMPANY_TIMEZONE)
+    win_start = datetime.combine(start_date, datetime.min.time(), tzinfo=tz)
+    win_end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=tz)
+
+    m_stmt = select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True)).order_by(Machine.sort_order, Machine.machine_code)
+    if machine_id is not None:
+        m_stmt = m_stmt.where(Machine.id == machine_id)
+    machines = db.scalars(m_stmt).unique().all()
+
+    seg_stmt = (
+        select(JobScheduleSegment)
+        .options(joinedload(JobScheduleSegment.job))
+        .where(JobScheduleSegment.end_at >= win_start, JobScheduleSegment.start_at <= win_end)
+        .order_by(JobScheduleSegment.start_at)
+    )
+    if machine_id is not None:
+        seg_stmt = seg_stmt.where(JobScheduleSegment.machine_id == machine_id)
+    if job_id is not None:
+        seg_stmt = seg_stmt.where(JobScheduleSegment.job_id == job_id)
+    segments = db.scalars(seg_stmt).unique().all()
+
+    downtime_rows = db.scalars(
+        select(MachineDowntime).where(
+            MachineDowntime.start_at <= win_end,
+            (MachineDowntime.end_at.is_(None)) | (MachineDowntime.end_at >= win_start),
+        )
+    ).all()
+
+    holiday_rows = db.scalars(
+        select(Holiday).where(Holiday.holiday_date >= start_date, Holiday.holiday_date <= end_date)
+    ).all()
+
+    return {
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "machines": [
+            {
+                "id": m.id,
+                "machine_code": m.machine_code,
+                "machine_name": m.machine_name,
+                "operational_status": m.operational_status,
+            }
+            for m in machines
+        ],
+        "segments": [
+            {
+                "id": s.id,
+                "job_id": s.job_id,
+                "job_number": s.job.job_number if s.job else "",
+                "tool_name": s.job.tool_name if s.job else "",
+                "job_status": s.job.status if s.job else "",
+                "priority": s.job.priority if s.job else "NORMAL",
+                "is_urgent": s.job.is_urgent if s.job else False,
+                "machine_id": s.machine_id,
+                "segment_type": s.segment_type,
+                "segment_order": s.segment_order,
+                "start_at": s.start_at.isoformat(),
+                "end_at": s.end_at.isoformat(),
+                "planned_hours": minutes_to_hours(s.planned_minutes),
+                "actual_hours": minutes_to_hours(s.actual_minutes),
+                "is_actual": s.is_actual,
+                "notes": s.notes,
+            }
+            for s in segments
+        ],
+        "downtimes": [
+            {
+                "id": dt.id,
+                "machine_id": dt.machine_id,
+                "downtime_type": dt.downtime_type,
+                "start_at": dt.start_at.isoformat(),
+                "end_at": dt.end_at.isoformat() if dt.end_at else win_end.isoformat(),
+                "reason": dt.reason,
+                "is_resolved": dt.is_resolved,
+            }
+            for dt in downtime_rows
+        ],
+        "holidays": [
+            {
+                "date": h.holiday_date.isoformat(),
+                "name": h.name,
+                "is_working_day": h.is_working_day,
+                "machine_id": h.machine_id,
+            }
+            for h in holiday_rows
+        ],
+    }
+
+
+@router.post("/segments/reschedule")
+def reschedule_segment(
+    payload: SegmentRescheduleRequest,
+    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    db: Session = Depends(get_db),
+):
+    seg = db.get(JobScheduleSegment, payload.segment_id)
+    if not seg:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule segment not found")
+    if seg.is_actual:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Completed or active execution segments cannot be dragged.")
+
+    duration = seg.end_at - seg.start_at
+    new_end = payload.new_start_at + duration
+    target_machine_id = payload.new_machine_id or seg.machine_id
+
+    # Check overlap conflicts
+    conflicts = db.scalars(
+        select(JobScheduleSegment).where(
+            JobScheduleSegment.machine_id == target_machine_id,
+            JobScheduleSegment.id != seg.id,
+            JobScheduleSegment.start_at < new_end,
+            JobScheduleSegment.end_at > payload.new_start_at,
+        )
+    ).all()
+
+    if not payload.confirm_changes:
+        return {
+            "preview": True,
+            "segment_id": seg.id,
+            "proposed_start": payload.new_start_at.isoformat(),
+            "proposed_end": new_end.isoformat(),
+            "conflicts": [
+                {"segment_id": c.id, "job_id": c.job_id, "start_at": c.start_at.isoformat(), "end_at": c.end_at.isoformat()}
+                for c in conflicts
+            ],
+        }
+
+    if conflicts:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Proposed drag-and-drop position overlaps another scheduled segment on this machine.",
+        )
+
+    prev = {"machine_id": seg.machine_id, "start_at": seg.start_at.isoformat(), "end_at": seg.end_at.isoformat()}
+    seg.machine_id = target_machine_id
+    seg.start_at = payload.new_start_at
+    seg.end_at = new_end
+
+    record_audit(
+        db,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        action="SEGMENT_RESCHEDULE",
+        entity_type="job_schedule_segment",
+        entity_id=seg.id,
+        previous_values=prev,
+        updated_values={"machine_id": target_machine_id, "start_at": seg.start_at.isoformat(), "end_at": seg.end_at.isoformat()},
+    )
+    emit_realtime_event(db, event_type="schedule.segment_moved", entity_type="job_schedule_segment", entity_id=seg.id, payload={"segment_id": seg.id})
+    enqueue_report_regeneration(db, planning_year=payload.new_start_at.year, planning_month=payload.new_start_at.month, trigger_reason="segment_rescheduled", triggered_by_id=current_user.id)
+    db.commit()
+    return {"preview": False, "segment_id": seg.id, "start_at": seg.start_at.isoformat(), "end_at": seg.end_at.isoformat()}
+

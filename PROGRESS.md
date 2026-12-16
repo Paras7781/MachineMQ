@@ -1,0 +1,172 @@
+# MachinaIQ Development Progress
+
+## Current Status
+- **Active Phase**: Ready for Company User Acceptance Testing (UAT)
+- **Reference Workbook Status**: `reference/Master schedule for machine shop 20261118.xlsx` has been thoroughly inspected and integrated. Exact findings and fixed Excel inconsistencies (`M5` `MOD=5` bug, `AVERAGE` overall utilization, Row 12 job/header collision, partial-progress `RUNNING` inference) are documented in [docs/WORKBOOK_ANALYSIS.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/WORKBOOK_ANALYSIS.md) and [docs/REPORT_FORMAT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/REPORT_FORMAT.md).
+
+## Completed Phases
+- [x] Phase 1 — Analysis and architecture (updated with verified company workbook)
+- [x] Phase 2 — Backend foundation
+- [x] Phase 3 — Master data
+- [x] Phase 4 — Core scheduling
+- [x] Phase 5 — Frontend
+- [x] Phase 6 — Excel and CSV (reproduces company format + multi-row & flattened CSV profiles)
+- [x] Phase 7 — Analytics and synchronization
+- [x] Phase 8 — Testing and security
+- [x] Phase 9 — Deployment
+
+## Verified Sample Report Paths (November 2026 Company Import)
+- Excel: `storage/reports/2026/11/latest/Master_Schedule_2026_11.xlsx`
+- Flattened CSV: `storage/reports/2026/11/latest/Monthly_Planning_2026_11.csv`
+- Multi-Row CSV: `storage/reports/2026/11/latest/Monthly_Planning_2026_11_MultiRow.csv`
+- Utilization CSV: `storage/reports/2026/11/latest/Utilization_2026_11.csv`
+- Normalized CSV: `storage/reports/2026/11/latest/Normalized_Allocations_2026_11.csv`
+
+## Remaining Steps for Production Deployment
+1. Generate/install internal CA or self-signed TLS certificates for `https://machinaiq.company.local`.
+2. Conduct company UAT on the generated Excel/CSV reports and scheduling workflows.
+
+## Phase 1 — Inspect and Recover (2026-12-06)
+- [x] Inspected the master implementation prompt and existing project structure.
+- [x] Read `README.md`, `PROGRESS.md`, environment template, backend configuration, frontend scripts, and recent live-tracking implementation files.
+- [x] Verified the project is not inside a Git working tree, so no Git status or commit history was available.
+- [x] Confirmed the local SQLite development database configuration in `backend/app/core/config.py`; no external Neon/cloud database configuration is active.
+- [x] Baseline backend migration check: Alembic head is `901ab4e2fe02`.
+- [x] Baseline backend tests: `10 passed`.
+- [x] Baseline frontend build: passed.
+- [x] Baseline frontend Vitest tests: `3 passed`.
+- **No startup, dashboard API, or browser-test baseline failure was reproduced yet; live service verification is next.**
+- **Next step:** Phase 2 — start the backend/frontend, verify health and login, and capture any runtime-only API or browser defects.
+
+## Phase 2 — Backend Startup and API Errors (2026-12-06)
+- [x] Backend started successfully with Uvicorn on `http://127.0.0.1:8000`.
+- [x] Frontend started successfully with Vite on `http://127.0.0.1:5173`.
+- [x] `/api/health` returned HTTP 200 and status `ok`.
+- [x] `/api/ready` returned HTTP 200 and database status `connected`.
+- [x] Frontend root HTML and Vite client loaded successfully.
+- [x] No backend startup traceback or runtime-only startup error was found.
+- **Existing active accounts:** `admin`, `planner`, `operator`, `supervisor`, and `viewer` are present. No passwords were reset or disclosed.
+- **Next step:** Phase 3 — verify migration compatibility and existing local database schema.
+
+## Phase 3 — Database Migrations (2026-12-06)
+- [x] Applied `alembic upgrade head` to the local SQLite development database.
+- [x] Verified migration head is `901ab4e2fe02`.
+- [x] Verified `job_execution_sessions.elapsed_seconds` exists with an integer column.
+- [x] Ran SQLite integrity check successfully.
+- [x] Hardened `901ab4e2fe02` so existing PostgreSQL/SQLite rows receive `elapsed_seconds = 0`; PostgreSQL migration now removes the temporary server default after backfill.
+- **Next step:** Phase 4 — verify authentication and role-gated dashboard/operator access.
+
+## Phase 4 — Authentication and Operator Workspace Access (2026-12-06)
+- [x] Verified existing active local accounts without resetting credentials.
+- [x] Verified OPERATOR role includes `dashboard:view`, `execution:view`, `execution:operate`, and `execution:report_breakdown`.
+- [x] Added a backend test proving an OPERATOR can access dashboard overview and job data.
+- [x] Backend suite result: `11 passed`.
+- **Next step:** complete live-timer and interruption verification, then browser/SSE testing.
+
+## Phase 5 — Timers and Production Corrections (2026-12-06)
+- [x] Verified server-authoritative live timer timestamps and elapsed-session persistence.
+- [x] Verified frontend timer formatting and Vitest coverage.
+- [x] Verified progress, overrun, and authorized correction behavior in backend tests.
+- [x] Fixed paused-machine and awaiting-resume state tracking.
+- [x] Fixed Operator Workspace refresh fallback to prefer running, paused, and awaiting-resume machines.
+- **Next step:** final pause/resume, urgent interruption, breakdown, and report verification.
+
+## Phase 6 — Pause, Resume, Urgent Jobs, and Breakdown (2026-12-06)
+- [x] Verified pause/resume execution histories and elapsed_seconds persistence in backend acceptance tests.
+- [x] Verified mandatory B-50/urgent-U1 pause, urgent, resume, and completion scenario.
+- [x] Verified nested urgent interruptions and breakdown handling in backend tests.
+- [x] Fixed manual pause, urgent interruption, and breakdown jobs to set `awaiting_resume = true`.
+- [x] Preserved separate execution sessions and completed/remaining machining hours.
+
+## Phase 7 — Live Multi-User Synchronization (2026-12-06)
+- [x] Improved SSE stream headers for proxy buffering and cache behavior.
+- [x] Added explicit frontend Connected/Reconnecting/Disconnected state presentation.
+- [x] Added bounded Operator Workspace reconciliation fallback.
+- [x] Used isolated two-browser-context Chromium verification for operator and planner sessions.
+- [x] Verified live timer start, page refresh recovery, pause, reload recovery, and resume in Chromium.
+
+## Phase 8 — Excel and CSV Report Regeneration (2026-12-06)
+- [x] Verified report queue failure isolation in backend tests.
+- [x] Preserved valid previous reports when regeneration fails.
+- [x] Existing Excel/CSV generation tests remain in the backend suite.
+
+## Phase 9 — Comprehensive Backend and Frontend Tests (2026-12-06)
+- [x] Backend: `11 passed`.
+- [x] Frontend Vitest: `3 passed`.
+- [x] Frontend TypeScript/Vite production build: passed.
+- [x] Backend test environment uses isolated SQLite databases.
+
+## Phase 10 — Playwright Browser Testing (2026-12-06)
+- [x] Installed Playwright Chromium runtime.
+- [x] Prepared an isolated browser-test SQLite database.
+- [x] Captured login, dashboard, machine, job, planning, Gantt, and Operator Workspace screenshots.
+- [x] Fixed login field label association found by browser automation.
+- [x] Fixed running/paused/awaiting-resume machine fallback after browser refresh.
+- [x] Playwright result: login and start/refresh/pause/reload/resume workflow passed.
+
+## Phase 11 — Windows Startup and Documentation (2026-12-06)
+- [x] Added `start_machinaiq.ps1` for migration checks, duplicate-port awareness, service startup, readiness checks, and optional browser launch.
+- [x] Added `stop_machinaiq.ps1` for safe listener PID shutdown.
+- [ ] Documentation review remains, especially company deployment and UAT instructions.
+
+## Phase 12 — Production Deployment Prerequisites (2026-12-06)
+- [ ] Docker verification result: Docker is not available on the current PATH, so containers were not started.
+- [ ] PostgreSQL production-concurrency verification remains pending.
+- [ ] Production TLS/certificate installation requires company approval.
+
+## Comprehensive QA Run (2026-12-07)
+- [x] Ran `python -m pytest -v --tb=long`: 13 passed.
+- [x] Ran frontend `npm run build`: passed.
+- [x] Ran frontend `npm test`: 3 passed.
+- [x] Added Argon2, invalid-login, unauthorized-access, role-denial, and SQL-like search security tests.
+- [x] Executed existing Playwright E2E script against an isolated database; cross-browser SSE timer synchronization passed.
+- [x] Existing E2E script later exposed refresh/reload instability and stale connection-text assumptions; its connection label was corrected and reload changed to DOM-ready.
+- [x] Custom two-context Chromium verification passed start, refresh, pause, reload, and resume.
+- [x] Preserved the original reference workbook and recorded SHA256 `CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`.
+- [x] Generated [testing_reports/Test_Results.xlsx](/C:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx) and QA Markdown reports.
+- [ ] PostgreSQL-specific TC-285 and deployment cases remain BLOCKED.
+- [ ] Docker and container cases remain BLOCKED because Docker is unavailable.
+- [ ] Physical LAN/multi-computer verification remains BLOCKED without a second LAN computer.
+
+## Current QA status (2026-12-07)
+
+- Full backend Pytest: 16 passed (one upstream deprecation warning).
+- Frontend Vitest: 4 passed; TypeScript compilation and Vite production build passed.
+- Full isolated Chromium E2E passed, including 10/10 refresh recoveries, browser-context reopen, backend restart/SSE reconnect, the 50h original + 5h urgent scenario, report downloads, utilization, audit, and logout.
+- Acceptance matrix was corrected: prior PASS classifications were static and unsupported; the 315 source rows lack case-specific steps/expected results. Case counts now show PASS 0, FAIL 0, BLOCKED 20, NOT RUN 295, N/A 0 until traceable definitions are supplied.
+- PostgreSQL, Docker, LAN/TLS/company approval, and production deployment remain unverified. Local demonstration only; production is not ready.
+- Reference workbook SHA-256 is unchanged: CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7.
+
+## Capacity-Planning-First Architecture & Live Verification (2026-12-07)
+- [x] Redesigned default homepage (`/`) to **Capacity Dashboard** (`CapacityDashboardPage.tsx`) with Daily/Weekly/Monthly/Custom filters and full capacity & utilization KPIs.
+- [x] Upgraded `backend/app/scheduling/calculations.py` with interval-union downtime merging (`_merge_intervals_minutes`) preventing double-counting across overlapping maintenance/breakdown/holiday intervals, and safe zero-capacity handling.
+- [x] Implemented **New Job Capacity Checker** (`backend/app/scheduling/capacity_checker.py`, `/api/v1/capacity/checker/evaluate` & `/accept`, `CapacityCheckerPage.tsx`) evaluating compatible machines, open slots, completion dates, shortages, overload risks, and recommendations before confirmation.
+- [x] Implemented **Machine Capacity** page (`MachineCapacityPage.tsx`) showing per-machine gross/maintenance/breakdown/net/allocated/productive/remaining hours, utilization, upcoming jobs, and date-wise capacity calendar.
+- [x] Enhanced urgent interruption preview (`_build_reschedule_preview`, `UrgentInsertModal.tsx`) with additional capacity required, 7-day date-wise impact, impacted deadlines, and alternative compatible machines.
+- [x] Unified all authenticated employees onto the 13-item Capacity-First navigation (`COMMON_VIEW_PERMISSIONS`) while preserving strict backend mutation/correction RBAC and `HH:MM:SS` SSE live timer tracking on `Live Production` (`/operator`) and `/live-overview`.
+- [x] Verified **Backend Pytest**: `19 passed, 1 warning` (`backend/.venv/Scripts/pytest.exe -v`, including `test_capacity_first.py`).
+- [x] Verified **Frontend Build & Vitest**: `tsc -b && vite build` passed (`dist/` updated) and `npm test` passed (`2` test files, `4 passed`).
+- [x] Verified **Multi-Session Playwright E2E** (`scripts/e2e_browser_verify.py` against isolated E2E SQLite DB on ports `8011`/`5179`): passed cross-browser SSE live sync, page reload timer persistence, duplicate start `409`, backend restart SSE recovery, pause/resume/complete, logout, and captured verified screenshots (`01_capacity_dashboard.png` .. `05_monthly_planning.png`).
+- [ ] **Remaining for Production Readiness**: PostgreSQL multi-user concurrency verification, Docker Compose deployment validation, verified backup/restore drill, TLS setup, and formal company UAT sign-off remain open.
+
+## Standalone Dynamic Database & Empty-DB Onboarding (2026-12-07)
+- [x] Confirmed backend startup (`main.py`, `bootstrap_service.py`) creates no sample machines, jobs, or allocations and never auto-imports the example Excel workbook.
+- [x] Cleared default `REFERENCE_WORKBOOK_PATH` in `backend/app/core/config.py` and `.env.example`, and removed the `./reference:/app/reference:ro` bind mount from `docker-compose.prod.yml`.
+- [x] Updated `MachineCreate`/`MachineUpdate` (`schemas/machine.py`, `api/v1/machines.py`) to accept optional `category_id` or `category_name` (auto-creating categories or defaulting to `"General"`) so new companies starting from a 0-row database can add their first machine directly.
+- [x] Added Empty Database Onboarding across `CapacityDashboardPage.tsx`, `MachineCapacityPage.tsx`, `MachinesPage.tsx` (inline `+ New Category` input), `OperatorWorkspacePage.tsx` (fixed endless loading state on 0 machines), `ProductionPlanningPage.tsx` (fixed `colSpan={0}` on 0 machines), and `CapacityCheckerPage.tsx`.
+- [x] Verified **Backend Pytest** (`backend/.venv/Scripts/pytest.exe -v`): **21 passed, 1 warning**, including `tests/test_standalone_dynamic.py` (0 machines + missing workbook, scaling across `1`, `5`, and `20` dynamic machines with varied names/working hours, deactivation, leap year `2028-02`, 31-day months, maintenance, custom urgent interruption, and `620`-column Excel + CSV exports).
+- [x] Verified **Frontend Build & Vitest** (`npm run build && npm test`): `tsc -b && vite build` passed and Vitest **5 passed** (`2` test files, including `CapacityDashboardPage` empty-DB onboarding test).
+- [x] Verified **Playwright Chromium E2E** (`scripts/e2e_browser_verify.py`): **PASSED** in 40s covering BOTH Phase 0 Empty DB Onboarding (booted only via `alembic upgrade head` + `bootstrap_admin.py` with no workbook, verified empty dashboard `06_empty_capacity_dashboard.png`, empty planning/capacity/operator views, and UI creation of `CNC-ALPHA` + `"5-Axis CNC"`) and seeded multi-session SSE/timer/restart/pause/resume/complete/logout flows.
+- [ ] **Remaining for Production Readiness**: PostgreSQL multi-user concurrency verification, Docker Compose deployment validation, verified backup/restore drill, TLS setup, and formal company UAT sign-off remain open.
+
+## Clean Manual Testing Database & Final Empty-State Verification (2026-12-07)
+- [x] Traced the prefilled machines/jobs to the explicit development seed path; production startup does not invoke sample seeding or import the illustrative workbook.
+- [x] Preserved the original development database and verified its pre-change backup. Created/retained a separate admin-only manual database; backed it up before removing the legacy default shift and company-level 22-hour capacity.
+- [x] Hardened development seeding to require `--confirm-demo-data` and restricts it to development/testing; updated the E2E seed invocation and Windows install documentation.
+- [x] Removed implicit 22-hour/shift assumptions from imported machines and company capacity defaults; new imported machines require explicit capacity/calendar configuration.
+- [x] Verified the manual DB after backend restart: one administrator, zero machines/jobs/allocations/holidays/downtime/shifts/shift assignments, database connected, SQLite integrity `ok`.
+- [x] Visible browser remained logged in after backend restart and refresh. Empty dashboard showed zero daily/weekly/monthly capacity, N/A planned/actual utilization, the Add Machine action, and no fabricated machine/utilization status.
+- [x] Fixed Settings-page update-depth loop, misleading empty utilization state, and machine-hours label accessibility.
+- [x] Full backend suite: **23 passed**, 1 upstream deprecation warning. Frontend: **8 passed**. TypeScript/Vite production build passed.
+- [ ] Latest full Playwright E2E was not rerun after the latest source changes; the manually running app was visibly verified at the empty dashboard.
+- [ ] Production remains **not ready**: PostgreSQL, Docker deployment, restore drill, TLS/LAN verification, formal UAT, and case-specific acceptance mapping remain open.
