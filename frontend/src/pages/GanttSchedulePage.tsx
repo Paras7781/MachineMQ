@@ -2,7 +2,6 @@ import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { Modal } from "../components/ui/Modal";
 
 type ViewMode = "daily" | "weekly" | "monthly";
@@ -17,7 +16,6 @@ const SEGMENT_COLORS: Record<string, string> = {
 };
 
 export function GanttSchedulePage() {
-  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<ViewMode>("weekly");
   const [anchorDate, setAnchorDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -208,7 +206,6 @@ export function GanttSchedulePage() {
                       className="relative flex-1 bg-white dark:bg-slate-900"
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={(e) => {
-                        if (!hasPermission("planning:edit")) return;
                         const segId = Number(e.dataTransfer.getData("text/plain"));
                         if (!segId) return;
                         const rect = e.currentTarget.getBoundingClientRect();
@@ -270,7 +267,7 @@ export function GanttSchedulePage() {
                         return (
                           <div
                             key={seg.id}
-                            draggable={!seg.is_actual && hasPermission("planning:edit")}
+                            draggable={!seg.is_actual}
                             onDragStart={(e) => e.dataTransfer.setData("text/plain", String(seg.id))}
                             title={`${seg.job_number} — ${seg.tool_name} (${seg.segment_type}) | ${seg.planned_hours}h | ${seg.start_at.slice(0, 16)} → ${seg.end_at.slice(0, 16)}`}
                             style={{ left: `${left}%`, width: `${width}%` }}

@@ -1,16 +1,6 @@
 const API_ORIGIN = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const API_BASE = `${API_ORIGIN}/api/v1`;
 
-let accessToken: string | null = null;
-
-export function setAccessToken(token: string | null) {
-  accessToken = token;
-}
-
-export function getAccessToken(): string | null {
-  return accessToken;
-}
-
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -24,15 +14,12 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (accessToken) {
-    headers.set("Authorization", `Bearer ${accessToken}`);
-  }
 
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     cache: options.cache ?? "no-store",
     headers,
-    credentials: "include",
+    credentials: "same-origin",
   });
 
   if (!res.ok) {
@@ -52,14 +39,9 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 }
 
 export async function apiDownload(path: string, filename: string): Promise<void> {
-  const headers = new Headers();
-  if (accessToken) {
-    headers.set("Authorization", `Bearer ${accessToken}`);
-  }
   const res = await fetch(`${API_BASE}${path}`, {
-    headers,
     cache: "no-store",
-    credentials: "include",
+    credentials: "same-origin",
   });
   if (!res.ok) {
     throw new ApiError(`Download failed (${res.status})`, res.status);
@@ -74,4 +56,3 @@ export async function apiDownload(path: string, filename: string): Promise<void>
   a.remove();
   window.URL.revokeObjectURL(url);
 }
-

@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileArchive, FileSpreadsheet, RefreshCw } from "lucide-react";
 import { apiDownload, apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { StatusBadge } from "../components/ui/Badges";
 
 const ANALYTICAL_TYPES = [
@@ -24,7 +23,6 @@ export function ReportsPage({
   planningYear: number;
   planningMonth: number;
 }) {
-  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [analyticsType, setAnalyticsType] = useState("planned_vs_actual");
 
@@ -66,8 +64,7 @@ export function ReportsPage({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={!hasPermission("reports:generate") || regenMut.isPending}
-            title={!hasPermission("reports:generate") ? "Requires reports:generate permission" : undefined}
+            disabled={regenMut.isPending}
             onClick={() => regenMut.mutate()}
             className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-50"
           >

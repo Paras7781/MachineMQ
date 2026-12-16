@@ -2,7 +2,6 @@ import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Search } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
 
@@ -49,7 +48,6 @@ export function ProductionPlanningPage({
   planningYear: number;
   planningMonth: number;
 }) {
-  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [machineFilter, setMachineFilter] = useState("");
@@ -67,7 +65,7 @@ export function ProductionPlanningPage({
   const [overloadReason, setOverloadReason] = useState("");
   const [cellErr, setCellErr] = useState<string | null>(null);
 
-  const canEdit = hasPermission("planning:edit");
+  const canEdit = true;
 
   const { data: matrix, isLoading } = useQuery({
     queryKey: ["planning", planningYear, planningMonth, machineFilter, statusFilter, search],
@@ -354,22 +352,20 @@ export function ProductionPlanningPage({
               />
             </div>
 
-            {hasPermission("planning:approve_overload") && (
-              <div className="space-y-2 rounded border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-800 dark:bg-amber-950/30">
-                <label className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-200">
-                  <input type="checkbox" checked={allowOverload} onChange={(e) => setAllowOverload(e.target.checked)} />
-                  Authorize Controlled Overload (if exceeding capacity)
-                </label>
-                {allowOverload && (
-                  <input
-                    value={overloadReason}
-                    onChange={(e) => setOverloadReason(e.target.value)}
-                    placeholder="Mandatory overload authorization reason..."
-                    className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 dark:border-amber-700 dark:bg-slate-900"
-                  />
-                )}
-              </div>
-            )}
+            <div className="space-y-2 rounded border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-800 dark:bg-amber-950/30">
+              <label className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-200">
+                <input type="checkbox" checked={allowOverload} onChange={(e) => setAllowOverload(e.target.checked)} />
+                Authorize Controlled Overload (if exceeding capacity)
+              </label>
+              {allowOverload && (
+                <input
+                  value={overloadReason}
+                  onChange={(e) => setOverloadReason(e.target.value)}
+                  placeholder="Mandatory overload authorization reason..."
+                  className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 dark:border-amber-700 dark:bg-slate-900"
+                />
+              )}
+            </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setEditCell(null)} className="rounded border px-3 py-1.5">

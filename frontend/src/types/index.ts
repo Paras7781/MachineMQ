@@ -1,16 +1,3 @@
-export interface UserSummary {
-  id: number;
-  employee_id: string;
-  username: string;
-  full_name: string;
-  email?: string | null;
-  is_active: boolean;
-  must_change_password: boolean;
-  roles: string[];
-  permissions: string[];
-  last_login_at?: string | null;
-}
-
 export interface MachineCategory {
   id: number;
   code: string;

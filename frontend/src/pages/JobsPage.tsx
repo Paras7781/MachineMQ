@@ -9,7 +9,6 @@ import {
 } from "@tanstack/react-table";
 import { Plus, Search } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
 import type { Machine, ToolJob } from "../types";
@@ -17,7 +16,6 @@ import type { Machine, ToolJob } from "../types";
 const columnHelper = createColumnHelper<ToolJob>();
 
 export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
-  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState(fixedStatus || "");
@@ -214,10 +212,8 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
           <div className="flex gap-1">
             <button
               type="button"
-              disabled={!hasPermission("jobs:edit")}
-              title={!hasPermission("jobs:edit") ? "Requires jobs:edit permission" : undefined}
               onClick={() => openEditModal(row.original)}
-              className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700"
+              className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-100 dark:border-slate-700"
             >
               Edit
             </button>
@@ -258,10 +254,8 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
         </div>
         <button
           type="button"
-          disabled={!hasPermission("jobs:create")}
-          title={!hasPermission("jobs:create") ? "Requires jobs:create permission" : undefined}
           onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700"
         >
           <Plus className="h-3.5 w-3.5" /> Create Tool Job
         </button>
@@ -424,36 +418,34 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
                 </div>
               )}
             </div>
-            {hasPermission("execution:correct_history") && (
-              <div className="rounded border border-amber-300 bg-amber-50/70 p-3 dark:border-amber-800 dark:bg-amber-950/30">
-                <h4 className="mb-2 font-semibold text-amber-900 dark:text-amber-200">Authorized Manual Hour Correction</h4>
-                {corrErr && <div className="mb-2 rounded border border-red-300 bg-red-50 p-1.5 text-red-800">{corrErr}</div>}
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="number"
-                    step="0.25"
-                    value={corrDelta}
-                    onChange={(e) => setCorrDelta(Number(e.target.value))}
-                    placeholder="Delta hrs (+/-)"
-                    className="rounded border bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900"
-                  />
-                  <input
-                    value={corrReason}
-                    onChange={(e) => setCorrReason(e.target.value)}
-                    placeholder="Mandatory correction reason..."
-                    className="col-span-2 rounded border bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900"
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={!corrDelta || !corrReason.trim() || corrMut.isPending}
-                  onClick={() => corrMut.mutate()}
-                  className="mt-2 rounded bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
-                >
-                  Apply Audited Correction
-                </button>
+            <div className="rounded border border-amber-300 bg-amber-50/70 p-3 dark:border-amber-800 dark:bg-amber-950/30">
+              <h4 className="mb-2 font-semibold text-amber-900 dark:text-amber-200">Manual Hour Correction</h4>
+              {corrErr && <div className="mb-2 rounded border border-red-300 bg-red-50 p-1.5 text-red-800">{corrErr}</div>}
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="number"
+                  step="0.25"
+                  value={corrDelta}
+                  onChange={(e) => setCorrDelta(Number(e.target.value))}
+                  placeholder="Delta hrs (+/-)"
+                  className="rounded border bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                />
+                <input
+                  value={corrReason}
+                  onChange={(e) => setCorrReason(e.target.value)}
+                  placeholder="Mandatory correction reason..."
+                  className="col-span-2 rounded border bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                />
               </div>
-            )}
+              <button
+                type="button"
+                disabled={!corrDelta || !corrReason.trim() || corrMut.isPending}
+                onClick={() => corrMut.mutate()}
+                className="mt-2 rounded bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+              >
+                Apply Audited Correction
+              </button>
+            </div>
             <div>
               <h4 className="mb-1.5 font-semibold">Progress Entries</h4>
               {jobHistory.progress_entries.length === 0 ? <p className="text-slate-500">No progress entries yet.</p> : (

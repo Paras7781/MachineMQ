@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.calendar import Shift
 from app.models.calendar import MachineDowntime
 from app.models.job import (
@@ -22,6 +22,7 @@ from app.models.job import (
 )
 from app.models.machine import Machine
 from app.scheduling.calculations import (
+    build_capacity_context,
     compute_balance_minutes,
     compute_utilization_pct,
     get_machine_day_summary,
@@ -62,7 +63,7 @@ def _current_shift_label(db: Session, company_id: int, now_local: datetime) -> s
 def get_dashboard_overview(
     year: Optional[int] = Query(None),
     month: Optional[int] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("dashboard:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
@@ -99,7 +100,10 @@ def get_dashboard_overview(
     total_comp_m = sum(j.completed_minutes for j in jobs)
     total_rem_m = sum(j.remaining_minutes for j in jobs)
 
-    monthly_summaries = [get_machine_monthly_summary(db, m, plan_year, plan_month, settings.COMPANY_TIMEZONE) for m in machines]
+    mo_start = date(plan_year, plan_month, 1)
+    mo_end = date(plan_year, plan_month, calendar.monthrange(plan_year, plan_month)[1])
+    ov_ctx = build_capacity_context(db, current_user.company_id, mo_start, mo_end, settings.COMPANY_TIMEZONE)
+    monthly_summaries = [get_machine_monthly_summary(db, m, plan_year, plan_month, settings.COMPANY_TIMEZONE, ctx=ov_ctx) for m in machines]
     tot_avail_m = sum(s["available_minutes"] for s in monthly_summaries)
     tot_planned_m = sum(s["planned_minutes"] for s in monthly_summaries)
     tot_actual_m = sum(s["actual_minutes"] for s in monthly_summaries)
@@ -430,7 +434,7 @@ def get_utilization_report(
     month: int = Query(..., ge=1, le=12),
     period: str = Query("monthly"),
     start_date: Optional[date] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("utilization:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
@@ -459,8 +463,9 @@ def get_utilization_report(
     cat_totals = defaultdict(lambda: {"avail": 0, "planned": 0, "actual": 0})
     tot_a = tot_p = tot_act = 0
 
+    ctx = build_capacity_context(db, current_user.company_id, s_date, e_date, settings.COMPANY_TIMEZONE)
     for m in machines:
-        s = get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE)
+        s = get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE, ctx=ctx)
         tot_a += s["available_minutes"]
         tot_p += s["planned_minutes"]
         tot_act += s["actual_minutes"]
@@ -530,7 +535,7 @@ def get_operational_analytics(
     start_date: Optional[date] = Query(None),
     end_date: Optional[date] = Query(None),
     machine_id: Optional[int] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("reports:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)

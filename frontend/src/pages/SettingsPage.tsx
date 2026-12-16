@@ -1,18 +1,16 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { Cpu, Save, ShieldCheck, Users } from "lucide-react";
+import { Cpu, Save, ShieldCheck } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 
 type Setting = { key: string; value: string; description: string };
 const EMPTY_SETTINGS: Setting[] = [];
 
 export function SettingsPage() {
-  const { hasPermission } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const canManage = hasPermission("settings:manage");
+  const canManage = true;
 
   const { data: settings = EMPTY_SETTINGS } = useQuery({
     queryKey: ["settings"],
@@ -71,24 +69,13 @@ export function SettingsPage() {
         >
           <Cpu className="h-3.5 w-3.5" /> Machine Master
         </button>
-        {hasPermission("users:view") && (
-          <button
-            type="button"
-            onClick={() => navigate("/users")}
-            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
-          >
-            <Users className="h-3.5 w-3.5" /> Users & Roles
-          </button>
-        )}
-        {hasPermission("audit:view") && (
-          <button
-            type="button"
-            onClick={() => navigate("/audit")}
-            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" /> Audit Logs
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => navigate("/audit")}
+          className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
+        >
+          <ShieldCheck className="h-3.5 w-3.5" /> Audit Logs
+        </button>
       </div>
 
       <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">

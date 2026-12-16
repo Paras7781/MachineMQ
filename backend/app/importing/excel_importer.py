@@ -10,7 +10,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.security import AuthenticatedUser
+from app.core.security import WorkspaceActor
 from app.models.job import DailyMachineAllocation, JobMachineCompatibility, JobProgressEntry, MachineJobQueue, ToolJob
 from app.models.machine import Machine, MachineCategory
 from app.models.reporting import ImportBatch, ImportError
@@ -96,7 +96,7 @@ def preview_or_import_excel(
     *,
     filename: str,
     file_bytes: bytes,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     dry_run: bool = True,
     update_existing: bool = True,
     create_missing_machines: bool = True,

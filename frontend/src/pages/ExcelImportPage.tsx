@@ -2,12 +2,10 @@ import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Upload } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { StatusBadge } from "../components/ui/Badges";
 
 export function ExcelImportPage() {
-  const { hasPermission } = useAuth();
-  const canExecuteImport = hasPermission("imports:execute");
+  const canExecuteImport = true;
   const queryClient = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [updateExisting, setUpdateExisting] = useState(true);

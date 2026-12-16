@@ -1,22 +1,31 @@
 import React, { useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { NavLink, Outlet } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
+  BarChart3,
   Bell,
+  Calculator,
+  CalendarDays,
   CalendarRange,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Cpu,
   FileSpreadsheet,
+  GanttChartSquare,
+  Gauge,
+  History,
   LayoutDashboard,
-  LogOut,
   Moon,
+  PauseCircle,
   Settings,
   Sun,
+  Upload,
   Wrench,
+  Zap,
 } from "lucide-react";
-import { useAuth } from "../hooks/useAuth";
 import { useRealtimeSync } from "../hooks/useRealtime";
 import { apiFetch } from "../services/api";
 
@@ -24,64 +33,26 @@ interface NavItem {
   to: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  matchPrefixes: string[];
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard, matchPrefixes: ["/", "/live-overview"] },
-  { to: "/machines", label: "Machines", icon: Cpu, matchPrefixes: ["/machines", "/machine-capacity", "/calendar", "/utilization"] },
-  { to: "/jobs", label: "Jobs", icon: Wrench, matchPrefixes: ["/jobs", "/operator", "/urgent", "/paused"] },
-  { to: "/planning", label: "Planning", icon: CalendarRange, matchPrefixes: ["/planning", "/capacity-checker", "/schedule"] },
-  { to: "/reports", label: "Reports", icon: FileSpreadsheet, matchPrefixes: ["/reports", "/import"] },
-];
-
-interface SubTabGroup {
-  prefixes: string[];
-  tabs: { to: string; label: string }[];
-}
-
-const SUB_TAB_GROUPS: SubTabGroup[] = [
-  {
-    prefixes: ["/machines", "/machine-capacity", "/calendar", "/utilization"],
-    tabs: [
-      { to: "/machines", label: "Machine Master" },
-      { to: "/machine-capacity", label: "Machine Capacity" },
-      { to: "/calendar", label: "Calendar & Downtime" },
-      { to: "/utilization", label: "Utilization" },
-    ],
-  },
-  {
-    prefixes: ["/jobs", "/operator", "/urgent", "/paused"],
-    tabs: [
-      { to: "/jobs", label: "All Jobs" },
-      { to: "/operator", label: "Live Production" },
-      { to: "/urgent", label: "Urgent Jobs" },
-      { to: "/paused", label: "Paused Jobs" },
-    ],
-  },
-  {
-    prefixes: ["/planning", "/capacity-checker", "/schedule"],
-    tabs: [
-      { to: "/planning", label: "Monthly Planning Grid" },
-      { to: "/capacity-checker", label: "Capacity Checker" },
-      { to: "/schedule", label: "Machine Schedule (Gantt)" },
-    ],
-  },
-  {
-    prefixes: ["/reports", "/import"],
-    tabs: [
-      { to: "/reports", label: "Reports & Downloads" },
-      { to: "/import", label: "Optional Excel Import" },
-    ],
-  },
-  {
-    prefixes: ["/settings", "/audit", "/users"],
-    tabs: [
-      { to: "/settings", label: "Company Settings" },
-      { to: "/audit", label: "Audit Logs" },
-      { to: "/users", label: "Users & Roles" },
-    ],
-  },
+  { to: "/", label: "Capacity Dashboard", icon: LayoutDashboard },
+  { to: "/live-overview", label: "Shop Overview", icon: Activity },
+  { to: "/machines", label: "Machines", icon: Cpu },
+  { to: "/machine-capacity", label: "Machine Capacity", icon: Gauge },
+  { to: "/capacity-checker", label: "Capacity Checker", icon: Calculator },
+  { to: "/jobs", label: "Tool Jobs", icon: Wrench },
+  { to: "/planning", label: "Production Planning", icon: CalendarRange },
+  { to: "/schedule", label: "Gantt Schedule", icon: GanttChartSquare },
+  { to: "/operator", label: "Operator Workspace", icon: Clock },
+  { to: "/paused", label: "Paused Jobs", icon: PauseCircle },
+  { to: "/urgent", label: "Urgent Jobs", icon: Zap },
+  { to: "/calendar", label: "Capacity Calendar", icon: CalendarDays },
+  { to: "/utilization", label: "Machine Utilization", icon: BarChart3 },
+  { to: "/reports", label: "Reports", icon: FileSpreadsheet },
+  { to: "/import", label: "Excel Import", icon: Upload },
+  { to: "/audit", label: "Audit Logs", icon: History },
+  { to: "/settings", label: "Settings", icon: Settings },
 ];
 
 export interface PlanningContextState {
@@ -97,15 +68,12 @@ export function AppLayout({
   setPlanningYear,
   setPlanningMonth,
 }: PlanningContextState) {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
-  const location = useLocation();
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
   const [nowStr, setNowStr] = useState("");
-  const { connected, status: realtimeStatus } = useRealtimeSync(Boolean(user));
+  const { connected, status: realtimeStatus } = useRealtimeSync(true);
 
   useEffect(() => {
     const updateClock = () => {
@@ -133,7 +101,6 @@ export function AppLayout({
   const { data: notifications = [] } = useQuery({
     queryKey: ["notifications"],
     queryFn: () => apiFetch<any[]>("/notifications"),
-    enabled: Boolean(user),
     refetchInterval: 30000,
   });
 
@@ -144,20 +111,9 @@ export function AppLayout({
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
-  const visibleNav = NAV_ITEMS;
-  const activeSubGroup = SUB_TAB_GROUPS.find((g) => g.prefixes.includes(location.pathname));
-
-  const isNavItemActive = (item: NavItem) =>
-    item.to === "/" ? location.pathname === "/" || location.pathname === "/live-overview" : item.matchPrefixes.includes(location.pathname);
-
-  const handleLogout = async () => {
-    await logout();
-    navigate("/login");
-  };
-
   return (
     <div className="flex h-screen overflow-hidden bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Collapsible Industrial Sidebar */}
+      {/* Collapsible Industrial Sidebar (All functional pages accessible without login) */}
       <aside
         className={`flex flex-col border-r border-navy-900 bg-navy-950 text-slate-200 transition-all duration-150 ${
           collapsed ? "w-16" : "w-60"
@@ -185,20 +141,21 @@ export function AppLayout({
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
-          {visibleNav.map((item) => {
+        <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2.5">
+          {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const active = isNavItemActive(item);
             return (
               <NavLink
                 key={item.to}
                 to={item.to}
                 end={item.to === "/"}
-                className={`flex items-center gap-2.5 rounded px-2.5 py-2.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "bg-navy-700 text-white shadow-xs"
-                    : "text-slate-300 hover:bg-navy-900 hover:text-white"
-                }`}
+                className={({ isActive }) =>
+                  `flex items-center gap-2.5 rounded px-2.5 py-2 text-xs font-medium transition-colors ${
+                    isActive
+                      ? "bg-navy-700 text-white shadow-xs"
+                      : "text-slate-300 hover:bg-navy-900 hover:text-white"
+                  }`
+                }
                 title={collapsed ? item.label : undefined}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -208,19 +165,7 @@ export function AppLayout({
           })}
         </nav>
 
-        <div className="space-y-2 border-t border-navy-800 p-2.5 text-[11px] text-slate-400">
-          <NavLink
-            to="/settings"
-            className={`flex items-center gap-2.5 rounded px-2 py-1.5 text-xs font-medium transition-colors ${
-              ["/settings", "/audit", "/users"].includes(location.pathname)
-                ? "bg-navy-700 text-white"
-                : "text-slate-300 hover:bg-navy-900 hover:text-white"
-            }`}
-            title={collapsed ? "Settings" : undefined}
-          >
-            <Settings className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>Settings</span>}
-          </NavLink>
+        <div className="border-t border-navy-800 p-2.5 text-[11px] text-slate-400">
           <div className="flex items-center gap-2 px-1">
             <span className={`h-2 w-2 rounded-full ${connected ? "bg-emerald-400" : "bg-amber-400"}`} />
             {!collapsed && (
@@ -247,6 +192,8 @@ export function AppLayout({
               </div>
               <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="tabular-nums">{nowStr}</span>
+                <span>•</span>
+                <span>Shared Shop-Floor Capacity Workspace</span>
               </div>
             </div>
           </div>
@@ -336,52 +283,14 @@ export function AppLayout({
                 </div>
               )}
             </div>
-
-            {/* User Profile */}
-            <div className="flex items-center gap-2 border-l border-slate-200 pl-3 dark:border-slate-700">
-              <div className="text-right">
-                <div className="text-xs font-semibold leading-tight">{user?.full_name}</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {user?.employee_id} • {user?.roles.join(", ")}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-red-950"
-                title="Logout"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-            </div>
           </div>
         </header>
 
         {/* Page Body */}
         <main className="flex-1 overflow-y-auto p-4">
-          {activeSubGroup && (
-            <div className="mb-3 flex flex-wrap gap-1.5 border-b border-slate-200 pb-2 dark:border-slate-800">
-              {activeSubGroup.tabs.map((tab) => (
-                <NavLink
-                  key={tab.to}
-                  to={tab.to}
-                  className={({ isActive }) =>
-                    `rounded px-3 py-1 text-xs font-semibold transition-colors ${
-                      isActive
-                        ? "bg-navy-800 text-white"
-                        : "bg-white text-slate-600 hover:bg-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-                    }`
-                  }
-                >
-                  {tab.label}
-                </NavLink>
-              ))}
-            </div>
-          )}
           <Outlet />
         </main>
       </div>
     </div>
   );
 }
-

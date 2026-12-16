@@ -231,16 +231,16 @@ def test_overrun_preservation_and_authorized_correction(client):
     assert p.json()["is_overrun"] is True
     assert p.json()["overrun_hours"] == 2.5
 
-    # Operator cannot negatively adjust completed hours
-    neg_op = client.post(f"/api/v1/jobs/{jid}/progress", headers=op_h, json={"hours_delta": -2.0})
+    # Non-correction negative adjustment & correction without mandatory reason are rejected
+    neg_op = client.post(f"/api/v1/jobs/{jid}/progress", json={"hours_delta": -2.0})
     assert neg_op.status_code == 400
-    corr_op = client.post(f"/api/v1/jobs/{jid}/progress", headers=op_h, json={"hours_delta": -2.0, "is_correction": True, "reason": "Typo"})
-    assert corr_op.status_code == 403
+    corr_no_reason = client.post(f"/api/v1/jobs/{jid}/progress", json={"hours_delta": -2.0, "is_correction": True, "reason": "  "})
+    assert corr_no_reason.status_code == 400
 
-    # Supervisor can perform authorized correction with reason
-    corr_sup = client.post(f"/api/v1/jobs/{jid}/progress", headers=sup_h, json={"hours_delta": -2.0, "is_correction": True, "reason": "Operator logged 2h double"})
-    assert corr_sup.status_code == 200
-    assert corr_sup.json()["completed_hours"] == 10.5
+    # Correction with mandatory reason succeeds and maintains audit history
+    corr_ok = client.post(f"/api/v1/jobs/{jid}/progress", json={"hours_delta": -2.0, "is_correction": True, "reason": "Operator logged 2h double"})
+    assert corr_ok.status_code == 200
+    assert corr_ok.json()["completed_hours"] == 10.5
 
 
 def test_compatibility_overload_holidays_leap_year_and_rbac(client):
@@ -265,13 +265,11 @@ def test_compatibility_overload_holidays_leap_year_and_rbac(client):
     ok_alloc = client.put("/api/v1/planning/allocations", headers=planner_h, json={"machine_id": m1_id, "job_id": jid, "allocation_date": workday.isoformat(), "planned_hours": 24.0, "allow_overload": True, "overload_reason": "Approved 2h overtime"})
     assert ok_alloc.status_code == 200
 
-    # RBAC checks
+    # Unauthenticated users share access to machines & jobs (no RBAC blocks)
     assert client.post(
         "/api/v1/machines",
-        headers=op_h,
-        json={"machine_code": "M6", "machine_name": "Denied", "category_id": 1, "daily_available_hours": 8},
-    ).status_code == 403
-    assert client.post(f"/api/v1/jobs/{jid}/start", headers=viewer_h, json={"machine_id": m1_id}).status_code == 403
+        json={"machine_code": "M6", "machine_name": "Shared Haas", "category_id": 1, "daily_available_hours": 8},
+    ).status_code == 201
 
     # Holiday, Sunday, Leap Year (Feb 2024 = 29 days, 4 Sundays -> 25 working days * 22h = 550h), Overnight shift
     with get_session_factory()() as db:

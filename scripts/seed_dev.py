@@ -13,8 +13,6 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory
-from app.core.security import hash_password
-from app.models.auth import Role, User, UserRole
 from app.models.job import DailyMachineAllocation, JobMachineCompatibility, MachineJobQueue, ToolJob
 from app.models.machine import Machine, MachineCapability, MachineCategory
 from app.scheduling.calculations import hours_to_minutes
@@ -42,29 +40,6 @@ def main() -> None:
 
     with get_session_factory()() as db:
         company = ensure_system_baseline(db)
-
-        # Development demo users (never for production!)
-        demo_users = [
-            ("EMP-001", "admin", "System Administrator", "ADMIN", "Admin@12345"),
-            ("EMP-002", "planner", "Rajesh Kulkarni (Planner)", "PLANNER", "Planner@12345"),
-            ("EMP-003", "operator", "Suresh Patil (Operator)", "OPERATOR", "Operator@12345"),
-            ("EMP-004", "supervisor", "Vikram Deshmukh (Supervisor)", "SUPERVISOR", "Supervisor@12345"),
-            ("EMP-005", "viewer", "Plant Management", "VIEWER", "Viewer@12345"),
-        ]
-        for emp_id, uname, fname, role_code, pwd in demo_users:
-            if not db.scalar(select(User).where(User.username == uname)):
-                u = User(
-                    company_id=company.id,
-                    employee_id=emp_id,
-                    username=uname,
-                    full_name=fname,
-                    password_hash=hash_password(pwd),
-                    is_active=True,
-                )
-                db.add(u)
-                db.flush()
-                role = db.scalar(select(Role).where(Role.code == role_code))
-                db.add(UserRole(user_id=u.id, role_id=role.id))
 
         # Categories
         cat_specs = [

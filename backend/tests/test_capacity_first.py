@@ -223,11 +223,10 @@ def test_new_job_capacity_checker_and_urgent_alternative_suggestion(client):
     alt_codes = [a["machine_code"] for a in rp["alternative_compatible_machines"]]
     assert "M2" in alt_codes
 
-    # 4. Common navigation/view check: Operator can read capacity dashboard & utilization, but still cannot mutate admin/checker accept
-    assert client.get("/api/v1/capacity/dashboard", headers=op_h).status_code == 200
-    assert client.get("/api/v1/utilization?year=2026&month=11", headers=op_h).status_code == 200
+    # 4. Shared unauthenticated access can read capacity dashboard, utilization, and schedule via checker
+    assert client.get("/api/v1/capacity/dashboard").status_code == 200
+    assert client.get("/api/v1/utilization?year=2026&month=11").status_code == 200
     assert client.post(
         "/api/v1/capacity/checker/accept",
-        headers=op_h,
-        json={"tool_name": "Blocked", "required_hours": 5.0, "machine_id": m2["id"], "delivery_deadline": "2026-11-20"},
-    ).status_code == 403
+        json={"tool_name": "Shared Access Tool", "required_hours": 5.0, "machine_id": m2["id"], "delivery_deadline": "2026-11-20"},
+    ).status_code == 201

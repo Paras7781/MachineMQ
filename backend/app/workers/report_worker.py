@@ -12,6 +12,23 @@ from app.reporting.report_runner import run_report_generation
 logger = logging.getLogger(__name__)
 
 
+def recover_interrupted_report_jobs() -> int:
+    """Re-queue any jobs left in RUNNING state if the web service restarted/slept mid-run."""
+    SessionFactory = get_session_factory()
+    recovered = 0
+    with SessionFactory() as db:
+        stale_jobs = db.scalars(
+            select(ReportGenerationJob).where(ReportGenerationJob.status == "RUNNING")
+        ).all()
+        for job in stale_jobs:
+            job.status = "PENDING"
+            recovered += 1
+        if recovered:
+            db.commit()
+            logger.info("Recovered %s interrupted report generation job(s)", recovered)
+    return recovered
+
+
 def process_pending_report_jobs_once(ignore_debounce: bool = False) -> int:
     SessionFactory = get_session_factory()
     processed = 0
@@ -60,6 +77,10 @@ class ReportWorkerThread:
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
+        try:
+            recover_interrupted_report_jobs()
+        except Exception as exc:
+            logger.warning("Could not check interrupted report jobs on startup: %s", exc)
         self._stop_event.clear()
         self._thread = Thread(target=self._run, daemon=True, name="machinaiq-report-worker")
         self._thread.start()

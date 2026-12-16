@@ -3,12 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { AlertTriangle, Calculator, CheckCircle2, Sparkles } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { StatusBadge } from "../components/ui/Badges";
 import type { MachineCategory } from "../types";
 
 export function CapacityCheckerPage() {
-  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
 
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -295,18 +293,16 @@ export function CapacityCheckerPage() {
                   </div>
                 )}
 
-                {hasPermission("jobs:create") && hasPermission("planning:edit") && (
-                  <div className="mt-3 flex justify-end">
-                    <button
-                      type="button"
-                      disabled={acceptMut.isPending}
-                      onClick={() => acceptMut.mutate(cand)}
-                      className="rounded bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                    >
-                      Confirm & Schedule on {cand.machine_code}
-                    </button>
-                  </div>
-                )}
+                <div className="mt-3 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={acceptMut.isPending}
+                    onClick={() => acceptMut.mutate(cand)}
+                    className="rounded bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    Confirm & Schedule on {cand.machine_code}
+                  </button>
+                </div>
               </div>
             ))}
           </div>

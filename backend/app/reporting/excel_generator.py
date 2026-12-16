@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import get_settings
 from app.models.job import DailyMachineAllocation, ToolJob
 from app.models.machine import Machine
-from app.scheduling.calculations import get_machine_monthly_summary, minutes_to_hours
+from app.scheduling.calculations import build_capacity_context, get_machine_monthly_summary, minutes_to_hours
 
 # Reference workbook palette & styles
 FILL_PARTICULARS = PatternFill("solid", fgColor="FCFCFC")
@@ -83,7 +83,8 @@ def generate_master_schedule_excel(
         (a.job_id, a.machine_id, a.allocation_date): a.planned_minutes for a in allocations
     }
 
-    machine_summaries = [get_machine_monthly_summary(db, m, planning_year, planning_month, tz_name) for m in machines]
+    cap_ctx = build_capacity_context(db, machines[0].company_id, start_date, end_date, tz_name) if machines else None
+    machine_summaries = [get_machine_monthly_summary(db, m, planning_year, planning_month, tz_name, ctx=cap_ctx) for m in machines]
     summary_by_machine = {s["machine_id"]: s for s in machine_summaries}
 
     wb = openpyxl.Workbook()
@@ -291,13 +292,15 @@ def generate_master_schedule_excel(
                 cell.fill = status_fill
 
         col_cursor = fixed_cols + 1
+        style_empty_grid = (num_days * n_machines * len(jobs)) <= 200_000
         for day_num in range(1, num_days + 1):
             d = date(planning_year, planning_month, day_num)
             for m in machines:
                 mins = alloc_map.get((job.id, m.id, d), 0)
-                c = ws_plan.cell(row=r, column=col_cursor, value=minutes_to_hours(mins) if mins > 0 else None)
-                c.font = FONT_BODY
-                c.border = DOTTED_BORDER
+                if mins > 0 or style_empty_grid:
+                    c = ws_plan.cell(row=r, column=col_cursor, value=minutes_to_hours(mins) if mins > 0 else None)
+                    c.font = FONT_BODY
+                    c.border = DOTTED_BORDER
                 col_cursor += 1
 
     # Conditional Formatting Rules matching reference workbook

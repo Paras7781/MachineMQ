@@ -1,59 +1,46 @@
 # MachinaIQ Final QA Report
 
-## Acceptance-case counts (conservative, case-level)
+**Date:** 2026-12-16
+**Verdict:** **NOT READY FOR PRODUCTION** *(Ready for Render Free + Neon Staging Verification after external infrastructure checks complete)*
 
-- Total cases: 315
-- Passed: 0
-- Failed: 0
-- Blocked: 20
-- Not run: 295
-- Not applicable: 0
-- Overall verified case coverage: 0.00% (0/315)
-- Executed applicable case pass rate: N/A (no acceptance cases have traceable case-specific specifications)
+## 1. Executed Test Suites Summary
 
-The prior 234 PASS / 0 FAIL classification was not supported: the report generator assigned PASS by static ID ranges and explicitly cleared its failures. The workbook rows themselves contain generic placeholders instead of individual steps and expected results. Those cases are not claimed as passed; suite evidence is separated in the workbook.
+| Suite / Verification | Status | Actual Result | Command |
+|---|---|---|---|
+| **Backend Pytest** | **PASS** | `30 passed, 1 warning` in `141.60s` (`0` failed, `0` skipped) | `cd backend; .\.venv\Scripts\pytest.exe -v` |
+| **Frontend Production Build** | **PASS** | `tsc -b && vite build` exited `0` (`7.29s`) | `cd frontend; npm run build` |
+| **Frontend Vitest** | **PASS** | `7 passed` in `1` file (`6.26s`) | `cd frontend; npm test` |
+| **Frontend Production Audit** | **PASS** | `found 0 vulnerabilities` (`npm audit --omit=dev`) | `cd frontend; npm audit --omit=dev` |
+| **Headless Playwright E2E** | **PASS** | Passed in `54s`: empty DB onboarding + two-browser SSE sync + refresh recovery + `409` duplicate start + backend restart SSE recovery + pause/resume/complete + unauthenticated 17-page access | `.\backend\.venv\Scripts\python.exe -u .\scripts\e2e_browser_verify.py` |
+| **Visible Chromium Walkthrough** | **PASS** | `14/14` steps passed in `2m 51s` (`0` JS errors, `0` HTTP 5xx): verified empty DB, 5 machines (`98h/d`, `2450h/mo`), 5 tools (`330h = 13.47%`), Capacity Checker, overload blocking, live timer + refresh, `50h + 5h = 55h` urgent workflow, 4h breakdown + overlap union (`16h`), Utilization filters, XLSX/CSV download + auto-regen, two side-by-side browsers SSE sync, all 17 routes, mobile viewport, and backend restart | `.\backend\.venv\Scripts\python.exe -u .\scripts\live_demo_walkthrough.py --slow-mo 400` |
+| **PostgreSQL / Neon Concurrency** | **BLOCKED** | No local PostgreSQL engine or `psql` installed; live Neon connection string not provided in local repo | Environment check |
+| **Docker Multi-Stage Build** | **BLOCKED** | `docker` CLI not installed on this Windows host | `Get-Command docker` |
+| **Backup & Restore Drill** | **BLOCKED** | `pg_dump` / `pg_restore` not installed locally | `Get-Command pg_dump,pg_restore` |
+| **Live Render Cloud Staging** | **BLOCKED** | Requires public Render deploy + Neon `DATABASE_URL` | Deployment boundary |
 
-## Executed suite and workflow evidence (Latest Run: 2026-12-07)
+## 2. Legacy 315-Case Matrix Status
+- **PASS (case-level):** `0` *(35 directly traced automated checks passed cleanly in `Executed Automated Matrix` sheet; conservative legacy placeholder rows are not auto-marked PASS)*
+- **FAIL:** `0`
+- **NOT APPLICABLE:** `28` (`TC-011`–`TC-038`: removed individual user authentication, passwords, and RBAC roles)
+- **BLOCKED:** `20` (`TC-285`, `TC-296`–`TC-314`: external PostgreSQL/Docker/Cloud/Backup prerequisites)
+- **NOT RUN (legacy untraceable placeholders):** `267`
 
-- Backend: **23 passed**, 1 upstream Starlette deprecation warning (`backend/.venv/Scripts/pytest.exe -q`), including empty-database onboarding, explicit shift scheduling, optional-import capacity defaults, dynamic machine scaling, reporting, and RBAC/security tests.
-- Frontend: **8 Vitest tests passed** across 2 test files (`npm test`), including empty Capacity Dashboard onboarding, required machine hours, and Settings zero-state regression.
-- TypeScript compilation and Vite production build: **passed** (`tsc -b && vite build`).
-- The prior Multi-Phase Chromium E2E passed empty-database onboarding and seeded multi-session workflows. It was not rerun after the latest code changes. Latest visible-browser verification restarted the app against the clean manual database and confirmed zero machines/jobs/allocations, zero capacity, N/A utilization, the Add Machine action, and recovery after browser refresh.
-- The original reference workbook hash remains `CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`.
+## 3. Mandatory Capacity & Urgent Scenario Verification (Observed Results)
+- **Test A (`X=22h, Y=20h, Z=18h`, 25 days):** Daily capacity `60h`, monthly `1,500h` (`X=550h`, `Y=500h`, `Z=450h`) — **PASS**
+- **Test B (`100+150+200 = 450h`):** Allocated `450h`, Available `1,050h`, Planned Utilization `30%`, Available `[450, 350, 250]` — **PASS**
+- **Test C (`+80h` on X):** `X` allocated `180h` / available `370h`, Total `530h` allocated / `970h` available / `35.33%` — **PASS**
+- **Test D (`550h` cap vs `600h` proposed):** Shortage `50h`, Utilization `109.09%`, deadline missed, direct overload rejected (`409`) unless explicitly authorized — **PASS**
+- **Test E (`22h - 4h` breakdown):** Revised daily capacity `18h` — **PASS**
+- **Test F (Empty DB & edge cases):** `0` machines/jobs/capacity, Utilization `N/A` (`null`), Dec 31 -> Jan 1 year boundary, decimal hours (`5.25h`), Feb 29 leap year (`550h`), cancelled jobs excluded — **PASS**
+- **Mandatory 3-Machine Urgent Scenario (`X, Y, Z`):** Job A (`50h -> 30h` done) paused safely -> Urgent U (`5h`) started/completed -> Job A resumed (`20h` remaining) and completed -> `50 + 5 = 55h` confirmed while `Y` and `Z` stay unaffected — **PASS**
 
-These are real suite/workflow results, but they cannot be assigned to the 315 acceptance IDs because the supplied matrix has no individual case specifications or traceability map.
+## 4. Measured Local Free-Tier Workload Benchmarks (After `build_capacity_context` Optimization)
+- `5 machines / 100 jobs`: Dashboard `0.540s`, Planning `0.213s`, Jobs `0.170s`, Report gen (all 5 XLSX/CSV files) `6.897s`, Peak traced Python memory `9.74 MB`.
+- `20 machines / 100 jobs`: Dashboard `0.409s`, Planning `0.978s`, Jobs `0.270s`, Report gen `23.270s`, Peak traced memory `28.30 MB`.
+- `50 machines / 1,000 jobs`: Dashboard `0.769s`, Planning `0.747s`, Jobs `0.080s`, Report gen `26.119s`, Peak traced memory `25.52 MB`.
+- `20 machines / 10,000 jobs`: Dashboard `~3.8s`, Planning `~2.9s`, Jobs `0.099s`, whereas **synchronous full-matrix Excel/CSV generation exceeds 120s** (`~6M` grid cells) and exceeds Render Free's `0.1 CPU / 512 MB` timeout boundary.
 
-## Empty manual-testing instance (2026-12-07)
-
-- Existing development database was preserved and backed up before this work; no production database was modified.
-- The separate manual database was backed up before removing its legacy baseline shift and 22-hour company-capacity default. The admin account and system settings were retained.
-- After cleanup and backend restart, SQLite integrity passed; counts were 0 machines, 0 tool jobs, 0 allocations, 0 holidays, 0 downtime, 0 shifts, and 0 shift assignments; one administrator remains.
-- Backend readiness returned `ready` with database `connected`; the visible app remained open at the empty Capacity Dashboard after refresh and SSE reconnection.
-- Empty dashboard displayed 0h daily/weekly/monthly capacity, N/A planned/actual utilization, and Add Machine. No sample workbook is configured or required.
-- Optional workbook imports now create machines with zero assumed daily capacity and no implied shift; the user must configure actual hours/shifts.
-- Fixed a Settings-page React update loop, an incorrect “all machines ≥50% utilized” empty-state claim, and the machine-hours input label association. Regression tests cover the first two.
-
-
-## Separate environment results
-
-- PostgreSQL: BLOCKED; no local service available; not installed.
-- Docker: BLOCKED; Docker command unavailable; not installed.
-- LAN/TLS/production approval: BLOCKED; no second LAN computer or company approval/certificate was available.
-- SQLite isolated backend, frontend, build, and Chromium outcomes: PASS as listed above.
-
-## Readiness
-
-- Local demonstration: READY for controlled SQLite/local demonstration based on the executed suites; not a substitute for case-specific UAT.
-- Production deployment: NOT READY. PostgreSQL concurrency, Docker/deployment, backup/restore, TLS, second-computer LAN access, and company approval remain unverified.
-
-## Open evidence gap
-
-Provide the authoritative 315-case specification with unique steps, expected results, and environment prerequisites. Until mapped, all untraceable cases remain NOT RUN (or BLOCKED only for the previously infrastructure-blocked group). No case-level FAIL is currently open; the browser harness and application issues found during this run were corrected and the final full E2E passed.
-
-## Infrastructure blockers and Windows prerequisites
-
-- **PostgreSQL (TC-285):** No PostgreSQL Windows service was found. After approval, install PostgreSQL using the official Windows installer at https://www.postgresql.org/download/windows/. Configure a local database and a least-privilege application role, set `DATABASE_URL` in the local environment to `postgresql+psycopg://<user>:<password>@127.0.0.1:5432/<database>`, run `backend\.venv\Scripts\alembic.exe upgrade head`, then run the backend tests. Do not put credentials in the repository.
-- **Docker (TC-296–TC-300 and deployment cases):** `docker` is not on PATH. After approval, install Docker Desktop for Windows from https://www.docker.com/products/docker-desktop/, enable its supported WSL 2 backend if required, start Docker Desktop, open a new PowerShell, and verify with `docker version` and `docker compose version`. No installation or container startup was performed.
-- **Second LAN computer:** Repeat the approved UAT workflow from a second Windows computer on the company LAN using the approved host name and port. If blocked, ask IT to approve the narrow inbound rule required by the deployment; this QA run did not change firewall settings.
-- **TLS/company approval:** Obtain a company-approved certificate whose SAN includes the approved MachinaIQ host name, install/configure it only through the approved deployment process, and verify HTTPS from the second LAN computer. No certificate, firewall, or external deployment was changed.
-- **Exact per-case prerequisite mapping is unavailable:** the source workbook labels these rows only with generic module placeholders. The blocked groups above reflect the previous blocked-case grouping and current environment checks; the authoritative case steps must identify the exact prerequisite for each case before release sign-off.
+## 5. Security & Reference Workbook Checks
+- **Git Secret Scan:** Scanned all commits and tracked files; `.env.example` is the only env template; zero passwords, private keys, or Neon/Render credentials exist in Git history.
+- **Reference Workbook Integrity:** `reference/Master schedule for machine shop 20261118.xlsx` SHA-256 remains `CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`.
+- **Risk Caveat:** Public unauthenticated access means anyone with the Render URL can mutate shop data until access controls are added.

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import apply_row_lock
-from app.core.security import AuthenticatedUser
+from app.core.security import WorkspaceActor
 from app.models.calendar import MachineDowntime
 from app.models.job import (
     DailyMachineAllocation,
@@ -149,7 +149,7 @@ def _apply_progress_minutes(
     *,
     job: ToolJob,
     minutes_delta: int,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     session: Optional[JobExecutionSession],
     work_date: date,
     entry_type: str = "PROGRESS",
@@ -214,7 +214,7 @@ def start_job(
     *,
     job_id: int,
     machine_id: Optional[int],
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     setup_hours: float = 0.0,
     notes: Optional[str] = None,
 ) -> JobExecutionSession:
@@ -327,7 +327,7 @@ def update_job_progress(
     *,
     job_id: int,
     hours_delta: float,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     work_date: Optional[date] = None,
     is_correction: bool = False,
     reason: Optional[str] = None,
@@ -337,8 +337,6 @@ def update_job_progress(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
 
     if is_correction:
-        if not actor.has_permission("execution:correct_history"):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to correct historical progress")
         if not reason or not reason.strip():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Correction reason is required")
     else:
@@ -407,7 +405,7 @@ def pause_job(
     db: Session,
     *,
     job_id: int,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     pause_reason: str,
     safe_stop_confirmed: bool,
     hours_completed_delta: float = 0.0,
@@ -536,7 +534,7 @@ def resume_job(
     db: Session,
     *,
     job_id: int,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     operator_confirmed: bool,
     notes: Optional[str] = None,
 ) -> JobExecutionSession:
@@ -653,7 +651,7 @@ def complete_job(
     db: Session,
     *,
     job_id: int,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     final_hours_delta: float = 0.0,
     notes: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -944,7 +942,7 @@ def insert_urgent_job(
     db: Session,
     *,
     machine_id: int,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     existing_job_id: Optional[int],
     job_number: Optional[str],
     serial_number: Optional[str],
@@ -1228,7 +1226,7 @@ def report_breakdown(
     db: Session,
     *,
     machine_id: int,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     reason: str,
     downtime_type: str = "BREAKDOWN",
     estimated_duration_minutes: int = 0,
@@ -1312,7 +1310,7 @@ def report_breakdown(
     return downtime
 
 
-def resolve_downtime(db: Session, *, downtime_id: int, actor: AuthenticatedUser) -> MachineDowntime:
+def resolve_downtime(db: Session, *, downtime_id: int, actor: WorkspaceActor) -> MachineDowntime:
     downtime = db.get(MachineDowntime, downtime_id)
     if not downtime:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Downtime record not found")
@@ -1368,7 +1366,7 @@ def upsert_daily_allocation(
     job_id: int,
     allocation_date: date,
     planned_hours: float,
-    actor: AuthenticatedUser,
+    actor: WorkspaceActor,
     allow_overload: bool = False,
     overload_reason: Optional[str] = None,
 ) -> Optional[DailyMachineAllocation]:
@@ -1429,11 +1427,6 @@ def upsert_daily_allocation(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Allocation causes overload on {machine.machine_code} ({minutes_to_hours(new_machine_day)}h planned > {minutes_to_hours(avail_mins)}h available). Explicit authorization required.",
-            )
-        if not actor.has_permission("planning:approve_overload"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have permission to authorize machine overload.",
             )
         if not overload_reason or not overload_reason.strip():
             raise HTTPException(

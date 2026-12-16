@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { LoginPage } from "../src/pages/LoginPage";
+import { AppLayout } from "../src/layouts/AppLayout";
 import { CapacityDashboardPage } from "../src/pages/CapacityDashboardPage";
 import { CapacityCalendarPage } from "../src/pages/CapacityCalendarPage";
 import { MachinesPage } from "../src/pages/MachinesPage";
@@ -17,13 +17,8 @@ globalThis.ResizeObserver = class ResizeObserver {
   disconnect() {}
 };
 
-vi.mock("../src/hooks/useAuth", () => ({
-  useAuth: () => ({
-    login: vi.fn().mockResolvedValue(undefined),
-    user: null,
-    loading: false,
-    hasPermission: (p: string) => p === "machines:write" || p === "jobs:create" || p === "calendar:write",
-  }),
+vi.mock("../src/hooks/useRealtime", () => ({
+  useRealtimeSync: () => ({ connected: true, status: "connected" }),
 }));
 
 vi.mock("../src/services/api", () => ({
@@ -70,18 +65,28 @@ vi.mock("../src/services/api", () => ({
 }));
 
 describe("MachinaIQ UI components", () => {
-  it("renders LoginPage with validation messages when submitted empty", async () => {
-    const qc = new QueryClient();
+  it("renders unified AppLayout with all functional pages accessible and no login or user management", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
         <MemoryRouter>
-          <LoginPage />
+          <AppLayout
+            planningYear={2026}
+            planningMonth={12}
+            setPlanningYear={vi.fn()}
+            setPlanningMonth={vi.fn()}
+          />
         </MemoryRouter>
       </QueryClientProvider>
     );
     expect(screen.getByText("MachinaIQ")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
-    expect(await screen.findByText(/enter username or employee id/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Capacity Dashboard" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Operator Workspace" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Production Planning" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Reports" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.queryByText(/users & roles/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /logout|sign in/i })).not.toBeInTheDocument();
   });
 
   it("renders StatusBadge, PriorityBadge, and ProgressBar accurately", () => {

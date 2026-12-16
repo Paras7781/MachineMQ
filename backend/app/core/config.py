@@ -17,16 +17,13 @@ class Settings(BaseSettings):
     COMPANY_NAME: str = "Precision Mechanical Works"
     COMPANY_TIMEZONE: str = "Asia/Kolkata"
 
-    SECRET_KEY: str = "dev-only-change-me-in-production-at-least-32-chars"
-    JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-    COOKIE_SECURE: bool = False
+    SECRET_KEY: str = "machinaiq-internal-config-no-individual-auth"
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"
-    LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 10
-    LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 300
+    WRITE_RATE_LIMIT_MAX_REQUESTS: int = 120
+    WRITE_RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     DATABASE_URL: str = "sqlite:///./storage/machinaiq_dev.db"
+    FRONTEND_DIST_DIR: str = ""
 
     STORAGE_ROOT: str = "./storage"
     REPORT_AUTO_REGENERATE_DEFAULT: bool = True
@@ -62,18 +59,20 @@ class Settings(BaseSettings):
     def backups_path(self) -> Path:
         return self.storage_path / "backups"
 
-    @field_validator("SECRET_KEY")
+    @field_validator("DATABASE_URL")
     @classmethod
-    def validate_secret_length(cls, v: str) -> str:
-        if len(v) < 32:
-            raise ValueError("SECRET_KEY must be at least 32 characters long")
+    def normalize_database_url(cls, v: str) -> str:
+        # Cloud PostgreSQL providers (Render, Neon, Railway) emit postgres:// or postgresql://.
+        # SQLAlchemy needs the explicit psycopg v3 driver prefix since psycopg2 is not installed.
+        if v.startswith("postgres://"):
+            return "postgresql+psycopg://" + v[len("postgres://") :]
+        if v.startswith("postgresql://"):
+            return "postgresql+psycopg://" + v[len("postgresql://") :]
         return v
 
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
         if self.APP_ENV.lower() == "production":
-            if "dev-only" in self.SECRET_KEY or self.SECRET_KEY.startswith("change-me"):
-                raise ValueError("Production mode forbids default development SECRET_KEY")
             if self.OPENAPI_ENABLED:
                 raise ValueError("Production mode should disable public OpenAPI documentation (OPENAPI_ENABLED=false)")
             if self.DATABASE_URL.startswith("sqlite"):

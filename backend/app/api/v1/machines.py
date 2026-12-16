@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.job import JobExecutionSession, MachineJobQueue, ToolJob
 from app.models.machine import Machine, MachineCapability, MachineCategory
 from app.scheduling.calculations import get_machine_day_summary, hours_to_minutes, minutes_to_hours
@@ -47,7 +47,7 @@ def _serialize_machine(m: Machine) -> MachineOut:
 
 @router.get("/categories")
 def list_categories(
-    current_user: AuthenticatedUser = Depends(require_permission("machines:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     cats = db.scalars(select(MachineCategory).order_by(MachineCategory.sort_order, MachineCategory.name)).all()
@@ -60,7 +60,7 @@ def list_categories(
 @router.post("/categories", status_code=status.HTTP_201_CREATED)
 def create_category(
     payload: MachineCategoryCreate,
-    current_user: AuthenticatedUser = Depends(require_permission("machines:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     existing = db.scalar(
@@ -88,7 +88,7 @@ def create_category(
 def list_machines(
     include_inactive: bool = Query(False),
     category_id: Optional[int] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("machines:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     stmt = (
@@ -146,7 +146,7 @@ def _resolve_or_create_category(
 @router.post("", response_model=MachineOut, status_code=status.HTTP_201_CREATED)
 def create_machine(
     payload: MachineCreate,
-    current_user: AuthenticatedUser = Depends(require_permission("machines:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     if db.scalar(
@@ -211,7 +211,7 @@ def create_machine(
 def update_machine(
     machine_id: int,
     payload: MachineUpdate,
-    current_user: AuthenticatedUser = Depends(require_permission("machines:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     m = db.scalar(
@@ -291,7 +291,7 @@ def update_machine(
 @router.get("/{machine_id}/queue")
 def get_machine_queue(
     machine_id: int,
-    current_user: AuthenticatedUser = Depends(require_permission("machines:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     m = db.get(Machine, machine_id)
@@ -339,7 +339,7 @@ def get_machine_queue(
 @router.get("/{machine_id}/history")
 def get_machine_history(
     machine_id: int,
-    current_user: AuthenticatedUser = Depends(require_permission("machines:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     sessions = db.scalars(

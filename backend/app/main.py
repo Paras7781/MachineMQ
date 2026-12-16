@@ -1,14 +1,17 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from app.api.v1 import api_v1_router
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory
 from app.core.logging import configure_logging, set_correlation_id
+from app.core.security import write_rate_limiter
 from app.services.bootstrap_service import ensure_system_baseline
 from app.workers.report_worker import ReportWorkerThread
 
@@ -60,6 +63,13 @@ app.add_middleware(
 @app.middleware("http")
 async def correlation_middleware(request: Request, call_next):
     cid = set_correlation_id(request.headers.get("X-Correlation-ID"))
+    if (
+        settings.APP_ENV.lower() != "testing"
+        and request.url.path.startswith("/api/v1/")
+        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+    ):
+        client_ip = request.client.host if request.client else "unknown"
+        write_rate_limiter.check(client_ip)
     response = await call_next(request)
     response.headers["X-Correlation-ID"] = cid
     if request.url.path.startswith("/api/v1/"):
@@ -83,4 +93,45 @@ def readiness_check():
 
 
 app.include_router(api_v1_router)
+
+
+@app.api_route(
+    "/api/{full_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+def api_not_found(full_path: str):
+    return JSONResponse(status_code=404, content={"detail": "API endpoint not found"})
+
+
+def _resolve_frontend_dist() -> Path | None:
+    if settings.FRONTEND_DIST_DIR:
+        candidate = Path(settings.FRONTEND_DIST_DIR).resolve()
+        if (candidate / "index.html").is_file():
+            return candidate
+    for candidate in (
+        Path("/app/frontend_dist"),
+        Path(__file__).resolve().parents[2] / "frontend" / "dist",
+    ):
+        if (candidate / "index.html").is_file():
+            return candidate.resolve()
+    return None
+
+
+_frontend_dist = _resolve_frontend_dist()
+if _frontend_dist is not None:
+    assets_dir = _frontend_dist / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        if full_path:
+            target = (_frontend_dist / full_path).resolve()
+            if target.is_relative_to(_frontend_dist) and target.is_file():
+                return FileResponse(str(target))
+        return FileResponse(str(_frontend_dist / "index.html"))
+
 

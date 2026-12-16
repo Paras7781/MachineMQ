@@ -19,6 +19,8 @@ def build_engine(database_url: str | None = None):
         connect_args = {"check_same_thread": False}
         if ":memory:" in url:
             kwargs["poolclass"] = StaticPool
+    else:
+        kwargs.update({"pool_size": 5, "max_overflow": 5, "pool_recycle": 300})
 
     engine = create_engine(url, connect_args=connect_args, **kwargs)
 

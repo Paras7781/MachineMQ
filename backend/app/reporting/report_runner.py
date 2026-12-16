@@ -102,6 +102,7 @@ def run_report_generation(
         }
         records: Dict[str, GeneratedReport] = {}
         for fmt, (l_path, h_path) in artifacts.items():
+            raw_bytes = l_path.read_bytes()
             rec = GeneratedReport(
                 generation_job_id=generation_job.id if generation_job else None,
                 template_id=active_tpl.id if active_tpl else None,
@@ -110,7 +111,8 @@ def run_report_generation(
                 report_format=fmt,
                 file_path=str(l_path),
                 history_path=str(h_path),
-                file_size_bytes=l_path.stat().st_size,
+                file_size_bytes=len(raw_bytes),
+                content_bytes=raw_bytes,
                 generation_trigger=trigger_reason,
                 generated_by_id=triggered_by_id,
                 data_revision=data_revision,
@@ -145,7 +147,7 @@ def run_report_generation(
             severity="CRITICAL",
             title=f"Report Generation Failed ({planning_year}-{planning_month:02d})",
             message=str(exc),
-            target_role="ADMIN",
+            target_role=None,
         )
         db.commit()
         raise

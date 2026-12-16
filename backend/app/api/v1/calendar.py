@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.calendar import CapacityException, Holiday, MachineDowntime, MachineShiftAssignment, Shift
 from app.models.machine import Machine
 from app.scheduling.calculations import get_machine_day_summary, minutes_to_hours
@@ -37,7 +37,7 @@ class DowntimeScheduleCreateRequest(BaseModel):
 
 @router.get("/shifts")
 def list_shifts(
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     shifts = db.scalars(select(Shift).order_by(Shift.code)).all()
@@ -60,7 +60,7 @@ def list_shifts(
 @router.post("/shifts", status_code=status.HTTP_201_CREATED)
 def create_shift(
     payload: ShiftCreateRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     if db.scalar(select(Shift).where(Shift.company_id == current_user.company_id, Shift.code == payload.code)):
@@ -92,7 +92,7 @@ def create_shift(
 @router.post("/machine-shifts")
 def assign_machine_shift(
     payload: MachineShiftAssignRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     existing = db.scalar(
@@ -120,7 +120,7 @@ def assign_machine_shift(
 @router.get("/holidays")
 def list_holidays(
     year: int | None = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     stmt = select(Holiday).order_by(Holiday.holiday_date)
@@ -144,7 +144,7 @@ def list_holidays(
 @router.post("/holidays", status_code=status.HTTP_201_CREATED)
 def create_holiday(
     payload: HolidayCreateRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     h = Holiday(
@@ -180,7 +180,7 @@ def create_holiday(
 @router.delete("/holidays/{holiday_id}")
 def delete_holiday(
     holiday_id: int,
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     h = db.get(Holiday, holiday_id)
@@ -195,7 +195,7 @@ def delete_holiday(
 
 @router.get("/exceptions")
 def list_capacity_exceptions(
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(select(CapacityException).order_by(CapacityException.exception_date.desc())).all()
@@ -216,7 +216,7 @@ def list_capacity_exceptions(
 @router.post("/exceptions", status_code=status.HTTP_201_CREATED)
 def create_capacity_exception(
     payload: CapacityExceptionCreateRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     if not db.get(Machine, payload.machine_id):
@@ -254,7 +254,7 @@ def create_capacity_exception(
 
 @router.get("/downtime")
 def list_downtime(
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(select(MachineDowntime).order_by(MachineDowntime.start_at.desc()).limit(100)).all()
@@ -276,7 +276,7 @@ def list_downtime(
 @router.post("/downtime", status_code=status.HTTP_201_CREATED)
 def schedule_machine_downtime(
     payload: DowntimeScheduleCreateRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     m = db.get(Machine, payload.machine_id)
@@ -341,7 +341,7 @@ def schedule_machine_downtime(
 @router.post("/downtime/{downtime_id}/resolve")
 def resolve_machine_downtime(
     downtime_id: int,
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:write")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     dt = resolve_downtime(db, downtime_id=downtime_id, actor=current_user)
@@ -352,7 +352,7 @@ def resolve_machine_downtime(
 def capacity_preview(
     start_date: date = Query(...),
     end_date: date = Query(...),
-    current_user: AuthenticatedUser = Depends(require_permission("calendar:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     tz_name = get_settings().COMPANY_TIMEZONE

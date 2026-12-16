@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.calendar import Holiday, MachineDowntime
 from app.models.job import (
     DailyMachineAllocation,
@@ -18,7 +18,7 @@ from app.models.job import (
     ToolJob,
 )
 from app.models.machine import Machine
-from app.scheduling.calculations import get_machine_monthly_summary, minutes_to_hours
+from app.scheduling.calculations import build_capacity_context, get_machine_monthly_summary, minutes_to_hours
 from app.scheduling.engine import upsert_daily_allocation
 from app.schemas.planning import (
     BulkAllocationRequest,
@@ -41,7 +41,7 @@ def get_monthly_planning_matrix(
     status_filter: Optional[str] = Query(None, alias="status"),
     priority: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("planning:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
@@ -83,8 +83,9 @@ def get_monthly_planning_matrix(
         alloc_lookup[f"{a.job_id}:{a.machine_id}:{a.allocation_date.isoformat()}"] = minutes_to_hours(a.planned_minutes)
 
     daily_machine_totals: List[Dict] = []
+    cap_ctx = build_capacity_context(db, machines[0].company_id, dates[0], dates[-1], settings.COMPANY_TIMEZONE) if machines else None
     for m in machines:
-        m_sum = get_machine_monthly_summary(db, m, year, month, settings.COMPANY_TIMEZONE)
+        m_sum = get_machine_monthly_summary(db, m, year, month, settings.COMPANY_TIMEZONE, ctx=cap_ctx)
         for d_res in m_sum["daily"]:
             daily_machine_totals.append(
                 {
@@ -141,7 +142,7 @@ def get_monthly_planning_matrix(
 @router.put("/allocations")
 def upsert_allocation_endpoint(
     payload: DailyAllocationUpsertRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     alloc = upsert_daily_allocation(
@@ -164,7 +165,7 @@ def upsert_allocation_endpoint(
 @router.post("/allocations/bulk")
 def bulk_allocations(
     payload: BulkAllocationRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     updated = 0
@@ -186,7 +187,7 @@ def bulk_allocations(
 @router.post("/queue/reorder")
 def reorder_machine_queue(
     payload: QueueReorderRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     machine = db.get(Machine, payload.machine_id)
@@ -239,7 +240,7 @@ def get_gantt_schedule(
     end_date: date = Query(...),
     machine_id: Optional[int] = Query(None),
     job_id: Optional[int] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("planning:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
@@ -335,7 +336,7 @@ def get_gantt_schedule(
 @router.post("/segments/reschedule")
 def reschedule_segment(
     payload: SegmentRescheduleRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("planning:edit")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     seg = db.get(JobScheduleSegment, payload.segment_id)

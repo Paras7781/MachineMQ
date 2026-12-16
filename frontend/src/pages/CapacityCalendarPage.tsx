@@ -2,14 +2,12 @@ import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Calendar, CheckCircle, Plus, Trash2 } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { StatusBadge } from "../components/ui/Badges";
 import type { Machine } from "../types";
 
 export function CapacityCalendarPage({ planningYear }: { planningYear: number }) {
-  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
-  const canWrite = hasPermission("calendar:write");
+  const canWrite = true;
 
   const [holDate, setHolDate] = useState("");
   const [holName, setHolName] = useState("");

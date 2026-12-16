@@ -20,9 +20,8 @@ import openpyxl
 from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory
-from app.core.security import AuthenticatedUser, hash_password
+from app.core.security import WorkspaceActor
 from app.importing.excel_importer import preview_or_import_excel
-from app.models.auth import Role, User, UserRole
 from app.models.job import ToolJob
 from app.models.machine import Machine
 from app.reporting.report_runner import run_report_generation
@@ -38,21 +37,9 @@ def main() -> None:
     Base.metadata.create_all(bind=get_engine())
     with get_session_factory()() as db:
         company = ensure_system_baseline(db)
-        admin_role = db.scalar(select(Role).where(Role.code == "ADMIN"))
-        user = User(
-            company_id=company.id,
-            employee_id="EMP-VERIFY",
-            username="verify_admin",
-            full_name="Verification Runner",
-            password_hash=hash_password("VerifyPass123!"),
-            is_active=True,
-        )
-        db.add(user)
-        db.flush()
-        db.add(UserRole(user_id=user.id, role_id=admin_role.id))
         db.commit()
 
-        actor = AuthenticatedUser(user=user, roles=["ADMIN"], permissions={"imports:execute", "reports:generate"})
+        actor = WorkspaceActor(company_id=company.id)
         res = preview_or_import_excel(
             db,
             filename=ref_path.name,

@@ -77,34 +77,18 @@ def init_empty_demo_db(env: dict) -> None:
 
     subprocess.run([str(BACKEND_DIR / ".venv" / "Scripts" / "alembic.exe"), "upgrade", "head"], cwd=str(BACKEND_DIR), env=env, check=True)
 
-    # Create baseline & 5 test user accounts ONLY — ZERO sample machines, jobs, or allocations!
-    seed_users_code = """
-import os
+    # Create system baseline ONLY — ZERO users, ZERO sample machines, jobs, or allocations!
+    seed_baseline_code = """
 from app.core.database import Base, get_engine, get_session_factory
-from app.core.security import hash_password
-from app.models.auth import Role, User, UserRole
 from app.services.bootstrap_service import ensure_system_baseline
 
 Base.metadata.create_all(bind=get_engine())
 with get_session_factory()() as db:
-    company = ensure_system_baseline(db)
-    accounts = [
-        ("EMP-001", "admin", "Demo Administrator", "ADMIN", "Admin@12345"),
-        ("EMP-002", "planner", "Demo Planner", "PLANNER", "Planner@12345"),
-        ("EMP-003", "operator", "Demo Operator", "OPERATOR", "Operator@12345"),
-        ("EMP-004", "supervisor", "Demo Supervisor", "SUPERVISOR", "Supervisor@12345"),
-        ("EMP-005", "viewer", "Demo Viewer", "VIEWER", "Viewer@12345"),
-    ]
-    for emp_id, uname, fname, role_code, pwd in accounts:
-        u = User(company_id=company.id, employee_id=emp_id, username=uname, full_name=fname, password_hash=hash_password(pwd), is_active=True)
-        db.add(u)
-        db.flush()
-        r = db.query(Role).filter(Role.code == role_code).one()
-        db.add(UserRole(user_id=u.id, role_id=r.id))
+    ensure_system_baseline(db)
     db.commit()
-print("Empty demo DB initialized cleanly (0 machines, 0 jobs).")
+print("Empty demo DB initialized cleanly (0 users, 0 machines, 0 jobs).")
 """
-    subprocess.run([str(BACKEND_DIR / ".venv" / "Scripts" / "python.exe"), "-c", seed_users_code], cwd=str(BACKEND_DIR), env=env, check=True)
+    subprocess.run([str(BACKEND_DIR / ".venv" / "Scripts" / "python.exe"), "-c", seed_baseline_code], cwd=str(BACKEND_DIR), env=env, check=True)
 
 
 def set_plan_period(page: Page, month: int, year: int) -> None:
@@ -112,28 +96,8 @@ def set_plan_period(page: Page, month: int, year: int) -> None:
     page.select_option('select[aria-label="Planning Month"]', str(month))
 
 
-ROUTE_PARENTS = {
-    "/machine-capacity": "/machines",
-    "/calendar": "/machines",
-    "/utilization": "/machines",
-    "/operator": "/jobs",
-    "/urgent": "/jobs",
-    "/paused": "/jobs",
-    "/capacity-checker": "/planning",
-    "/schedule": "/planning",
-    "/import": "/reports",
-    "/audit": "/settings",
-    "/users": "/settings",
-}
-
-
 def open_route(page: Page, route: str) -> None:
-    parent = ROUTE_PARENTS.get(route)
-    if parent:
-        if page.locator(f'a[href="{route}"]').count() == 0:
-            page.click(f'a[href="{parent}"]')
-            page.wait_for_selector(f'a[href="{route}"]', timeout=10000)
-    page.click(f'a[href="{route}"]')
+    page.click(f'aside nav a[href="{route}"]')
 
 
 def main() -> None:
@@ -217,26 +181,22 @@ def main() -> None:
             page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
             page.on("response", lambda resp: server_5xx.append(f"{resp.status} {resp.url}") if resp.status >= 500 else None)
 
-            # ---------------- STEP 1: Login ----------------
-            log_step("Step 1 — Opening Login page & authenticating as admin...")
-            page.goto(f"{base_url}/login", wait_until="domcontentloaded")
-            page.fill('input[placeholder*="admin"]', "admin")
-            page.fill('input[type="password"]', "Admin@12345")
-            shot(page, "01_login.png")
-            page.click('button[type="submit"]')
+            # ---------------- STEP 1: Direct Unauthenticated Entry ----------------
+            log_step("Step 1 — Opening Dashboard directly without login & verifying all 17 pages...")
+            page.goto(f"{base_url}/", wait_until="domcontentloaded")
             page.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
-            main_sidebar_links = ["/", "/machines", "/jobs", "/planning", "/reports"]
-            assert page.locator("aside nav a").count() == 5, f"Expected 5 main sidebar links, got {page.locator('aside nav a').count()}"
-            for href in main_sidebar_links:
-                assert page.locator(f'aside nav a[href="{href}"]').count() == 1, f"Missing main nav link {href}"
-            assert page.locator('aside a[href="/settings"]').count() == 1, "Missing Settings link in sidebar footer"
+            shot(page, "01_direct_dashboard_entry.png")
             all_routes = [
-                "/", "/machines", "/machine-capacity", "/calendar", "/utilization",
-                "/jobs", "/operator", "/urgent", "/paused",
-                "/planning", "/capacity-checker", "/schedule",
-                "/reports", "/import", "/settings", "/audit", "/users",
+                "/", "/live-overview", "/machines", "/machine-capacity", "/capacity-checker",
+                "/jobs", "/planning", "/schedule", "/operator", "/paused", "/urgent",
+                "/calendar", "/utilization", "/reports", "/import", "/audit", "/settings",
             ]
-            results["steps"]["Step 1 - Login & 5-Page Navigation"] = "PASS"
+            assert page.locator("aside nav a").count() == 17, f"Expected 17 sidebar links, got {page.locator('aside nav a').count()}"
+            for href in all_routes:
+                assert page.locator(f'aside nav a[href="{href}"]').count() == 1, f"Missing nav link {href}"
+            assert page.locator('button[title="Logout"]').count() == 0, "Logout button should be removed"
+            assert page.locator('aside a[href="/users"]').count() == 0, "Users & Roles should be removed"
+            results["steps"]["Step 1 - Direct Entry & All 17 Functional Pages"] = "PASS"
 
             # ---------------- STEP 2: Empty Dashboard ----------------
             log_step("Step 2 — Verifying Empty Database experience (no workbook, 0 sample records)...")
@@ -666,8 +626,8 @@ def main() -> None:
             results["downloads"] = {"v1_tool_a_req": tool_a_old_req, "v2_tool_a_req": tool_a_new_req, "xlsx_path": str(p_xlsx2), "csv_path": str(p_csv1)}
             results["steps"]["Step 11 - Dynamic Excel & CSV Reports"] = "PASS"
 
-            # ---------------- STEP 12: Two Visible Side-by-Side Browsers + Live SSE Sync + RBAC ----------------
-            log_step("Step 12 — Opening second side-by-side Chromium session (Operator) & verifying live SSE + RBAC...")
+            # ---------------- STEP 12: Two Visible Side-by-Side Browsers + Live SSE Sync ----------------
+            log_step("Step 12 — Opening second side-by-side Chromium session (no login) & verifying live SSE sync...")
             browser2 = pw.chromium.launch(
                 executable_path=CHROME_PATH,
                 headless=False,
@@ -676,18 +636,14 @@ def main() -> None:
             )
             ctx2 = browser2.new_context(viewport={"width": 620, "height": 780})
             page2 = ctx2.new_page()
-            page2.goto(f"{base_url}/login", wait_until="domcontentloaded")
-            page2.fill('input[placeholder*="admin"]', "operator")
-            page2.fill('input[type="password"]', "Operator@12345")
-            page2.click('button[type="submit"]')
+            page2.goto(f"{base_url}/", wait_until="domcontentloaded")
             page2.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
 
-            # Verify identical 5-page sidebar navigation, open Tool Jobs on Browser 2 (disabled Create button), and create a job in Browser 1
-            assert page2.locator("aside nav a").count() == 5, "Operator main nav count != 5"
-            assert page2.locator('aside a[href="/settings"]').count() == 1, "Operator missing Settings link"
+            # Verify identical 17-page sidebar navigation, and real-time job/machine sync between Browser A and Browser B
+            assert page2.locator("aside nav a").count() == 17, "Browser 2 nav count != 17"
             page2.click('a[href="/jobs"]')
             page2.wait_for_selector("text=JOB-A", timeout=10000)
-            assert page2.locator('button:has-text("Create Tool Job")').is_disabled(), "Operator Create Job button should be disabled"
+            assert not page2.locator('button:has-text("Create Tool Job")').is_disabled(), "Create Job button should be enabled for everyone"
 
             page.click('a[href="/jobs"]')
             page.click('button:has-text("Create Tool Job")')
@@ -697,29 +653,25 @@ def main() -> None:
 
             # Browser 2 updates automatically via SSE WITHOUT page refresh!
             page2.wait_for_selector("text=SSE Sync Bracket", timeout=15000)
-            shot(page, "12a_browser1_admin_jobs.png")
-            shot(page2, "12b_browser2_operator_sse_sync.png")
+            shot(page, "12a_browser1_jobs.png")
+            shot(page2, "12b_browser2_sse_sync.png")
 
-            # Verify Operator RBAC still blocks admin mutations at API level (403 Forbidden)
-            op_rbac_code = page2.evaluate(
+            # Verify obsolete /api/v1/auth/login and /api/v1/users remain removed (404)
+            removed_statuses = page2.evaluate(
                 """async () => {
-                    const r = await fetch('/api/v1/machines', {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
-                        credentials: 'include',
-                        body: JSON.stringify({machine_code: 'HACK', machine_name: 'Unauth', category_name: 'General'})
-                    });
-                    return r.status;
+                    const a = await fetch('/api/v1/auth/login', {method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}'});
+                    const u = await fetch('/api/v1/users');
+                    return [a.status, u.status];
                 }"""
             )
-            assert op_rbac_code == 403, f"Expected 403 for operator creating machine, got {op_rbac_code}"
-            results["steps"]["Step 12 - Two Side-by-Side Browsers, SSE Sync & RBAC"] = "PASS"
+            assert removed_statuses == [404, 404], f"Expected [404, 404] for removed auth routes, got {removed_statuses}"
+            results["steps"]["Step 12 - Two Side-by-Side Browsers & SSE Sync"] = "PASS"
 
             # ---------------- STEP 13: Visit Every Page & Responsive Mobile Check ----------------
-            log_step("Step 13 — Visiting all 5 main sections, sub-tabs & mobile viewport...")
+            log_step("Step 13 — Visiting all 17 functional pages & mobile viewport...")
             for route in all_routes:
                 open_route(page, route)
-                time.sleep(0.35)
+                time.sleep(0.3)
                 body_len = len(page.locator("main").inner_text().strip())
                 assert body_len > 20, f"Blank page on {route}"
             # Quick mobile viewport check
@@ -728,27 +680,17 @@ def main() -> None:
             time.sleep(0.5)
             shot(page, "13_mobile_capacity_dashboard.png")
             page.set_viewport_size({"width": 1240, "height": 820})
-            results["steps"]["Step 13 - All Pages, Sub-Tabs & Mobile Responsiveness"] = "PASS"
+            results["steps"]["Step 13 - All 17 Pages & Mobile Responsiveness"] = "PASS"
 
-            # ---------------- STEP 14: Persistence, Logout/Login, Session Reopen, Backend Restart ----------------
-            log_step("Step 14 — Logout/Login, Close/Reopen Browser 2, Restart Backend & Verify SSE Reconnect...")
-            page.click('button[title="Logout"]')
-            page.wait_for_url(f"{base_url}/login", timeout=10000)
-            page.fill('input[placeholder*="admin"]', "admin")
-            page.fill('input[type="password"]', "Admin@12345")
-            page.click('button[type="submit"]')
-            page.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
-
+            # ---------------- STEP 14: Persistence, Session Reopen, Backend Restart ----------------
+            log_step("Step 14 — Close/Reopen Browser 2, Page Reload, Restart Backend & Verify SSE Reconnect...")
             ctx2.close()
             browser2.close()
             browser2 = pw.chromium.launch(executable_path=CHROME_PATH, headless=False, slow_mo=500)
             ctx2 = browser2.new_context(viewport={"width": 640, "height": 800})
             page2 = ctx2.new_page()
-            page2.goto(f"{base_url}/login", wait_until="domcontentloaded")
-            page2.fill('input[placeholder*="admin"]', "planner")
-            page2.fill('input[type="password"]', "Planner@12345")
-            page2.click('button[type="submit"]')
-            page2.wait_for_selector("text=SSE Sync Bracket", timeout=15000) if "/jobs" in page2.url else page2.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
+            page2.goto(f"{base_url}/", wait_until="domcontentloaded")
+            page2.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
             ctx2.close()
             browser2.close()
 

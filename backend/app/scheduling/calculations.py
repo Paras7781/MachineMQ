@@ -1,12 +1,13 @@
 import calendar
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.calendar import CapacityException, Holiday, MachineDowntime, MachineShiftAssignment, Shift
 from app.models.job import DailyMachineAllocation, JobProgressEntry
@@ -75,6 +76,104 @@ class DailyCapacityResult:
     downtime_minutes: int = 0
 
 
+@dataclass
+class CapacityContext:
+    """Batch-preloaded calendar, shift, downtime, and allocation lookup maps to avoid N+1 SQL queries."""
+
+    holidays_by_date: Dict[date, List[Holiday]] = field(default_factory=lambda: defaultdict(list))
+    assignments_by_machine_weekday: Dict[Tuple[int, int], List[MachineShiftAssignment]] = field(default_factory=lambda: defaultdict(list))
+    shifts_by_id: Dict[int, Shift] = field(default_factory=dict)
+    exceptions_by_machine_date: Dict[Tuple[int, date], List[CapacityException]] = field(default_factory=lambda: defaultdict(list))
+    downtime_by_machine: Dict[int, List[MachineDowntime]] = field(default_factory=lambda: defaultdict(list))
+    planned_by_machine_date: Dict[Tuple[int, date], int] = field(default_factory=dict)
+    actual_by_machine_date: Dict[Tuple[int, date], int] = field(default_factory=dict)
+
+
+def build_capacity_context(
+    db: Session,
+    company_id: int,
+    start_date: date,
+    end_date: date,
+    tz_name: str = "Asia/Kolkata",
+) -> CapacityContext:
+    ctx = CapacityContext()
+    tz = ZoneInfo(tz_name)
+    range_start = datetime.combine(start_date, time.min, tzinfo=tz)
+    range_end = datetime.combine(end_date, time.min, tzinfo=tz) + timedelta(days=1)
+
+    for h in db.scalars(
+        select(Holiday).where(
+            Holiday.company_id == company_id,
+            Holiday.holiday_date >= start_date,
+            Holiday.holiday_date <= end_date,
+        )
+    ).all():
+        ctx.holidays_by_date[h.holiday_date].append(h)
+
+    for s in db.scalars(select(Shift).where(Shift.company_id == company_id)).all():
+        ctx.shifts_by_id[s.id] = s
+
+    for a in db.scalars(
+        select(MachineShiftAssignment)
+        .join(Machine, Machine.id == MachineShiftAssignment.machine_id)
+        .where(Machine.company_id == company_id)
+    ).all():
+        ctx.assignments_by_machine_weekday[(a.machine_id, a.day_of_week)].append(a)
+
+    for exc in db.scalars(
+        select(CapacityException)
+        .join(Machine, Machine.id == CapacityException.machine_id)
+        .where(
+            Machine.company_id == company_id,
+            CapacityException.exception_date >= start_date,
+            CapacityException.exception_date <= end_date,
+        )
+    ).all():
+        ctx.exceptions_by_machine_date[(exc.machine_id, exc.exception_date)].append(exc)
+
+    for dt in db.scalars(
+        select(MachineDowntime)
+        .join(Machine, Machine.id == MachineDowntime.machine_id)
+        .where(
+            Machine.company_id == company_id,
+            MachineDowntime.start_at < range_end,
+            (MachineDowntime.end_at.is_(None)) | (MachineDowntime.end_at > range_start),
+        )
+    ).all():
+        ctx.downtime_by_machine[dt.machine_id].append(dt)
+
+    for mid, alloc_date, tot in db.execute(
+        select(
+            DailyMachineAllocation.machine_id,
+            DailyMachineAllocation.allocation_date,
+            func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0),
+        )
+        .where(
+            DailyMachineAllocation.allocation_date >= start_date,
+            DailyMachineAllocation.allocation_date <= end_date,
+        )
+        .group_by(DailyMachineAllocation.machine_id, DailyMachineAllocation.allocation_date)
+    ).all():
+        ctx.planned_by_machine_date[(int(mid), alloc_date)] = int(tot or 0)
+
+    for mid, work_date, tot in db.execute(
+        select(
+            JobProgressEntry.machine_id,
+            JobProgressEntry.work_date,
+            func.coalesce(func.sum(JobProgressEntry.minutes_delta), 0),
+        )
+        .where(
+            JobProgressEntry.machine_id.is_not(None),
+            JobProgressEntry.work_date >= start_date,
+            JobProgressEntry.work_date <= end_date,
+        )
+        .group_by(JobProgressEntry.machine_id, JobProgressEntry.work_date)
+    ).all():
+        ctx.actual_by_machine_date[(int(mid), work_date)] = max(0, int(tot or 0))
+
+    return ctx
+
+
 def _merge_intervals_minutes(intervals: List[Tuple[datetime, datetime]]) -> int:
     """Compute union duration in integer minutes across potentially overlapping intervals."""
     if not intervals:
@@ -92,20 +191,23 @@ def _merge_intervals_minutes(intervals: List[Tuple[datetime, datetime]]) -> int:
 
 
 def _downtime_breakdown_for_day(
-    db: Session, machine_id: int, target_date: date, tz_name: str
+    db: Session, machine_id: int, target_date: date, tz_name: str, ctx: Optional[CapacityContext] = None
 ) -> Tuple[int, int, int]:
     """Return (merged_total_minutes, merged_maintenance_minutes, merged_breakdown_minutes) without double counting."""
     tz = ZoneInfo(tz_name)
     day_start = datetime.combine(target_date, time.min, tzinfo=tz)
     day_end = day_start + timedelta(days=1)
 
-    rows = db.scalars(
-        select(MachineDowntime).where(
-            MachineDowntime.machine_id == machine_id,
-            MachineDowntime.start_at < day_end,
-            (MachineDowntime.end_at.is_(None)) | (MachineDowntime.end_at > day_start),
-        )
-    ).all()
+    if ctx is not None:
+        rows = ctx.downtime_by_machine.get(machine_id, [])
+    else:
+        rows = db.scalars(
+            select(MachineDowntime).where(
+                MachineDowntime.machine_id == machine_id,
+                MachineDowntime.start_at < day_end,
+                (MachineDowntime.end_at.is_(None)) | (MachineDowntime.end_at > day_start),
+            )
+        ).all()
 
     all_iv: List[Tuple[datetime, datetime]] = []
     maint_iv: List[Tuple[datetime, datetime]] = []
@@ -137,33 +239,42 @@ def _downtime_breakdown_for_day(
 
 
 def get_machine_daily_capacity_breakdown(
-    db: Session, machine: Machine, target_date: date, tz_name: str = "Asia/Kolkata"
+    db: Session,
+    machine: Machine,
+    target_date: date,
+    tz_name: str = "Asia/Kolkata",
+    ctx: Optional[CapacityContext] = None,
 ) -> Dict:
     """Compute gross, unavailable (holiday, maintenance, breakdown, reduced), and net capacity without double-counting."""
     weekday = target_date.weekday()
-    holiday = db.scalar(
-        select(Holiday)
-        .where(
-            Holiday.company_id == machine.company_id,
-            Holiday.holiday_date == target_date,
-            (Holiday.machine_id == machine.id) | (Holiday.machine_id.is_(None)),
+    if ctx is not None:
+        hols = [h for h in ctx.holidays_by_date.get(target_date, []) if h.machine_id in (machine.id, None)]
+        holiday = next((h for h in hols if h.machine_id == machine.id), hols[0] if hols else None)
+        assignments = ctx.assignments_by_machine_weekday.get((machine.id, weekday), [])
+    else:
+        holiday = db.scalar(
+            select(Holiday)
+            .where(
+                Holiday.company_id == machine.company_id,
+                Holiday.holiday_date == target_date,
+                (Holiday.machine_id == machine.id) | (Holiday.machine_id.is_(None)),
+            )
+            .order_by(Holiday.machine_id.desc())
         )
-        .order_by(Holiday.machine_id.desc())
-    )
 
-    assignments = db.scalars(
-        select(MachineShiftAssignment).where(
-            MachineShiftAssignment.machine_id == machine.id,
-            MachineShiftAssignment.day_of_week == weekday,
-        )
-    ).all()
+        assignments = db.scalars(
+            select(MachineShiftAssignment).where(
+                MachineShiftAssignment.machine_id == machine.id,
+                MachineShiftAssignment.day_of_week == weekday,
+            )
+        ).all()
 
     # 1. Configured working capacity (Gross)
     if assignments:
         configured_minutes = 0
         for a in assignments:
             if a.is_working:
-                shift = db.get(Shift, a.shift_id)
+                shift = ctx.shifts_by_id.get(a.shift_id) if ctx is not None else db.get(Shift, a.shift_id)
                 if shift and shift.is_active:
                     configured_minutes += shift.net_capacity_minutes
     elif holiday and holiday.is_working_day:
@@ -190,12 +301,15 @@ def get_machine_daily_capacity_breakdown(
         holiday_name = holiday.name
 
     # 2. Capacity exceptions (overtime adds to gross; reduced/override below gross adds to unavailable)
-    exceptions = db.scalars(
-        select(CapacityException).where(
-            CapacityException.machine_id == machine.id,
-            CapacityException.exception_date == target_date,
-        )
-    ).all()
+    if ctx is not None:
+        exceptions = ctx.exceptions_by_machine_date.get((machine.id, target_date), [])
+    else:
+        exceptions = db.scalars(
+            select(CapacityException).where(
+                CapacityException.machine_id == machine.id,
+                CapacityException.exception_date == target_date,
+            )
+        ).all()
     for exc in exceptions:
         if exc.override_minutes is not None:
             target = max(0, exc.override_minutes)
@@ -214,7 +328,7 @@ def get_machine_daily_capacity_breakdown(
                 exception_unavailable += abs(exc.delta_minutes)
 
     # 3. Planned maintenance & breakdown (interval union prevents overlap double-counting)
-    dt_total, maint_mins, bd_mins = _downtime_breakdown_for_day(db, machine.id, target_date, tz_name)
+    dt_total, maint_mins, bd_mins = _downtime_breakdown_for_day(db, machine.id, target_date, tz_name, ctx=ctx)
 
     # If day is already a full holiday, downtime inside the holiday does not double-reduce capacity
     if is_holiday and holiday_unavailable >= gross_minutes:
@@ -275,12 +389,20 @@ def get_machine_daily_actual_minutes(db: Session, machine_id: int, target_date: 
 
 
 def get_machine_day_summary(
-    db: Session, machine: Machine, target_date: date, tz_name: str = "Asia/Kolkata"
+    db: Session,
+    machine: Machine,
+    target_date: date,
+    tz_name: str = "Asia/Kolkata",
+    ctx: Optional[CapacityContext] = None,
 ) -> DailyCapacityResult:
-    info = get_machine_daily_capacity_breakdown(db, machine, target_date, tz_name)
+    info = get_machine_daily_capacity_breakdown(db, machine, target_date, tz_name, ctx=ctx)
     available = info["net_minutes"]
-    planned = get_machine_daily_planned_minutes(db, machine.id, target_date)
-    actual = get_machine_daily_actual_minutes(db, machine.id, target_date)
+    if ctx is not None:
+        planned = ctx.planned_by_machine_date.get((machine.id, target_date), 0)
+        actual = ctx.actual_by_machine_date.get((machine.id, target_date), 0)
+    else:
+        planned = get_machine_daily_planned_minutes(db, machine.id, target_date)
+        actual = get_machine_daily_actual_minutes(db, machine.id, target_date)
     balance = compute_balance_minutes(available, planned)
     planned_util = compute_utilization_pct(planned, available)
     actual_util = compute_utilization_pct(actual, available)
@@ -307,7 +429,12 @@ def get_machine_day_summary(
 
 
 def get_machine_period_summary(
-    db: Session, machine: Machine, start_date: date, end_date: date, tz_name: str = "Asia/Kolkata"
+    db: Session,
+    machine: Machine,
+    start_date: date,
+    end_date: date,
+    tz_name: str = "Asia/Kolkata",
+    ctx: Optional[CapacityContext] = None,
 ) -> Dict:
     total_gross = 0
     total_unavail = 0
@@ -323,7 +450,7 @@ def get_machine_period_summary(
 
     cursor = start_date
     while cursor <= end_date:
-        res = get_machine_day_summary(db, machine, cursor, tz_name)
+        res = get_machine_day_summary(db, machine, cursor, tz_name, ctx=ctx)
         daily.append(res)
         total_gross += res.gross_minutes
         total_unavail += res.unavailable_minutes
@@ -393,7 +520,12 @@ def get_machine_period_summary(
 
 
 def get_machine_monthly_summary(
-    db: Session, machine: Machine, year: int, month: int, tz_name: str = "Asia/Kolkata"
+    db: Session,
+    machine: Machine,
+    year: int,
+    month: int,
+    tz_name: str = "Asia/Kolkata",
+    ctx: Optional[CapacityContext] = None,
 ) -> Dict:
     num_days = calendar.monthrange(year, month)[1]
     return get_machine_period_summary(
@@ -402,4 +534,5 @@ def get_machine_monthly_summary(
         date(year, month, 1),
         date(year, month, num_days),
         tz_name,
+        ctx=ctx,
     )

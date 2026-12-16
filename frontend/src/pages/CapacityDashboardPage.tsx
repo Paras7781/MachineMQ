@@ -13,7 +13,6 @@ import {
 } from "recharts";
 import { AlertTriangle, Calculator, Calendar, CheckCircle2, Cpu, Plus, TrendingDown, Upload, Wrench } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { PriorityBadge, StatusBadge } from "../components/ui/Badges";
 
 type PeriodFilter = "daily" | "weekly" | "monthly" | "custom";
@@ -26,7 +25,6 @@ export function CapacityDashboardPage({
   planningMonth: number;
 }) {
   const navigate = useNavigate();
-  const { hasPermission } = useAuth();
   const [period, setPeriod] = useState<PeriodFilter>("monthly");
   const [customStart, setCustomStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [customEnd, setCustomEnd] = useState(() => {
@@ -154,15 +152,13 @@ export function CapacityDashboardPage({
             creating tool jobs, and planning allocations. Capacity, utilization, and Excel/CSV reports calculate dynamically.
           </p>
           <div className="mt-4 flex flex-wrap justify-center gap-2 text-xs">
-            {hasPermission("machines:write") && (
-              <button
-                type="button"
-                onClick={() => navigate("/machines")}
-                className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3.5 py-2 font-semibold text-white hover:bg-navy-700"
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Machine
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => navigate("/machines")}
+              className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3.5 py-2 font-semibold text-white hover:bg-navy-700"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Machine
+            </button>
             <button
               type="button"
               onClick={() => navigate("/calendar")}
@@ -170,24 +166,20 @@ export function CapacityDashboardPage({
             >
               <Calendar className="h-3.5 w-3.5" /> Configure Working Hours
             </button>
-            {hasPermission("jobs:create") && (
-              <button
-                type="button"
-                onClick={() => navigate("/jobs")}
-                className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-2 font-semibold hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800"
-              >
-                <Wrench className="h-3.5 w-3.5" /> Create Tool Job
-              </button>
-            )}
-            {hasPermission("imports:execute") && (
-              <button
-                type="button"
-                onClick={() => navigate("/import")}
-                className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-              >
-                <Upload className="h-3.5 w-3.5" /> Optional: Import Excel Schedule
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => navigate("/jobs")}
+              className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-2 font-semibold hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800"
+            >
+              <Wrench className="h-3.5 w-3.5" /> Create Tool Job
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/import")}
+              className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+            >
+              <Upload className="h-3.5 w-3.5" /> Optional: Import Excel Schedule
+            </button>
           </div>
         </div>
       )}

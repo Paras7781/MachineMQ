@@ -4,12 +4,12 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.importing.excel_importer import preview_or_import_excel
 from app.models.reporting import GeneratedReport, ImportBatch, ImportError, ReportGenerationJob
 from app.reporting.report_runner import run_report_generation
@@ -22,7 +22,7 @@ router = APIRouter(tags=["Reports & Excel Import"])
 @router.post("/reports/generate")
 def trigger_report_generation(
     payload: GenerateReportRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("reports:generate")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     job = ReportGenerationJob(
@@ -76,7 +76,7 @@ def trigger_report_generation(
 def get_report_generation_status(
     year: int = Query(..., ge=2020, le=2100),
     month: int = Query(..., ge=1, le=12),
-    current_user: AuthenticatedUser = Depends(require_permission("reports:view")),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     latest_job = db.scalar(
@@ -119,7 +119,7 @@ def get_report_generation_status(
 def list_report_history(
     year: Optional[int] = Query(None),
     month: Optional[int] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("reports:view")),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     stmt = select(GeneratedReport).order_by(GeneratedReport.generated_at.desc()).limit(100)
@@ -150,7 +150,7 @@ def download_latest_report(
     month: int = Query(..., ge=1, le=12),
     report_format: str = Query("XLSX"),
     profile: Optional[str] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("reports:download")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     effective_format = report_format
@@ -186,34 +186,49 @@ def download_latest_report(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Report revision {latest_job.data_revision} is not ready",
         )
-    if not rec or not Path(rec.file_path).exists():
-        # Generate on-demand if missing so users always get a valid report
-        records = run_report_generation(
-            db,
-            planning_year=year,
-            planning_month=month,
-            trigger_reason="on_demand_download",
-            triggered_by_id=current_user.id,
-        )
-        rec = records.get(effective_format)
-
-    if not rec or not Path(rec.file_path).exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file not found")
-
-    file_path = Path(rec.file_path)
     media_type = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         if report_format == "XLSX"
         else "text/csv; charset=utf-8"
     )
-    return FileResponse(path=str(file_path), filename=file_path.name, media_type=media_type)
+    if rec:
+        file_path = Path(rec.file_path)
+        if file_path.exists():
+            return FileResponse(path=str(file_path), filename=file_path.name, media_type=media_type)
+        if rec.content_bytes:
+            return Response(
+                content=rec.content_bytes,
+                media_type=media_type,
+                headers={"Content-Disposition": f'attachment; filename="{file_path.name}"'},
+            )
+    # Ephemeral container disk restarted or not generated yet -> regenerate deterministically from DB
+    records = run_report_generation(
+        db,
+        planning_year=year,
+        planning_month=month,
+        trigger_reason="on_demand_download",
+        triggered_by_id=current_user.id,
+    )
+    rec = records.get(effective_format)
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file not found")
+    file_path = Path(rec.file_path)
+    if file_path.exists():
+        return FileResponse(path=str(file_path), filename=file_path.name, media_type=media_type)
+    if rec.content_bytes:
+        return Response(
+            content=rec.content_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{file_path.name}"'},
+        )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file not found")
 
 
 @router.get("/reports/download/zip")
 def download_reports_zip(
     year: int = Query(..., ge=2020, le=2100),
     month: int = Query(..., ge=1, le=12),
-    current_user: AuthenticatedUser = Depends(require_permission("reports:download")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     records = run_report_generation(
@@ -229,6 +244,8 @@ def download_reports_zip(
             p = Path(rec.file_path)
             if p.exists():
                 zf.write(p, arcname=p.name)
+            elif rec.content_bytes:
+                zf.writestr(p.name, rec.content_bytes)
     buf.seek(0)
     return StreamingResponse(
         buf,
@@ -241,7 +258,7 @@ def download_reports_zip(
 def download_report_by_id(
     report_id: int,
     version: str = Query("history"),
-    current_user: AuthenticatedUser = Depends(require_permission("reports:download")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rec = db.get(GeneratedReport, report_id)
@@ -250,16 +267,27 @@ def download_report_by_id(
     path = Path(rec.history_path) if version == "history" and rec.history_path else Path(rec.file_path)
     if not path.exists():
         path = Path(rec.file_path)
-    if not path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file missing on disk")
-    return FileResponse(path=str(path), filename=path.name)
+    media_type = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if rec.report_format == "XLSX"
+        else "text/csv; charset=utf-8"
+    )
+    if path.exists():
+        return FileResponse(path=str(path), filename=path.name, media_type=media_type)
+    if rec.content_bytes:
+        return Response(
+            content=rec.content_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+        )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file missing")
 
 
 @router.post("/imports/preview")
 async def import_preview(
     file: UploadFile = File(...),
     machine_mapping_json: Optional[str] = Form(None),
-    current_user: AuthenticatedUser = Depends(require_permission("imports:execute")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     import json
@@ -280,7 +308,7 @@ async def import_commit(
     file: UploadFile = File(...),
     update_existing: bool = Form(True),
     machine_mapping_json: Optional[str] = Form(None),
-    current_user: AuthenticatedUser = Depends(require_permission("imports:execute")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     import json
@@ -299,7 +327,7 @@ async def import_commit(
 
 @router.get("/imports/batches")
 def list_import_batches(
-    current_user: AuthenticatedUser = Depends(require_permission("imports:view")),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     batches = db.scalars(select(ImportBatch).order_by(ImportBatch.created_at.desc()).limit(50)).all()

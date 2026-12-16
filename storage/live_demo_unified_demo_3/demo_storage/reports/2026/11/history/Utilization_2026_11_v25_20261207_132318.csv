@@ -1,7 +1,0 @@
-﻿Machine,Machine Name,Category,Specifications,Monthly Available Hours,Planned Hours,Actual Hours,Balance Hours,Utilization (%),Actual Utilization (%)
-M1,Finish Mill 1,Finish VMC,,546.00,120.00,0.00,426.00,21.98,0.00
-M2,Finish Mill 2,Finish VMC,,550.00,50.00,0.00,500.00,9.09,0.00
-M3,Rough Mill 3,Roughing,,500.00,60.00,0.00,440.00,12.00,0.00
-M4,Boring Mill 4,Block Milling,,450.00,80.00,0.00,370.00,17.78,0.00
-M5,Surface Grd 5,Finishing,,400.00,100.00,0.00,300.00,25.00,0.00
-OVERALL,All Active Machines,All Categories,,2446.00,410.00,0.00,2036.00,16.76,0.00

@@ -82,12 +82,6 @@ def main() -> None:
     empty_env["VITE_API_TARGET"] = f"http://127.0.0.1:{be_port}"
 
     subprocess.run([str(BACKEND_DIR / ".venv" / "Scripts" / "alembic.exe"), "upgrade", "head"], cwd=str(BACKEND_DIR), env=empty_env, check=True)
-    subprocess.run(
-        [str(BACKEND_DIR / ".venv" / "Scripts" / "python.exe"), str(ROOT / "scripts" / "bootstrap_admin.py"), "--username", "admin", "--password", "EmptyAdmin@123"],
-        cwd=str(BACKEND_DIR),
-        env=empty_env,
-        check=True,
-    )
 
     fe_log_f = open(fe_log, "w", encoding="utf-8")
     vite_js = FRONTEND_DIR / "node_modules" / "vite" / "bin" / "vite.js"
@@ -108,19 +102,15 @@ def main() -> None:
             pg = ctx.new_page()
             empty_errs: list[str] = []
             pg.on("pageerror", lambda err: empty_errs.append(str(err)))
-            pg.goto(f"{base_url}/login", wait_until="domcontentloaded")
-            pg.fill('input[placeholder*="admin"]', "admin")
-            pg.fill('input[type="password"]', "EmptyAdmin@123")
-            pg.click('button[type="submit"]')
+            pg.goto(f"{base_url}/", wait_until="domcontentloaded")
             pg.wait_for_selector("text=No Machines Configured Yet", timeout=15000)
+            assert pg.locator("aside nav a").count() == 17, f"Expected 17 sidebar links, got {pg.locator('aside nav a').count()}"
             pg.screenshot(path=str(shot_dir / "06_empty_capacity_dashboard.png"), full_page=False)
 
-            pg.click('a[href="/machines"]')
             pg.click('a[href="/machine-capacity"]')
             pg.wait_for_selector("text=No active machines found", timeout=10000)
             pg.click('a[href="/planning"]')
             pg.wait_for_selector("text=No Active Machines Available for Planning", timeout=10000)
-            pg.click('a[href="/jobs"]')
             pg.click('a[href="/operator"]')
             pg.wait_for_selector("text=No Active Machines Configured", timeout=10000)
 
@@ -185,33 +175,26 @@ def main() -> None:
             op_page.on("pageerror", lambda err: console_errors.append(f"OP pageerror: {err}"))
             mgr_page.on("pageerror", lambda err: console_errors.append(f"MGR pageerror: {err}"))
 
-            # Login Operator -> sees Capacity Dashboard by default, navigates to Live Production
-            op_page.goto(f"{base_url}/login", wait_until="networkidle")
-            op_page.fill('input[placeholder*="admin"]', "operator")
-            op_page.fill('input[type="password"]', "Operator@12345")
-            op_page.click('button[type="submit"]')
+            # Browser 1 -> opens Capacity Dashboard directly (no login), navigates to Live Production
+            op_page.goto(f"{base_url}/", wait_until="networkidle")
             op_page.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
-            op_page.click('a[href="/jobs"]')
+            assert op_page.locator("aside nav a").count() == 17
+            assert op_page.locator('button[title="Logout"]').count() == 0
             op_page.click('a[href="/operator"]')
             op_page.wait_for_selector("h1:has-text('Live Production')", timeout=15000)
 
-            # Login Manager (Planner) -> sees identical Capacity Dashboard
-            mgr_page.goto(f"{base_url}/login", wait_until="networkidle")
-            mgr_page.fill('input[placeholder*="admin"]', "planner")
-            mgr_page.fill('input[type="password"]', "Planner@12345")
-            mgr_page.click('button[type="submit"]')
+            # Browser 2 -> opens identical Capacity Dashboard directly without login
+            mgr_page.goto(f"{base_url}/", wait_until="networkidle")
             mgr_page.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
             mgr_page.wait_for_selector('span:text-is("Connected")', timeout=10000)
             mgr_page.screenshot(path=str(shot_dir / "01_capacity_dashboard.png"), full_page=False)
 
-            # Manager checks Machine Capacity & New Job Capacity Checker
-            mgr_page.click('a[href="/machines"]')
+            # Browser 2 checks Machine Capacity & New Job Capacity Checker
             mgr_page.click('a[href="/machine-capacity"]')
             mgr_page.wait_for_selector("h1:has-text('Machine-Wise Capacity Planning')", timeout=15000)
             mgr_page.wait_for_selector("text=Okoma 1", timeout=10000)
             mgr_page.screenshot(path=str(shot_dir / "02_machine_capacity.png"), full_page=False)
 
-            mgr_page.click('a[href="/planning"]')
             mgr_page.click('a[href="/capacity-checker"]')
             mgr_page.wait_for_selector("text=New Job Capacity Checker", timeout=10000)
             mgr_page.fill('input[placeholder*="Die Block"]', "New Die Check E2E")
@@ -302,7 +285,6 @@ def main() -> None:
             mgr_page.click('a[href="/schedule"]')
             mgr_page.wait_for_selector("text=Interactive Machine Schedule (Gantt)", timeout=10000)
 
-            mgr_page.click('a[href="/machines"]')
             mgr_page.click('a[href="/utilization"]')
             mgr_page.wait_for_selector("text=Machine & Category Utilization", timeout=10000)
 
@@ -322,10 +304,14 @@ def main() -> None:
             )
             print("[E2E] Resume and Complete verified.")
 
-            # Logout
-            op_page.click('button[title="Logout"]')
-            op_page.wait_for_url(f"{base_url}/login", timeout=10000)
-            print("[E2E] Logout verified.")
+            # Verify /audit, /settings open without login and /users redirects safely to /
+            op_page.goto(f"{base_url}/audit", wait_until="domcontentloaded")
+            op_page.wait_for_selector("text=Audit Logs", timeout=10000)
+            op_page.goto(f"{base_url}/settings", wait_until="domcontentloaded")
+            op_page.wait_for_selector("text=Application & Report Policy Settings", timeout=10000)
+            op_page.goto(f"{base_url}/users", wait_until="domcontentloaded")
+            op_page.wait_for_url(f"{base_url}/", timeout=10000)
+            print("[E2E] Unauthenticated multi-page shared access verified.")
 
             assert len(console_errors) == 0, f"Browser errors occurred: {console_errors}"
             browser.close()

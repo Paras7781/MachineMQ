@@ -9,33 +9,42 @@ venv/
 .coverage
 htmlcov/
 *.db
+*.sqlite
 *.sqlite3
 
 # Node / Frontend
 node_modules/
 frontend/dist/
 frontend/.vite/
+frontend/tsconfig.tsbuildinfo
 *.local
 
 # Environment & Secrets
 .env
-.env.local
-.env.production
+.env.*
+!.env.example
 *.pem
 *.key
 *.crt
 
-# Storage (runtime generated files)
+# Storage & Runtime Test Artifacts
+storage/*
+!storage/reports/
 storage/reports/*
 !storage/reports/.gitkeep
+!storage/backups/
 storage/backups/*
 !storage/backups/.gitkeep
+!storage/templates/
 storage/templates/*
 !storage/templates/.gitkeep
+backend/storage/
+testing_reports/logs/
+offline_bundle/
+*.webm
 
 # Logs & OS
 logs/
 *.log
 .DS_Store
 Thumbs.db
-

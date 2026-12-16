@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.job import (
     JobExecutionSession,
     JobInterruption,
@@ -105,7 +105,7 @@ def list_jobs(
     urgent_only: Optional[bool] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(require_permission("jobs:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     stmt = select(ToolJob).options(
@@ -155,7 +155,7 @@ def list_jobs(
 @router.post("", response_model=JobOut, status_code=status.HTTP_201_CREATED)
 def create_job(
     payload: JobCreate,
-    current_user: AuthenticatedUser = Depends(require_permission("jobs:create")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     if db.scalar(
@@ -242,7 +242,7 @@ def create_job(
 @router.get("/{job_id}", response_model=JobOut)
 def get_job(
     job_id: int,
-    current_user: AuthenticatedUser = Depends(require_permission("jobs:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     job = db.scalar(
@@ -259,7 +259,7 @@ def get_job(
 def update_job(
     job_id: int,
     payload: JobUpdate,
-    current_user: AuthenticatedUser = Depends(require_permission("jobs:edit")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     job = db.scalar(
@@ -341,7 +341,7 @@ def update_job(
 def api_start_job(
     job_id: int,
     payload: JobStartRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("execution:operate")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     session = start_job(
@@ -366,7 +366,7 @@ def api_start_job(
 def api_update_progress(
     job_id: int,
     payload: JobProgressRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("execution:operate")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     job = update_job_progress(
@@ -391,7 +391,7 @@ def api_update_progress(
 def api_pause_job(
     job_id: int,
     payload: JobPauseRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("execution:operate")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     interruption = pause_job(
@@ -415,7 +415,7 @@ def api_pause_job(
 def api_resume_job(
     job_id: int,
     payload: JobResumeRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("execution:operate")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     session = resume_job(
@@ -440,7 +440,7 @@ def api_resume_job(
 def api_complete_job(
     job_id: int,
     payload: JobCompleteRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("execution:operate")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     res = complete_job(
@@ -471,7 +471,7 @@ def api_complete_job(
 def api_cancel_job(
     job_id: int,
     payload: JobCancelRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("jobs:cancel")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     job = db.get(ToolJob, job_id)
@@ -506,7 +506,7 @@ def api_cancel_job(
 @router.post("/urgent/insert")
 def api_insert_urgent_job(
     payload: UrgentJobInsertRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("execution:urgent_insert")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     res = insert_urgent_job(
@@ -552,7 +552,7 @@ def api_insert_urgent_job(
 @router.post("/breakdown")
 def api_report_breakdown(
     payload: BreakdownReportRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("execution:report_breakdown")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     dt = report_breakdown(
@@ -569,7 +569,7 @@ def api_report_breakdown(
 @router.get("/{job_id}/history")
 def get_job_history(
     job_id: int,
-    current_user: AuthenticatedUser = Depends(require_permission("jobs:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     job = db.get(ToolJob, job_id)

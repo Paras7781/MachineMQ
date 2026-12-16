@@ -170,3 +170,15 @@
 - [x] Full backend suite: **23 passed**, 1 upstream deprecation warning. Frontend: **8 passed**. TypeScript/Vite production build passed.
 - [ ] Latest full Playwright E2E was not rerun after the latest source changes; the manually running app was visibly verified at the empty dashboard.
 - [ ] Production remains **not ready**: PostgreSQL, Docker deployment, restore drill, TLS/LAN verification, formal UAT, and case-specific acceptance mapping remain open.
+
+## Final Cleanup, Auth Removal & Render/Neon Cloud Preparation (2026-12-16)
+- [x] Removed individual authentication, login/logout, user accounts, and RBAC restrictions (`auth.py`, `users.py`, `LoginPage.tsx`, `UsersRolesPage.tsx`, `useAuth.tsx`, `bootstrap_admin.py`); preserved all `17` functional pages with identical shared access across all browsers.
+- [x] Preserved schema FK compatibility (`models/auth.py` metadata kept intact, zero users/roles seeded at startup).
+- [x] Fixed batch N+1 SQL query overhead (`build_capacity_context`) across Capacity Dashboard, Monthly Planning, Machine Capacity, Analytics Overview, Excel Generator, and CSV Generator (`50 machines / 1,000 jobs` dashboard `0.769s`, planning `0.747s`).
+- [x] Added Alembic revision `ca93751823b7_add_report_content_bytes.py` (`generated_reports.content_bytes`) and `recover_interrupted_report_jobs()` so reports survive Render Free ephemeral disk restarts/sleep.
+- [x] Added root multi-stage `Dockerfile`, `.dockerignore`, `render.yaml`, normalized `postgres://` / `postgresql://` URL handling, removed unused `apscheduler`, `argon2-cffi`, `PyJWT`, `zod`, `react-hook-form`, `@hookform/resolvers` (`npm audit --omit=dev` -> `0 vulnerabilities`).
+- [x] Verified **Backend Pytest**: `30 passed, 1 warning` in `141.60s`.
+- [x] Verified **Frontend Build & Vitest**: `tsc -b && vite build` (`7.29s`, exit `0`) and Vitest (`7 passed`, `6.26s`).
+- [x] Verified **Headless Playwright E2E** (`54s`, exit `0`) and **14-Step Visible Chrome Walkthrough** (`noauth_final_v1`, `2m 51s`, `0` JS/5xx errors across all `17` pages and side-by-side browsers).
+- [x] Reference workbook SHA-256 unchanged: `CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`.
+- [ ] **Remaining Blockers before Production:** Live Neon PostgreSQL concurrency test, live Docker image build on Render, `pg_dump`/`pg_restore` drill, and company approval for public access protection remain **BLOCKED** locally; classification: **NOT READY FOR PRODUCTION** (Ready for Staging deployment).

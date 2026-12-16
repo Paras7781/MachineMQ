@@ -27,7 +27,6 @@ services:
     environment:
       APP_ENV: development
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-machinaiq}:${POSTGRES_PASSWORD:-machinaiq_dev_password}@postgres:5432/${POSTGRES_DB:-machinaiq}
-      SECRET_KEY: ${SECRET_KEY:-dev-only-change-me-in-production-at-least-32-chars}
       COMPANY_TIMEZONE: ${COMPANY_TIMEZONE:-Asia/Kolkata}
       OPENAPI_ENABLED: "true"
     ports:

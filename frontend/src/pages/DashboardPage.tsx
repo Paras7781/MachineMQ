@@ -28,7 +28,6 @@ import {
   Zap,
 } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
 import { LiveTimer, formatHms } from "../components/ui/LiveTimer";
 import { Modal } from "../components/ui/Modal";
@@ -46,7 +45,6 @@ export function DashboardPage({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { hasPermission } = useAuth();
 
   const { data: overview, isLoading } = useQuery({
     queryKey: ["dashboard", planningYear, planningMonth],
@@ -173,29 +171,25 @@ export function DashboardPage({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {hasPermission("execution:urgent_insert") && (
-            <button
-              type="button"
-              onClick={() => {
-                setUrgentMachineId(machines[0]?.id);
-                setUrgentOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
-            >
-              <Zap className="h-3.5 w-3.5" />
-              Insert Urgent Job
-            </button>
-          )}
-          {hasPermission("jobs:create") && (
-            <button
-              type="button"
-              onClick={() => navigate("/jobs")}
-              className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700"
-            >
-              <PlusCircle className="h-3.5 w-3.5" />
-              Manage Tool Jobs
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setUrgentMachineId(machines[0]?.id);
+              setUrgentOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            Insert Urgent Job
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/jobs")}
+            className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700"
+          >
+            <PlusCircle className="h-3.5 w-3.5" />
+            Manage Tool Jobs
+          </button>
         </div>
       </div>
 
@@ -329,7 +323,7 @@ export function DashboardPage({
 
               {/* Machine Actions */}
               <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 text-[11px] dark:border-slate-800">
-                {mc.current_job && hasPermission("execution:operate") && (
+                {mc.current_job && (
                   <>
                     <button
                       type="button"
@@ -385,7 +379,7 @@ export function DashboardPage({
                   </>
                 )}
 
-                {!mc.current_job && mc.awaiting_resume_job && hasPermission("execution:operate") && (
+                {!mc.current_job && mc.awaiting_resume_job && (
                   <button
                     type="button"
                     onClick={() => {
@@ -404,7 +398,7 @@ export function DashboardPage({
                   </button>
                 )}
 
-                {!mc.current_job && !mc.awaiting_resume_job && mc.next_scheduled_job && hasPermission("execution:operate") && (
+                {!mc.current_job && !mc.awaiting_resume_job && mc.next_scheduled_job && (
                   <button
                     type="button"
                     onClick={() =>
@@ -424,18 +418,16 @@ export function DashboardPage({
                   </button>
                 )}
 
-                {hasPermission("execution:urgent_insert") && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUrgentMachineId(mc.machine_id);
-                      setUrgentOpen(true);
-                    }}
-                    className="rounded border border-orange-400 px-2 py-1 font-semibold text-orange-700 hover:bg-orange-50 dark:text-orange-300 dark:hover:bg-orange-950/50"
-                  >
-                    Urgent
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUrgentMachineId(mc.machine_id);
+                    setUrgentOpen(true);
+                  }}
+                  className="rounded border border-orange-400 px-2 py-1 font-semibold text-orange-700 hover:bg-orange-50 dark:text-orange-300 dark:hover:bg-orange-950/50"
+                >
+                  Urgent
+                </button>
                 <button
                   type="button"
                   onClick={() => setActionModal({ type: "queue", machineId: mc.machine_id })}

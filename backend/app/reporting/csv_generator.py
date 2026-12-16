@@ -13,6 +13,7 @@ from app.models.job import DailyMachineAllocation, JobProgressEntry, ToolJob
 from app.models.machine import Machine
 from app.models.system import ApplicationSetting
 from app.scheduling.calculations import (
+    build_capacity_context,
     compute_balance_minutes,
     compute_utilization_pct,
     get_machine_monthly_summary,
@@ -108,8 +109,9 @@ def generate_monthly_planning_csv(
     ).all()
     alloc_map = {(a.job_id, a.machine_id, a.allocation_date): a.planned_minutes for a in allocations}
 
+    cap_ctx = build_capacity_context(db, machines[0].company_id, start_date, end_date, settings.COMPANY_TIMEZONE) if machines else None
     summaries = {
-        m.id: get_machine_monthly_summary(db, m, planning_year, planning_month, settings.COMPANY_TIMEZONE)
+        m.id: get_machine_monthly_summary(db, m, planning_year, planning_month, settings.COMPANY_TIMEZONE, ctx=cap_ctx)
         for m in machines
     }
 
@@ -270,8 +272,20 @@ def generate_utilization_csv(
     ]
     rows: List[List[Any]] = [headers]
     tot_a = tot_p = tot_act = 0
+    num_days = calendar.monthrange(planning_year, planning_month)[1]
+    u_ctx = (
+        build_capacity_context(
+            db,
+            machines[0].company_id,
+            date(planning_year, planning_month, 1),
+            date(planning_year, planning_month, num_days),
+            settings.COMPANY_TIMEZONE,
+        )
+        if machines
+        else None
+    )
     for m in machines:
-        s = get_machine_monthly_summary(db, m, planning_year, planning_month, settings.COMPANY_TIMEZONE)
+        s = get_machine_monthly_summary(db, m, planning_year, planning_month, settings.COMPANY_TIMEZONE, ctx=u_ctx)
         tot_a += s["available_minutes"]
         tot_p += s["planned_minutes"]
         tot_act += s["actual_minutes"]

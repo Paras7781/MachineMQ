@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -47,6 +47,7 @@ class GeneratedReport(Base):
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
     history_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    content_bytes: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     generation_trigger: Mapped[str] = mapped_column(String(120), nullable=False)
     generated_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
     data_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

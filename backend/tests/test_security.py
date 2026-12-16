@@ -1,51 +1,56 @@
-from app.core.security import hash_password, verify_password
-from tests.conftest import auth_headers
+import pytest
+from app.core.config import Settings
 
 
-def test_login_invalid_nonexistent_and_password_hash(client):
-    bad_password = client.post(
-        "/api/v1/auth/login",
-        json={"username_or_employee_id": "admin_test", "password": "WrongPass123!"},
-    )
-    assert bad_password.status_code == 401
+def test_obsolete_auth_routes_removed_and_direct_workspace_open(client):
+    assert client.post("/api/v1/auth/login", json={"username_or_employee_id": "admin", "password": "x"}).status_code == 404
+    assert client.get("/api/v1/users").status_code == 404
 
-    nonexistent = client.post(
-        "/api/v1/auth/login",
-        json={"username_or_employee_id": "nobody", "password": "WrongPass123!"},
-    )
-    assert nonexistent.status_code == 401
-
-    no_auth = client.get("/api/v1/dashboard/overview")
-    assert no_auth.status_code == 401
-
-    password_hash = hash_password("HashCheck123!")
-    assert password_hash != "HashCheck123!"
-    assert verify_password("HashCheck123!", password_hash)
-    assert not verify_password("WrongHashCheck123!", password_hash)
-
-
-def test_role_permissions_search_injection_and_disabled_account(client):
-    operator_h = auth_headers(client, "operator_test", "OperatorPass123!")
-    viewer_h = auth_headers(client, "viewer_test", "ViewerPass123!")
-
-    denied_machine_create = client.post(
+    for path in (
+        "/api/v1/dashboard/overview",
+        "/api/v1/capacity/dashboard",
         "/api/v1/machines",
-        headers=operator_h,
-        json={"machine_code": "M6", "machine_name": "Denied", "category_id": 1, "daily_available_hours": 8},
-    )
-    assert denied_machine_create.status_code == 403
-
-    denied_job_create = client.post(
         "/api/v1/jobs",
-        headers=viewer_h,
-        json={"job_number": "DENIED", "serial_number": "1", "tool_name": "Denied", "required_hours": 1},
-    )
-    assert denied_job_create.status_code == 403
+        "/api/v1/planning/monthly?year=2026&month=11",
+        "/api/v1/reports/status?year=2026&month=11",
+        "/api/v1/audit-logs",
+        "/api/v1/settings",
+    ):
+        assert client.get(path).status_code == 200, path
 
-    search = client.get(
-        "/api/v1/jobs",
-        params={"search": "' OR 1=1 --"},
-        headers=operator_h,
-    )
+
+def test_input_validation_sql_injection_upload_and_production_settings(client):
+    # Invalid negative & >24h daily capacity rejected
+    assert client.post(
+        "/api/v1/machines",
+        json={"machine_code": "BAD-NEG", "machine_name": "Bad", "category_id": 1, "daily_available_hours": -2},
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/machines",
+        json={"machine_code": "BAD-25", "machine_name": "Bad", "category_id": 1, "daily_available_hours": 25},
+    ).status_code == 422
+
+    # SQL injection payload handled safely via parameterized SQLAlchemy queries
+    search = client.get("/api/v1/jobs", params={"search": "' OR 1=1 --"})
     assert search.status_code == 200
     assert search.json()["total"] == 0
+
+    # Untrusted file upload validation rejects non-.xlsx and corrupt binary files
+    bad_ext = client.post(
+        "/api/v1/imports/preview",
+        files={"file": ("evil.txt", b"not an excel workbook", "text/plain")},
+    )
+    assert bad_ext.status_code == 400
+    bad_zip = client.post(
+        "/api/v1/imports/preview",
+        files={"file": ("corrupt.xlsx", b"corrupt-bytes", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert bad_zip.status_code == 400
+
+    # Production config rejects SQLite fallback or exposed OpenAPI
+    with pytest.raises(ValueError):
+        Settings(APP_ENV="production", DATABASE_URL="sqlite:///./local.db", OPENAPI_ENABLED=False)
+    with pytest.raises(ValueError):
+        Settings(APP_ENV="production", DATABASE_URL="postgresql://u:p@host/db", OPENAPI_ENABLED=True)
+    prod = Settings(APP_ENV="production", DATABASE_URL="postgres://u:p@host/db", OPENAPI_ENABLED=False)
+    assert prod.DATABASE_URL.startswith("postgresql+psycopg://")

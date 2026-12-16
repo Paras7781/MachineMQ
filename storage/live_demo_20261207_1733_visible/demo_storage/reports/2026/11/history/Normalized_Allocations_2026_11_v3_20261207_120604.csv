@@ -1,5 +1,0 @@
-﻿Date,Machine ID,Machine Name,Job ID,Tool Name,Planned Hours,Actual Hours,Job Status
-2026-11-02,M1,Finish Mill 1,JOB-A,Tool A,20.00,0.00,SCHEDULED
-2026-11-02,M2,Finish Mill 2,JOB-B,Tool B,20.00,0.00,SCHEDULED
-2026-11-03,M1,Finish Mill 1,JOB-A,Tool A,20.00,0.00,SCHEDULED
-2026-11-03,M2,Finish Mill 2,JOB-B,Tool B,20.00,0.00,SCHEDULED

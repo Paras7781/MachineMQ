@@ -14,9 +14,7 @@ os.environ["REPORT_DEBOUNCE_SECONDS"] = "0"
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.database import Base, get_engine, get_session_factory  # noqa: E402
-from app.core.security import hash_password  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models.auth import Role, User, UserRole  # noqa: E402
 from app.models.machine import Machine, MachineCategory  # noqa: E402
 from app.services.bootstrap_service import ensure_system_baseline  # noqa: E402
 
@@ -30,27 +28,6 @@ def reset_db():
     Base.metadata.create_all(bind=engine)
     with get_session_factory()() as db:
         company = ensure_system_baseline(db)
-
-        users_spec = [
-            ("EMP-01", "admin_test", "Admin User", "ADMIN", "AdminPass123!"),
-            ("EMP-02", "planner_test", "Planner User", "PLANNER", "PlannerPass123!"),
-            ("EMP-03", "operator_test", "Operator User", "OPERATOR", "OperatorPass123!"),
-            ("EMP-04", "supervisor_test", "Supervisor User", "SUPERVISOR", "SupervisorPass123!"),
-            ("EMP-05", "viewer_test", "Viewer User", "VIEWER", "ViewerPass123!"),
-        ]
-        for emp_id, uname, fname, rcode, pwd in users_spec:
-            u = User(
-                company_id=company.id,
-                employee_id=emp_id,
-                username=uname,
-                full_name=fname,
-                password_hash=hash_password(pwd),
-                is_active=True,
-            )
-            db.add(u)
-            db.flush()
-            r = db.query(Role).filter(Role.code == rcode).one()
-            db.add(UserRole(user_id=u.id, role_id=r.id))
 
         cat_fin = MachineCategory(company_id=company.id, code="FINISH", name="Finish machining", sort_order=1)
         cat_rough = MachineCategory(company_id=company.id, code="ROUGH", name="Rough machining", sort_order=2)
@@ -76,9 +53,7 @@ def client():
         yield c
 
 
-def auth_headers(client: TestClient, username: str, password: str) -> dict:
-    resp = client.post("/api/v1/auth/login", json={"username_or_employee_id": username, "password": password})
-    assert resp.status_code == 200, resp.text
-    token = resp.json()["access_token"]
-    return {"Authorization": f"Bearer {token}"}
+def auth_headers(_client: TestClient, _username: str = "", _password: str = "") -> dict:
+    # Individual authentication removed; shared workspace requires no bearer token.
+    return {}
 

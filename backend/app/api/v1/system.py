@@ -10,7 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db, get_session_factory
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
 from app.schemas.reporting import SettingsBatchUpdateRequest
 from app.services.audit_service import record_audit
@@ -48,16 +48,10 @@ def _latest_realtime_event_id() -> int:
 @router.get("/notifications")
 def list_notifications(
     unread_only: bool = Query(False),
-    current_user: AuthenticatedUser = Depends(require_permission("notifications:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Notification).where(
-        or_(
-            Notification.user_id == current_user.id,
-            Notification.target_role.in_(current_user.roles) if current_user.roles else False,
-            (Notification.user_id.is_(None) & Notification.target_role.is_(None)),
-        )
-    )
+    stmt = select(Notification)
     if unread_only:
         stmt = stmt.where(Notification.is_read.is_(False))
     rows = db.scalars(stmt.order_by(Notification.created_at.desc()).limit(50)).all()
@@ -80,7 +74,7 @@ def list_notifications(
 @router.post("/notifications/{notification_id}/read")
 def mark_notification_read(
     notification_id: int,
-    current_user: AuthenticatedUser = Depends(require_permission("notifications:view")),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     n = db.get(Notification, notification_id)
@@ -94,18 +88,11 @@ def mark_notification_read(
 
 @router.post("/notifications/read-all")
 def mark_all_read(
-    current_user: AuthenticatedUser = Depends(require_permission("notifications:view")),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(
-        select(Notification).where(
-            Notification.is_read.is_(False),
-            or_(
-                Notification.user_id == current_user.id,
-                Notification.target_role.in_(current_user.roles) if current_user.roles else False,
-                (Notification.user_id.is_(None) & Notification.target_role.is_(None)),
-            ),
-        )
+        select(Notification).where(Notification.is_read.is_(False))
     ).all()
     now = datetime.now(timezone.utc)
     for n in rows:
@@ -122,7 +109,7 @@ def search_audit_logs(
     actor_username: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
-    current_user: AuthenticatedUser = Depends(require_permission("audit:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     stmt = select(AuditLog)
@@ -156,7 +143,7 @@ def search_audit_logs(
 
 @router.get("/settings")
 def get_application_settings(
-    current_user: AuthenticatedUser = Depends(require_permission("settings:view")),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(select(ApplicationSetting).order_by(ApplicationSetting.key)).all()
@@ -169,7 +156,7 @@ def get_application_settings(
 @router.put("/settings")
 def update_application_settings(
     payload: SettingsBatchUpdateRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("settings:manage")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     prev = {}
@@ -198,7 +185,7 @@ def update_application_settings(
 @router.get("/events/since")
 def get_events_since(
     last_id: int = Query(0, ge=0),
-    current_user: AuthenticatedUser = Depends(require_permission("dashboard:view")),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(
@@ -220,7 +207,6 @@ def get_events_since(
 @router.get("/events/stream")
 async def stream_realtime_events(
     request: Request,
-    current_user: AuthenticatedUser = Depends(require_permission("dashboard:view")),
 ):
     last_event_header = request.headers.get("last-event-id")
     try:
@@ -233,7 +219,7 @@ async def stream_realtime_events(
         nonlocal last_event_id
         last_heartbeat_at = time.monotonic()
         try:
-            yield f"event: connected\ndata: {json.dumps({'user': current_user.username})}\n\n"
+            yield f"event: connected\ndata: {json.dumps({'workspace': 'shared'})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break

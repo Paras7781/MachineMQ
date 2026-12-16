@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: machinaiq
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeploy: true
+    healthCheckPath: /api/ready
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: OPENAPI_ENABLED
+        value: "false"
+      - key: COMPANY_NAME
+        value: Precision Mechanical Works
+      - key: COMPANY_TIMEZONE
+        value: Asia/Kolkata
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://machinaiq.onrender.com
+      - key: LOG_LEVEL
+        value: INFO
+      - key: REPORT_AUTO_REGENERATE_DEFAULT
+        value: "true"
+      - key: REPORT_DEBOUNCE_SECONDS
+        value: "2"
+      - key: FRONTEND_DIST_DIR
+        value: /app/frontend_dist
+      - key: STORAGE_ROOT
+        value: /app/storage

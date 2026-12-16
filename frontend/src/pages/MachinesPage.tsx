@@ -2,13 +2,11 @@ import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Edit2, Plus, Power } from "lucide-react";
 import { apiFetch } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
 import type { Machine, MachineCategory } from "../types";
 
 export function MachinesPage() {
-  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [includeInactive, setIncludeInactive] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -134,10 +132,8 @@ export function MachinesPage() {
           </label>
           <button
             type="button"
-            disabled={!hasPermission("machines:write")}
-            title={!hasPermission("machines:write") ? "Requires machines:write permission" : undefined}
             onClick={openCreate}
-            className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700"
           >
             <Plus className="h-3.5 w-3.5" /> Add Machine
           </button>
@@ -184,19 +180,17 @@ export function MachinesPage() {
                   <div className="inline-flex gap-1.5">
                     <button
                       type="button"
-                      disabled={!hasPermission("machines:write")}
                       onClick={() => openEdit(m)}
-                      className="rounded border p-1 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700"
-                      title={hasPermission("machines:write") ? "Edit" : "Requires machines:write permission"}
+                      className="rounded border p-1 hover:bg-slate-100 dark:border-slate-700"
+                      title="Edit"
                     >
                       <Edit2 className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
-                      disabled={!hasPermission("machines:write")}
                       onClick={() => toggleActiveMut.mutate(m)}
-                      className="rounded border p-1 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700"
-                      title={!hasPermission("machines:write") ? "Requires machines:write permission" : m.is_active ? "Deactivate" : "Reactivate"}
+                      className="rounded border p-1 hover:bg-slate-100 dark:border-slate-700"
+                      title={m.is_active ? "Deactivate" : "Reactivate"}
                     >
                       <Power className="h-3.5 w-3.5" />
                     </button>

@@ -1,68 +1,77 @@
-# MachinaIQ — Machine Shop Capacity Planning and Production Scheduling System
+# MachinaIQ — Machine Shop Capacity Planning & Production Scheduling System
 
-MachinaIQ is an on-premise, multi-user **Machine Shop Capacity Planning and Production Scheduling System** built around a **Capacity-Planning-First Architecture** for mechanical manufacturing companies.
+MachinaIQ is a centralized, web-based **Machine Capacity Calculation and Production Planning System** for mechanical manufacturing companies. Built with React, TypeScript, Vite, FastAPI, SQLAlchemy, Alembic, and PostgreSQL, it replaces manual Excel capacity spreadsheets with real-time shared planning and automated Excel/CSV report generation.
 
-## Key Capabilities
-- **Capacity Dashboard (Default Homepage)**: Centralized view of Daily, Weekly, Monthly, and Custom date-range machine capacity (`Gross Capacity`, `Net Available Capacity`, `Allocated Machining Hours`, `Confirmed Productive Hours`, `Unallocated Capacity`, `Remaining Job Workload`, `Planned & Actual Utilization %`, `Overloaded / Underutilized` machines, and upcoming job completion dates).
-- **Machine-Wise Capacity Engine**: Interval-union downtime calculation preventing double-counting across overlapping maintenance, breakdowns, and holidays, plus per-machine date-wise capacity calendars (`Daily`, `Weekly`, `Monthly`, `Custom`, safe zero-capacity handling).
-- **New Job Capacity Checker**: Pre-commitment feasibility evaluator checking compatible machines, earliest open slots, estimated completion dates, shortages, overload risk, and recommended machine assignment before confirmation.
-- **Common Machine-Centric Navigation**: All authenticated employees share the unified 13-item navigation (`Capacity Dashboard`, `Machine Capacity`, `Tool Jobs`, `Capacity Checker`, `Production Planning`, `Machine Schedule`, `Capacity Calendar`, `Urgent Jobs`, `Machine Utilization`, `Live Production`, `Reports`, `Excel Import`, `Settings`), while backend RBAC strictly enforces write/admin/correction/approval permissions.
-- **Urgent Interruption & Capacity Adjustment Preview**: Safely pause active jobs, inspect affected machines, date-wise capacity impact, impacted deadlines, and ranked **alternative compatible machines** to avoid unnecessary delays.
-- **Supporting Live Production Workspace (`HH:MM:SS`)**: Server-authoritative timer and SSE multi-PC sync for operator-reported execution tracking (never auto-confirms productive hours or auto-completes jobs).
-- **Automated Excel & CSV Generation**: Reproduces the company's workbook format (`Master_Schedule_YYYY_MM.xlsx`) plus `Monthly_Planning_YYYY_MM.csv`, `Monthly_Planning_YYYY_MM_MultiRow.csv`, `Utilization_YYYY_MM.csv`, and `Normalized_Allocations_YYYY_MM.csv`.
+## Core Capabilities
 
-## Quick Start (Local Development — Windows PowerShell)
+- **Zero-Login Shared Workspace**: Opening MachinaIQ navigates directly to the Capacity Dashboard (`/`). Every employee views and works against the exact same centralized database and 17 functional views (no individual accounts, roles, or separate dashboards).
+- **Standalone Dynamic Empty Database**: Starts with **0 machines**, **0 jobs**, **0 allocations**, and **no Excel dependency**. Add any number of machines with custom working hours, calendars, and shifts directly in the browser.
+- **Capacity Calculation Engine**: Interval-union downtime calculations prevent double-counting across overlapping maintenance, breakdowns, and holidays, distinguishing Gross Capacity, Net Available Capacity, Allocated Hours, Confirmed Productive Hours, Unallocated Capacity, Remaining Workload, Planned Utilization %, and Actual Utilization %.
+- **New Job Capacity Checker (`/capacity-checker`)**: Evaluates compatible machines, earliest available slots, estimated completion dates, shortages, and overload risk before committing a new job.
+- **Urgent Job Interruption Workflow (`/urgent` & `/operator`)**: Safely pauses an active job (preserving confirmed hours and remaining workload), schedules/runs urgent work with setup time, and resumes the original job cleanly with full execution history.
+- **Production Planning, Gantt & Calendar (`/planning`, `/schedule`, `/calendar`)**: Interactive `Date × Machine` monthly grid with overload protection, Gantt timeline, holidays, shifts, and downtime resolution.
+- **Automatic Excel & CSV Generation (`/reports`)**: Generates `Master_Schedule_YYYY_MM.xlsx`, `Monthly_Planning_YYYY_MM.csv` (Flattened & Multi-Row profiles), `Utilization_YYYY_MM.csv`, and `Normalized_Allocations_YYYY_MM.csv` from database state, storing report blobs in PostgreSQL (`generated_reports.content_bytes`) so downloads survive ephemeral container restarts. Excel import (`/import`) remains strictly optional.
+- **Real-Time Multi-Browser Synchronization**: Server-Sent Events (`/api/v1/events/stream`) push database changes across open browsers with automatic reconnect replay (`Last-Event-ID`).
 
-### Simple Windows startup
-From the project root:
+## Preserved Application Pages (17 Routes)
+
+1. Capacity Dashboard (`/`)
+2. Shop Overview (`/live-overview`)
+3. Machines (`/machines`)
+4. Machine Capacity (`/machine-capacity`)
+5. Capacity Checker (`/capacity-checker`)
+6. Tool Jobs (`/jobs`)
+7. Production Planning (`/planning`)
+8. Gantt Schedule (`/schedule`)
+9. Operator Workspace (`/operator`)
+10. Paused Jobs (`/paused`)
+11. Urgent Jobs (`/urgent`)
+12. Capacity Calendar (`/calendar`)
+13. Machine Utilization (`/utilization`)
+14. Reports (`/reports`)
+15. Excel Import (`/import`)
+16. Audit Logs (`/audit`)
+17. Settings (`/settings`)
+
+> **Important Security Notice:** Because individual authentication and user roles were intentionally removed per project specification, anyone who has the deployed URL can view and modify production data, and individual user attribution is unavailable (actions are logged under `"workspace"`). Do not host confidential company data on a public unauthenticated URL without adding access protection (e.g., Render IP/basic auth proxy or VPN/reverse-proxy restriction).
+
+## Local Quick Start (Windows PowerShell)
+
 ```powershell
 .\start_machinaiq.ps1
 ```
-This checks migrations and ports, starts the backend and frontend, verifies backend readiness, and opens the browser.
-To stop processes started on ports 8000 and 5173:
+
+Stop local background processes (`8000` / `5173`):
+
 ```powershell
 .\stop_machinaiq.ps1
 ```
 
-### 1. Backend Setup & Database Migrations
+### Manual Local Development & Test Commands
+
 ```powershell
+# Backend database migrations
 cd backend
 .\.venv\Scripts\alembic.exe upgrade head
-cd ..
-```
 
-### 2. Create First-Run Administrator & Optional Dev Seed Data
-```powershell
-# Interactive Administrator setup
-.\backend\.venv\Scripts\python.exe .\scripts\bootstrap_admin.py --username admin --employee-id EMP-001 --full-name "System Administrator"
-
-# Optional, explicitly confirmed development-only sample machines (M1-M5) & jobs (A-J)
-.\backend\.venv\Scripts\python.exe .\scripts\seed_dev.py --confirm-demo-data
-```
-
-### 3. Start Backend & Frontend
-```powershell
-# Terminal 1 (Backend API + Report Worker)
-cd backend
-.\.venv\Scripts\uvicorn.exe app.main:app --host 0.0.0.0 --port 8000 --reload
-
-# Terminal 2 (Frontend Vite Dev Server)
-cd frontend
-npm run dev
-```
-
-### 4. Run Automated Tests
-```powershell
-# Backend tests (Pytest)
-cd backend
+# Backend Pytest suite (30 tests)
 .\.venv\Scripts\pytest.exe -v
 
-# Frontend build & unit tests
+# Start backend dev server
+.\.venv\Scripts\uvicorn.exe app.main:app --host 0.0.0.0 --port 8000 --reload
+
+# Frontend build & unit tests (in another terminal)
 cd ..\frontend
 npm run build
 npm test
+npm run dev
 ```
 
-## Documentation Index
-See `docs/` for complete specifications, installation manuals (Windows & Ubuntu Linux), backup/restore runbooks, security guidelines, and user/admin guides.
+## Documentation & QA Reports
 
+- Deployment Guide (Render Free + Neon Free PostgreSQL): [FREE_DEPLOYMENT_GUIDE.md](file:///C:/Users/choug/OneDrive/Desktop/MachinaIQ/FREE_DEPLOYMENT_GUIDE.md)
+- User Manual: [USER_MANUAL.md](file:///C:/Users/choug/OneDrive/Desktop/MachinaIQ/USER_MANUAL.md)
+- Database Backup & Restore: [DATABASE_BACKUP_RESTORE.md](file:///C:/Users/choug/OneDrive/Desktop/MachinaIQ/DATABASE_BACKUP_RESTORE.md)
+- Development Progress: [PROGRESS.md](file:///C:/Users/choug/OneDrive/Desktop/MachinaIQ/PROGRESS.md)
+- QA & Readiness Reports: `testing_reports/` (`FINAL_QA_REPORT.md`, `DATABASE_VERIFICATION_REPORT.md`, `PRODUCTION_READINESS_REPORT.md`, `DEPLOYMENT_CHECKLIST.md`, `KNOWN_ISSUES.md`, `CLEANUP_REPORT.md`, `Test_Results.xlsx`)
+- Technical References: `docs/` (`WORKBOOK_ANALYSIS.md`, `DATABASE_DESIGN.md`, `SCHEDULING_ENGINE.md`, `REPORT_FORMAT.md`, `CSV_SCHEMA.md`, `ARCHITECTURE.md`, `API_DOCUMENTATION.md`)

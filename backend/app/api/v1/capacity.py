@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import AuthenticatedUser, require_permission
+from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.job import (
     DailyMachineAllocation,
     JobMachineCompatibility,
@@ -20,6 +20,7 @@ from app.models.job import (
 )
 from app.models.machine import Machine
 from app.scheduling.calculations import (
+    build_capacity_context,
     compute_balance_minutes,
     compute_utilization_pct,
     get_machine_period_summary,
@@ -103,7 +104,7 @@ def get_capacity_dashboard(
     month: Optional[int] = Query(None),
     start_date: Optional[date] = Query(None),
     end_date: Optional[date] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("dashboard:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
@@ -139,10 +140,29 @@ def get_capacity_dashboard(
         .all()
     )
 
-    period_summaries = [get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE) for m in machines]
-    daily_summaries = [get_machine_period_summary(db, m, today, today, settings.COMPANY_TIMEZONE) for m in machines]
-    weekly_summaries = [get_machine_period_summary(db, m, week_start, week_end, settings.COMPANY_TIMEZONE) for m in machines]
-    monthly_summaries = [get_machine_period_summary(db, m, mo_start, mo_end, settings.COMPANY_TIMEZONE) for m in machines]
+    ctx = build_capacity_context(
+        db,
+        current_user.company_id,
+        min(s_date, today, week_start, mo_start),
+        max(e_date, today, week_end, mo_end),
+        settings.COMPANY_TIMEZONE,
+    )
+    period_summaries = [get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE, ctx=ctx) for m in machines]
+    daily_summaries = (
+        period_summaries
+        if s_date == today and e_date == today
+        else [get_machine_period_summary(db, m, today, today, settings.COMPANY_TIMEZONE, ctx=ctx) for m in machines]
+    )
+    weekly_summaries = (
+        period_summaries
+        if s_date == week_start and e_date == week_end
+        else [get_machine_period_summary(db, m, week_start, week_end, settings.COMPANY_TIMEZONE, ctx=ctx) for m in machines]
+    )
+    monthly_summaries = (
+        period_summaries
+        if s_date == mo_start and e_date == mo_end
+        else [get_machine_period_summary(db, m, mo_start, mo_end, settings.COMPANY_TIMEZONE, ctx=ctx) for m in machines]
+    )
 
     total_daily_net_m = sum(s["available_minutes"] for s in daily_summaries)
     total_weekly_net_m = sum(s["available_minutes"] for s in weekly_summaries)
@@ -292,7 +312,7 @@ def get_machine_wise_capacity(
     year: Optional[int] = Query(None),
     month: Optional[int] = Query(None),
     machine_id: Optional[int] = Query(None),
-    current_user: AuthenticatedUser = Depends(require_permission("machines:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
@@ -317,9 +337,10 @@ def get_machine_wise_capacity(
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).unique().all()
 
+    cap_ctx = build_capacity_context(db, current_user.company_id, s_date, e_date, settings.COMPANY_TIMEZONE)
     out = []
     for m in machines:
-        s = get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE)
+        s = get_machine_period_summary(db, m, s_date, e_date, settings.COMPANY_TIMEZONE, ctx=cap_ctx)
         q_rows = (
             db.scalars(
                 select(MachineJobQueue)
@@ -373,7 +394,7 @@ def get_machine_wise_capacity(
 @router.post("/checker/evaluate")
 def evaluate_capacity_for_new_job(
     payload: CapacityCheckRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("planning:view")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     if payload.delivery_deadline < payload.earliest_start_date:
@@ -398,14 +419,9 @@ def evaluate_capacity_for_new_job(
 @router.post("/checker/accept", status_code=status.HTTP_201_CREATED)
 def accept_and_schedule_checked_job(
     payload: AcceptCheckedJobRequest,
-    current_user: AuthenticatedUser = Depends(require_permission("jobs:create")),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    if payload.allocations and not current_user.has_permission("planning:edit"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing planning:edit permission to commit daily allocations.",
-        )
     machine = db.get(Machine, payload.machine_id)
     if not machine or not machine.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected machine not found or inactive")
