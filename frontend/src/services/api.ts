@@ -1,4 +1,5 @@
-const API_BASE = "/api/v1";
+const API_ORIGIN = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+const API_BASE = `${API_ORIGIN}/api/v1`;
 
 let accessToken: string | null = null;
 

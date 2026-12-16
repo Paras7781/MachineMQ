@@ -115,10 +115,12 @@ def main() -> None:
             pg.wait_for_selector("text=No Machines Configured Yet", timeout=15000)
             pg.screenshot(path=str(shot_dir / "06_empty_capacity_dashboard.png"), full_page=False)
 
+            pg.click('a[href="/machines"]')
             pg.click('a[href="/machine-capacity"]')
             pg.wait_for_selector("text=No active machines found", timeout=10000)
             pg.click('a[href="/planning"]')
             pg.wait_for_selector("text=No Active Machines Available for Planning", timeout=10000)
+            pg.click('a[href="/jobs"]')
             pg.click('a[href="/operator"]')
             pg.wait_for_selector("text=No Active Machines Configured", timeout=10000)
 
@@ -128,6 +130,7 @@ def main() -> None:
             pg.fill('input[placeholder*="CNC-01"]', "CNC-ALPHA")
             pg.fill('input[placeholder*="Mazak"]', "Haas VF-4SS")
             pg.fill('input[placeholder*="5-Axis VMC"]', "5-Axis CNC")
+            pg.fill("#daily-available-hours", "22")
             pg.click('button:has-text("Save Machine")')
             pg.wait_for_selector("text=CNC-ALPHA", timeout=10000)
             pg.click('a[href="/"]')
@@ -188,6 +191,7 @@ def main() -> None:
             op_page.fill('input[type="password"]', "Operator@12345")
             op_page.click('button[type="submit"]')
             op_page.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
+            op_page.click('a[href="/jobs"]')
             op_page.click('a[href="/operator"]')
             op_page.wait_for_selector("h1:has-text('Live Production')", timeout=15000)
 
@@ -201,11 +205,13 @@ def main() -> None:
             mgr_page.screenshot(path=str(shot_dir / "01_capacity_dashboard.png"), full_page=False)
 
             # Manager checks Machine Capacity & New Job Capacity Checker
+            mgr_page.click('a[href="/machines"]')
             mgr_page.click('a[href="/machine-capacity"]')
             mgr_page.wait_for_selector("h1:has-text('Machine-Wise Capacity Planning')", timeout=15000)
             mgr_page.wait_for_selector("text=Okoma 1", timeout=10000)
             mgr_page.screenshot(path=str(shot_dir / "02_machine_capacity.png"), full_page=False)
 
+            mgr_page.click('a[href="/planning"]')
             mgr_page.click('a[href="/capacity-checker"]')
             mgr_page.wait_for_selector("text=New Job Capacity Checker", timeout=10000)
             mgr_page.fill('input[placeholder*="Die Block"]', "New Die Check E2E")
@@ -296,6 +302,7 @@ def main() -> None:
             mgr_page.click('a[href="/schedule"]')
             mgr_page.wait_for_selector("text=Interactive Machine Schedule (Gantt)", timeout=10000)
 
+            mgr_page.click('a[href="/machines"]')
             mgr_page.click('a[href="/utilization"]')
             mgr_page.wait_for_selector("text=Machine & Category Utilization", timeout=10000)
 

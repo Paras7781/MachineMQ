@@ -56,6 +56,7 @@ export function CapacityDashboardPage({
 
   const s = data.summary;
   const capacityCards = [
+    { label: "Total Machines", value: `${data.machine_capacity_rows.length}`, sub: "Active machines" },
     { label: "Total Daily Capacity", value: `${s.total_daily_capacity_hours}h`, sub: "Shop net today" },
     { label: "Total Weekly Capacity", value: `${s.total_weekly_capacity_hours}h`, sub: "Current Mon–Sun" },
     { label: "Total Monthly Capacity", value: `${s.total_monthly_capacity_hours}h`, sub: "Selected month net" },

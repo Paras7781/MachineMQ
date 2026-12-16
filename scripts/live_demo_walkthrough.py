@@ -112,6 +112,30 @@ def set_plan_period(page: Page, month: int, year: int) -> None:
     page.select_option('select[aria-label="Planning Month"]', str(month))
 
 
+ROUTE_PARENTS = {
+    "/machine-capacity": "/machines",
+    "/calendar": "/machines",
+    "/utilization": "/machines",
+    "/operator": "/jobs",
+    "/urgent": "/jobs",
+    "/paused": "/jobs",
+    "/capacity-checker": "/planning",
+    "/schedule": "/planning",
+    "/import": "/reports",
+    "/audit": "/settings",
+    "/users": "/settings",
+}
+
+
+def open_route(page: Page, route: str) -> None:
+    parent = ROUTE_PARENTS.get(route)
+    if parent:
+        if page.locator(f'a[href="{route}"]').count() == 0:
+            page.click(f'a[href="{parent}"]')
+            page.wait_for_selector(f'a[href="{route}"]', timeout=10000)
+    page.click(f'a[href="{route}"]')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--slow-mo", type=int, default=1000)
@@ -201,14 +225,18 @@ def main() -> None:
             shot(page, "01_login.png")
             page.click('button[type="submit"]')
             page.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
-            nav_links = [
-                "/", "/machines", "/machine-capacity", "/jobs", "/capacity-checker",
-                "/planning", "/operator", "/urgent", "/schedule", "/calendar",
-                "/utilization", "/reports", "/import", "/audit", "/settings",
+            main_sidebar_links = ["/", "/machines", "/jobs", "/planning", "/reports"]
+            assert page.locator("aside nav a").count() == 5, f"Expected 5 main sidebar links, got {page.locator('aside nav a').count()}"
+            for href in main_sidebar_links:
+                assert page.locator(f'aside nav a[href="{href}"]').count() == 1, f"Missing main nav link {href}"
+            assert page.locator('aside a[href="/settings"]').count() == 1, "Missing Settings link in sidebar footer"
+            all_routes = [
+                "/", "/machines", "/machine-capacity", "/calendar", "/utilization",
+                "/jobs", "/operator", "/urgent", "/paused",
+                "/planning", "/capacity-checker", "/schedule",
+                "/reports", "/import", "/settings", "/audit", "/users",
             ]
-            for href in nav_links:
-                assert page.locator(f'a[href="{href}"]').count() == 1, f"Missing nav link {href}"
-            results["steps"]["Step 1 - Login & Navigation"] = "PASS"
+            results["steps"]["Step 1 - Login & 5-Page Navigation"] = "PASS"
 
             # ---------------- STEP 2: Empty Dashboard ----------------
             log_step("Step 2 — Verifying Empty Database experience (no workbook, 0 sample records)...")
@@ -221,7 +249,7 @@ def main() -> None:
                 ("/planning", "No Active Machines Available for Planning"),
                 ("/operator", "No Active Machines Configured"),
             ]:
-                page.click(f'a[href="{empty_route}"]')
+                open_route(page, empty_route)
                 page.wait_for_selector(f"text={expected_msg}", timeout=10000)
             results["steps"]["Step 2 - Empty Database"] = "PASS"
 
@@ -258,7 +286,7 @@ def main() -> None:
             page.wait_for_selector("text=2450h", timeout=10000)
             shot(page, "03b_capacity_dashboard_2450h.png")
 
-            page.click('a[href="/machine-capacity"]')
+            open_route(page, "/machine-capacity")
             page.wait_for_selector("text=Finish Mill 1", timeout=10000)
             page.wait_for_selector("text=550", timeout=10000)  # 25 * 22 = 550h
             results["calculations"]["Step 3 Capacity"] = {"expected_daily_h": 98, "expected_monthly_h": 2450, "actual_text_verified": "98h / 2450h (M1=550h..M5=400h)"}
@@ -357,7 +385,7 @@ def main() -> None:
 
             # ---------------- STEP 5: Capacity Checker (Feasible 80h & Shortage) ----------------
             log_step("Step 5 — Demonstrating New Job Capacity Checker (Feasible + Impossible Deadline)...")
-            page.click('a[href="/capacity-checker"]')
+            open_route(page, "/capacity-checker")
             page.wait_for_selector("h1:has-text('New Job Capacity Checker')", timeout=10000)
             # First: impossible deadline (80h between Nov 10 and Nov 11 -> max 44h on M1/M2 -> Shortage warning!)
             page.fill('input[placeholder*="Die Block"]', "Shortage Check Part")
@@ -413,7 +441,7 @@ def main() -> None:
 
             # ---------------- STEP 7: Live Production (Timer, Pause, Resume, Progress, Refresh) ----------------
             log_step("Step 7 — Live Production on M2 (Tool B 50h): Start, Timer, Pause, Resume, +10h, Reload...")
-            page.click('a[href="/operator"]')
+            open_route(page, "/operator")
             page.wait_for_selector("button:has-text('M2')", timeout=10000)
             page.click('button:has-text("M2")')
             page.wait_for_selector("text=JOB-B", timeout=10000)
@@ -488,7 +516,7 @@ def main() -> None:
             page.wait_for_selector("div.fixed.inset-0", state="detached", timeout=10000)
 
             # Operator starts & completes Urgent Job (5h) on M2, then resumes & completes Tool B (remaining 20h)
-            page.click('a[href="/operator"]')
+            open_route(page, "/operator")
             page.click('button:has-text("M2")')
             page.wait_for_selector("text=URG-DEMO-01", timeout=10000)
             page.click('button:has-text("Start Job")')
@@ -517,7 +545,7 @@ def main() -> None:
 
             # ---------------- STEP 9: Machine Breakdown (4h -> 18h) & Overlapping Maintenance ----------------
             log_step("Step 9 — Breakdown (4h on M1 -> 18h net) + Overlapping Maintenance (no double count)...")
-            page.click('a[href="/calendar"]')
+            open_route(page, "/calendar")
             page.wait_for_selector("h1:has-text('Capacity Calendar')", timeout=10000)
             # Record a 4h Breakdown on M1 and verify the requested 18h remaining capacity.
             page.locator('input[aria-label="Downtime Start"]').fill("2026-11-25T08:00")
@@ -526,7 +554,7 @@ def main() -> None:
             page.fill('input[placeholder*="Maintenance / breakdown reason"]', "Spindle drive breakdown")
             page.click('button:has-text("Schedule Downtime / Breakdown")')
             page.wait_for_selector("text=Spindle drive breakdown", timeout=10000)
-            page.click('a[href="/machine-capacity"]')
+            open_route(page, "/machine-capacity")
             set_plan_period(page, 11, 2026)
             nov25_row = page.locator('tbody tr:has-text("2026-11-25")')
             nov25_row.scroll_into_view_if_needed()
@@ -537,7 +565,7 @@ def main() -> None:
             shot(page, "09a_breakdown_4h_net_18h.png")
 
             # Schedule overlapping Maintenance on M1 (2026-11-25 10:00..14:00 -> union 08:00..14:00 = 6h, NOT 8h!)
-            page.click('a[href="/calendar"]')
+            open_route(page, "/calendar")
             page.locator('input[aria-label="Downtime Start"]').fill("2026-11-25T10:00")
             page.locator('input[aria-label="Downtime End"]').fill("2026-11-25T14:00")
             page.locator('select:has(option[value="PLANNED_MAINTENANCE"])').select_option("PLANNED_MAINTENANCE")
@@ -545,7 +573,7 @@ def main() -> None:
             page.click('button:has-text("Schedule Downtime / Breakdown")')
             page.wait_for_selector("text=Overlapping PM check", timeout=10000)
 
-            page.click('a[href="/machine-capacity"]')
+            open_route(page, "/machine-capacity")
             set_plan_period(page, 11, 2026)
             nov25_row = page.locator('tbody tr:has-text("2026-11-25")')
             nov25_row.scroll_into_view_if_needed()
@@ -554,7 +582,7 @@ def main() -> None:
             shot(page, "09_breakdown_and_overlap_union_16h.png")
 
             # Resolve both downtime entries to verify restoration flow
-            page.click('a[href="/calendar"]')
+            open_route(page, "/calendar")
             while page.locator('div:has(h2:has-text("Machine Breakdowns")) button:has-text("Resolve")').count() > 0:
                 page.locator('div:has(h2:has-text("Machine Breakdowns")) button:has-text("Resolve")').first.click()
                 time.sleep(0.5)
@@ -569,7 +597,7 @@ def main() -> None:
 
             # ---------------- STEP 10: Machine Utilization (Daily/Weekly/Monthly Filters) ----------------
             log_step("Step 10 — Verifying Machine Utilization page & Daily/Weekly/Monthly filters...")
-            page.click('a[href="/utilization"]')
+            open_route(page, "/utilization")
             set_plan_period(page, 11, 2026)
             page.wait_for_selector("h1:has-text('Machine & Category Utilization')", timeout=10000)
             page.click('button:has-text("Daily")')
@@ -654,8 +682,9 @@ def main() -> None:
             page2.click('button[type="submit"]')
             page2.wait_for_selector("text=Machine Capacity & Utilization Dashboard", timeout=15000)
 
-            # Verify identical 15-item navigation, open Tool Jobs on Browser 2 (disabled Create button), and create a job in Browser 1
-            assert page2.locator("aside nav a").count() == 15, "Operator nav count != 15"
+            # Verify identical 5-page sidebar navigation, open Tool Jobs on Browser 2 (disabled Create button), and create a job in Browser 1
+            assert page2.locator("aside nav a").count() == 5, "Operator main nav count != 5"
+            assert page2.locator('aside a[href="/settings"]').count() == 1, "Operator missing Settings link"
             page2.click('a[href="/jobs"]')
             page2.wait_for_selector("text=JOB-A", timeout=10000)
             assert page2.locator('button:has-text("Create Tool Job")').is_disabled(), "Operator Create Job button should be disabled"
@@ -687,19 +716,19 @@ def main() -> None:
             results["steps"]["Step 12 - Two Side-by-Side Browsers, SSE Sync & RBAC"] = "PASS"
 
             # ---------------- STEP 13: Visit Every Page & Responsive Mobile Check ----------------
-            log_step("Step 13 — Visiting all 15 pages, checking interactive elements & mobile viewport...")
-            for route in nav_links:
-                page.click(f'a[href="{route}"]')
-                time.sleep(0.4)
+            log_step("Step 13 — Visiting all 5 main sections, sub-tabs & mobile viewport...")
+            for route in all_routes:
+                open_route(page, route)
+                time.sleep(0.35)
                 body_len = len(page.locator("main").inner_text().strip())
                 assert body_len > 20, f"Blank page on {route}"
             # Quick mobile viewport check
             page.set_viewport_size({"width": 390, "height": 844})
-            page.click('a[href="/"]')
+            open_route(page, "/")
             time.sleep(0.5)
             shot(page, "13_mobile_capacity_dashboard.png")
             page.set_viewport_size({"width": 1240, "height": 820})
-            results["steps"]["Step 13 - All 15 Pages & Mobile Responsiveness"] = "PASS"
+            results["steps"]["Step 13 - All Pages, Sub-Tabs & Mobile Responsiveness"] = "PASS"
 
             # ---------------- STEP 14: Persistence, Logout/Login, Session Reopen, Backend Restart ----------------
             log_step("Step 14 — Logout/Login, Close/Reopen Browser 2, Restart Backend & Verify SSE Reconnect...")

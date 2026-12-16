@@ -43,7 +43,8 @@ export function useRealtimeSync(enabled: boolean) {
 
     const connect = () => {
       if (closed) return;
-      es = new EventSource("/api/v1/events/stream", { withCredentials: true });
+      const apiOrigin = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+      es = new EventSource(`${apiOrigin}/api/v1/events/stream`, { withCredentials: true });
       es.onopen = () => {
         lastHeartbeatAt = Date.now();
         setStatus("connected");

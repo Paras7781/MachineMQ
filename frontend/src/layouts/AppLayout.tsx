@@ -1,28 +1,20 @@
 import React, { useEffect, useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
   AlertTriangle,
-  BarChart3,
   Bell,
-  Calculator,
-  Calendar,
   CalendarRange,
   ChevronLeft,
   ChevronRight,
   Cpu,
   FileSpreadsheet,
-  Gauge,
   LayoutDashboard,
   LogOut,
   Moon,
   Settings,
-  ShieldCheck,
   Sun,
-  Upload,
   Wrench,
-  Zap,
 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 import { useRealtimeSync } from "../hooks/useRealtime";
@@ -32,25 +24,64 @@ interface NavItem {
   to: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  permission: string;
+  matchPrefixes: string[];
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard, permission: "dashboard:view" },
-  { to: "/machines", label: "Machines", icon: Cpu, permission: "machines:view" },
-  { to: "/machine-capacity", label: "Machine Capacity", icon: Activity, permission: "machines:view" },
-  { to: "/jobs", label: "Tool Jobs", icon: Wrench, permission: "jobs:view" },
-  { to: "/capacity-checker", label: "Capacity Checker", icon: Calculator, permission: "planning:view" },
-  { to: "/planning", label: "Production Planning", icon: CalendarRange, permission: "planning:view" },
-  { to: "/operator", label: "Live Production", icon: Gauge, permission: "execution:view" },
-  { to: "/urgent", label: "Urgent Jobs", icon: Zap, permission: "jobs:view" },
-  { to: "/schedule", label: "Machine Schedule", icon: Activity, permission: "planning:view" },
-  { to: "/calendar", label: "Capacity Calendar", icon: Calendar, permission: "calendar:view" },
-  { to: "/utilization", label: "Machine Utilization", icon: BarChart3, permission: "utilization:view" },
-  { to: "/reports", label: "Reports", icon: FileSpreadsheet, permission: "reports:view" },
-  { to: "/import", label: "Excel Import", icon: Upload, permission: "imports:view" },
-  { to: "/audit", label: "Audit Logs", icon: ShieldCheck, permission: "audit:view" },
-  { to: "/settings", label: "Settings", icon: Settings, permission: "settings:view" },
+  { to: "/", label: "Dashboard", icon: LayoutDashboard, matchPrefixes: ["/", "/live-overview"] },
+  { to: "/machines", label: "Machines", icon: Cpu, matchPrefixes: ["/machines", "/machine-capacity", "/calendar", "/utilization"] },
+  { to: "/jobs", label: "Jobs", icon: Wrench, matchPrefixes: ["/jobs", "/operator", "/urgent", "/paused"] },
+  { to: "/planning", label: "Planning", icon: CalendarRange, matchPrefixes: ["/planning", "/capacity-checker", "/schedule"] },
+  { to: "/reports", label: "Reports", icon: FileSpreadsheet, matchPrefixes: ["/reports", "/import"] },
+];
+
+interface SubTabGroup {
+  prefixes: string[];
+  tabs: { to: string; label: string }[];
+}
+
+const SUB_TAB_GROUPS: SubTabGroup[] = [
+  {
+    prefixes: ["/machines", "/machine-capacity", "/calendar", "/utilization"],
+    tabs: [
+      { to: "/machines", label: "Machine Master" },
+      { to: "/machine-capacity", label: "Machine Capacity" },
+      { to: "/calendar", label: "Calendar & Downtime" },
+      { to: "/utilization", label: "Utilization" },
+    ],
+  },
+  {
+    prefixes: ["/jobs", "/operator", "/urgent", "/paused"],
+    tabs: [
+      { to: "/jobs", label: "All Jobs" },
+      { to: "/operator", label: "Live Production" },
+      { to: "/urgent", label: "Urgent Jobs" },
+      { to: "/paused", label: "Paused Jobs" },
+    ],
+  },
+  {
+    prefixes: ["/planning", "/capacity-checker", "/schedule"],
+    tabs: [
+      { to: "/planning", label: "Monthly Planning Grid" },
+      { to: "/capacity-checker", label: "Capacity Checker" },
+      { to: "/schedule", label: "Machine Schedule (Gantt)" },
+    ],
+  },
+  {
+    prefixes: ["/reports", "/import"],
+    tabs: [
+      { to: "/reports", label: "Reports & Downloads" },
+      { to: "/import", label: "Optional Excel Import" },
+    ],
+  },
+  {
+    prefixes: ["/settings", "/audit", "/users"],
+    tabs: [
+      { to: "/settings", label: "Company Settings" },
+      { to: "/audit", label: "Audit Logs" },
+      { to: "/users", label: "Users & Roles" },
+    ],
+  },
 ];
 
 export interface PlanningContextState {
@@ -66,8 +97,9 @@ export function AppLayout({
   setPlanningYear,
   setPlanningMonth,
 }: PlanningContextState) {
-  const { user, logout, hasPermission } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
@@ -113,6 +145,10 @@ export function AppLayout({
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   const visibleNav = NAV_ITEMS;
+  const activeSubGroup = SUB_TAB_GROUPS.find((g) => g.prefixes.includes(location.pathname));
+
+  const isNavItemActive = (item: NavItem) =>
+    item.to === "/" ? location.pathname === "/" || location.pathname === "/live-overview" : item.matchPrefixes.includes(location.pathname);
 
   const handleLogout = async () => {
     await logout();
@@ -149,21 +185,20 @@ export function AppLayout({
           </button>
         </div>
 
-        <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2.5">
+        <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
           {visibleNav.map((item) => {
             const Icon = item.icon;
+            const active = isNavItemActive(item);
             return (
               <NavLink
                 key={item.to}
                 to={item.to}
                 end={item.to === "/"}
-                className={({ isActive }) =>
-                  `flex items-center gap-2.5 rounded px-2.5 py-2 text-xs font-medium transition-colors ${
-                    isActive
-                      ? "bg-navy-700 text-white shadow-xs"
-                      : "text-slate-300 hover:bg-navy-900 hover:text-white"
-                  }`
-                }
+                className={`flex items-center gap-2.5 rounded px-2.5 py-2.5 text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-navy-700 text-white shadow-xs"
+                    : "text-slate-300 hover:bg-navy-900 hover:text-white"
+                }`}
                 title={collapsed ? item.label : undefined}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -173,8 +208,20 @@ export function AppLayout({
           })}
         </nav>
 
-        <div className="border-t border-navy-800 p-2.5 text-[11px] text-slate-400">
-          <div className="flex items-center gap-2">
+        <div className="space-y-2 border-t border-navy-800 p-2.5 text-[11px] text-slate-400">
+          <NavLink
+            to="/settings"
+            className={`flex items-center gap-2.5 rounded px-2 py-1.5 text-xs font-medium transition-colors ${
+              ["/settings", "/audit", "/users"].includes(location.pathname)
+                ? "bg-navy-700 text-white"
+                : "text-slate-300 hover:bg-navy-900 hover:text-white"
+            }`}
+            title={collapsed ? "Settings" : undefined}
+          >
+            <Settings className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>Settings</span>}
+          </NavLink>
+          <div className="flex items-center gap-2 px-1">
             <span className={`h-2 w-2 rounded-full ${connected ? "bg-emerald-400" : "bg-amber-400"}`} />
             {!collapsed && (
               <span>
@@ -312,6 +359,25 @@ export function AppLayout({
 
         {/* Page Body */}
         <main className="flex-1 overflow-y-auto p-4">
+          {activeSubGroup && (
+            <div className="mb-3 flex flex-wrap gap-1.5 border-b border-slate-200 pb-2 dark:border-slate-800">
+              {activeSubGroup.tabs.map((tab) => (
+                <NavLink
+                  key={tab.to}
+                  to={tab.to}
+                  className={({ isActive }) =>
+                    `rounded px-3 py-1 text-xs font-semibold transition-colors ${
+                      isActive
+                        ? "bg-navy-800 text-white"
+                        : "bg-white text-slate-600 hover:bg-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                    }`
+                  }
+                >
+                  {tab.label}
+                </NavLink>
+              ))}
+            </div>
+          )}
           <Outlet />
         </main>
       </div>
