@@ -1,30 +1,28 @@
 # MachinaIQ Development Progress
 
 ## Current Status
-- **Active Phase**: Ready for Company User Acceptance Testing (UAT)
-- **Reference Workbook Status**: `reference/Master schedule for machine shop 20261118.xlsx` has been thoroughly inspected and integrated. Exact findings and fixed Excel inconsistencies (`M5` `MOD=5` bug, `AVERAGE` overall utilization, Row 12 job/header collision, partial-progress `RUNNING` inference) are documented in [docs/WORKBOOK_ANALYSIS.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/WORKBOOK_ANALYSIS.md) and [docs/REPORT_FORMAT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/REPORT_FORMAT.md).
+- **Active Phase**: Live Cloud Staging Verified (`https://machinemq.onrender.com` + Neon PostgreSQL Singapore)
+- **Reference Workbook Status**: `reference/Master schedule for machine shop 20261118.xlsx` is preserved read-only (`SHA-256: CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`) as reference architecture only; application runs standalone without sample data or workbook dependency.
 
 ## Completed Phases
-- [x] Phase 1 — Analysis and architecture (updated with verified company workbook)
+- [x] Phase 1 — Analysis and architecture
 - [x] Phase 2 — Backend foundation
-- [x] Phase 3 — Master data
-- [x] Phase 4 — Core scheduling
-- [x] Phase 5 — Frontend
-- [x] Phase 6 — Excel and CSV (reproduces company format + multi-row & flattened CSV profiles)
-- [x] Phase 7 — Analytics and synchronization
-- [x] Phase 8 — Testing and security
-- [x] Phase 9 — Deployment
+- [x] Phase 3 — Master data & Capacity engine
+- [x] Phase 4 — Automatic & manual scheduling engine (`auto_schedule_job`, `auto_schedule_batch`, urgent rebalancing)
+- [x] Phase 5 — Unified 17-page shared frontend (`MachinaIQ`)
+- [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + worker recovery)
+- [x] Phase 7 — Analytics, Capacity Checker, and SSE live synchronization
+- [x] Phase 8 — Automated test suites (31 backend Pytest, 7 frontend Vitest, E2E) & live Render + Neon Playwright verification
+- [x] Phase 9 — Render Free Docker + Neon PostgreSQL staging deployment
 
-## Verified Sample Report Paths (November 2026 Company Import)
-- Excel: `storage/reports/2026/11/latest/Master_Schedule_2026_11.xlsx`
-- Flattened CSV: `storage/reports/2026/11/latest/Monthly_Planning_2026_11.csv`
-- Multi-Row CSV: `storage/reports/2026/11/latest/Monthly_Planning_2026_11_MultiRow.csv`
-- Utilization CSV: `storage/reports/2026/11/latest/Utilization_2026_11.csv`
-- Normalized CSV: `storage/reports/2026/11/latest/Normalized_Allocations_2026_11.csv`
+## Verified Live Production Evidence
+- Live URL: `https://machinemq.onrender.com` (`/api/health` 200, `/api/ready` 200 `database: connected`)
+- Latest QA Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md) and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
 
-## Remaining Steps for Production Deployment
-1. Generate/install internal CA or self-signed TLS certificates for `https://machinaiq.company.local`.
-2. Conduct company UAT on the generated Excel/CSV reports and scheduling workflows.
+## Remaining Steps for Full Production Sign-Off
+1. Perform live Neon `pg_dump` / `pg_restore` backup & restore drill on a non-production Neon branch.
+2. Decide and implement company-approved access protection before storing confidential schedules on the public Render URL.
+3. Clean disposable QA test records per Section I of `FINAL_QA_REPORT.md` and complete formal company UAT.
 
 ## Phase 1 — Inspect and Recover (2026-12-06)
 - [x] Inspected the master implementation prompt and existing project structure.

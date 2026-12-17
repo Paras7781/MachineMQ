@@ -1,30 +1,21 @@
 # MachinaIQ Database Verification Report
 
-**Date:** 2026-12-16
-**Target Production Platform:** Neon Free PostgreSQL (`Project: MachinaIQ`, `Branch: production`, `Database: neondb`, `AWS Singapore`)
+**Date:** 2026-12-17  
+**Target Production Platform:** Neon Free PostgreSQL (`Project: MachinaIQ`, `Branch: production`, `Database: neondb`, `AWS Singapore`)  
+**Live Host:** `https://machinemq.onrender.com` (`commit 28a350e`)
 
-## 1. Migration & Schema Audit
-- **Alembic Migration Chain (`backend/alembic/versions/`):**
-  1. `ee379cfc878a_initial_schema.py`
-  2. `901ab4e2fe02_add_session_elapsed_seconds.py`
-  3. `ca93751823b7_add_report_content_bytes.py` (adds `generated_reports.content_bytes` `LargeBinary` column for durable report persistence across ephemeral Render container restarts).
-- **Schema Integrity Verified (`test_db_schema_constraints_indexes_and_rollback`):**
-  - Confirmed core tables exist (`companies`, `machines`, `machine_categories`, `tool_jobs`, `daily_machine_allocations`, `job_execution_sessions`, `job_interruptions`, `job_status_history`, `job_progress_entries`, `shifts`, `holidays`, `capacity_exceptions`, `machine_downtime`, `report_generation_jobs`, `generated_reports`, `audit_logs`, `application_settings`).
-  - Historical `users`/`roles`/`permissions` table definitions remain intact in schema metadata so existing foreign-key references (`audit_logs`, `job_execution_sessions`, etc.) never break.
-  - Verified unique constraint enforcement (`machine_code`) triggers `IntegrityError` and rolls back cleanly without orphan state.
-  - Configured `backend/app/alembic/env.py` percent escaping and `backend/app/core/config.py` `postgres://` / `postgresql://` -> `postgresql+psycopg://` normalization, plus PostgreSQL pool sizing (`pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=300`) in `backend/app/core/database.py`.
+## 1. Migration & Live Neon Schema Verification
+- **Alembic Migration Chain (`backend/alembic/versions/`):** `ee379cfc878a` -> `901ab4e2fe02` -> `ca93751823b7`.
+- **Live Neon Connectivity Verified:** `GET /api/ready` returned HTTP `200 {"status":"ready","database":"connected"}` (`160.0 ms`).
+- **Live Neon Read/Write Persistence Verified (`28a350e`):**
+  - Auto-scheduled `JOB-001..003` (`DailyMachineAllocation` + `JobScheduleSegment` rows persisted cleanly in Neon).
+  - Created & executed `CNC-QA` (`id=4`) + `JOB-QA-100` (`id=4`, `id=6`) + `URG-QA-15` (`id=5`, `id=7`) + overlapping downtimes (`id=1..3`), verifying cross-browser reload persistence and report `content_bytes` storage (`15,046 B` `.xlsx` served live).
+- **Schema Integrity & Constraints Verified (`backend/tests/test_free_tier_and_db_audit.py`):** Unique `machine_code`, partial unique active session constraint, `IntegrityError` rollback cleanliness, and `postgres://` -> `postgresql+psycopg://` pooling config (`pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=300`).
 
-## 2. Persistence & Ephemeral Container Recovery Verified (SQLite Harness)
-- **Ephemeral Disk Wipe Recovery (`test_ephemeral_disk_report_recovery_and_interrupted_worker_resume`):** Deleted generated `.xlsx` and history files from disk and confirmed `/api/v1/reports/download/latest` and `/reports/download/{id}` serve identical verified bytes from `generated_reports.content_bytes`.
-- **Worker Wake Recovery:** Confirmed `recover_interrupted_report_jobs()` re-queues interrupted `RUNNING` jobs to `PENDING` on startup and completes regeneration automatically.
-- **Browser & Backend Restart Persistence:** Both headless E2E and visible Chrome demo confirmed machines, jobs, live timers, pause/urgent/resume progress, and net capacity survive browser reload, session close/reopen, and backend restart.
+## 2. Persistence & Ephemeral Container Recovery
+- **Ephemeral Render Disk Recovery:** Verified in pytest (`test_ephemeral_disk_report_recovery_and_interrupted_worker_resume`) and live Render `/reports/download/latest` (`15,046 B` Excel, Flattened CSV, Utilization CSV).
+- **Worker Wake Recovery:** `recover_interrupted_report_jobs()` re-queues interrupted jobs cleanly after restart.
 
-## 3. Clean Empty Database State Verification
-- All disposable automated/demo SQLite files were removed.
-- Fresh database startup (`alembic upgrade head` + `ensure_system_baseline`) creates only `Company(code='DEFAULT')` and `7` `ApplicationSetting` rows: `0` machines, `0` jobs, `0` allocations, `0` execution sessions, `0` breakdowns, `0` reports, `0` users.
-
-## 4. PostgreSQL / Neon Checks Currently BLOCKED Locally
-Because `psql`, `pg_dump`, `pg_restore`, and `docker` are not installed on this Windows host and Neon credentials were intentionally kept outside the workspace:
-- **Live Neon `alembic upgrade head` against `neondb`:** BLOCKED (runs automatically at first Render deploy startup `CMD`).
-- **Live PostgreSQL multi-user `FOR UPDATE` row-locking concurrency test:** BLOCKED locally (verified against SQLite `_lock_machine` path; PostgreSQL `SELECT ... FOR UPDATE` syntax requires live PostgreSQL verification).
-- **Live `pg_dump` -> `pg_restore` drill:** BLOCKED locally (scripts `scripts/backup.sh`, `scripts/restore.sh`, `scripts/backup.ps1`, `scripts/restore.ps1` updated for `DATABASE_URL` and ready to execute once PostgreSQL tools + Neon URL are present).
+## 3. Remaining Database Verification Item
+- **Live Neon `pg_dump` / `pg_restore` Drill:** **NOT VERIFIED / BLOCKED locally** (`pg_dump`/`pg_restore` binaries unavailable on local host). Must be executed against a separate Neon branch before full production sign-off.
+- **Neon Inventory & Cleanup SQL:** Documented in Section I of [FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md).

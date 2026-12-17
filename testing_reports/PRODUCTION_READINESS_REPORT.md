@@ -1,20 +1,20 @@
 # MachinaIQ Production Readiness Report
 
-**Final Verdict:** **NOT READY FOR PRODUCTION**
-**Recommended Immediate Classification:** **READY FOR CONTROLLED STAGING DEPLOYMENT (Render Free + Neon Free)**
+**Audit Date:** 2026-12-17  
+**Deployed Commit:** `28a350e` (`https://machinemq.onrender.com`)  
+**Verdict:** **CLOUD STAGING VERIFIED — CONDITIONALLY READY**
 
-## Justification
-While **all local automated backend (`30 passed`), frontend (`7 passed`), production bundle (`tsc -b && vite build`), security input checks, headless E2E, and 14-step visible Chromium tests passed with zero errors**, four mandatory production-readiness criteria remain **BLOCKED** on this local host and must be completed before production sign-off:
+## Verified Production-Grade Capabilities Live on Render + Neon
+1. **Shared 17-Page Website Without Authentication Overhead:** All `17/17` routes verified live in Playwright Chrome with `0` console errors and `0` HTTP `5xx` responses; mobile (`390×844`) overflow check passed.
+2. **Accurate Capacity Engine & Automatic Date-Wise Scheduling (`28a350e`):**
+   - `JOB-001` (`100h`, `CNC-01 22h/d`, start `2026-12-17`, Sun `Dec 20` off) automatically allocates `22, 22, 22, 0, 22, 12h` ending `2026-12-22`.
+   - Live December 2026 shop metrics (`CNC-01..03`): `1,620h` net, `450h` allocated, `1,170h` unallocated, `27.78%` planned utilization.
+   - Overlapping breakdown (`08:00–12:00`) + maintenance (`10:00–14:00`) deduplicated cleanly to `6.0h` union (`16.0h` net on `22h/d` machine).
+3. **Urgent Interruption & Multi-Browser SSE Sync:** Live two-browser synchronization verified (`Start Job`, refresh preservation, `100h->30h` progress + `15h` urgent completion + resume/complete `= 115h`).
+4. **Dynamic Excel & CSV Reporting:** Downloaded real `.xlsx` (`15,046 B`), Flattened `.csv`, and Utilization `.csv` from live Render endpoints and verified exact machine/job/utilization contents.
+5. **Automated Suites (Post-Fix):** Backend Pytest `31 passed`, Frontend `tsc -b && vite build` clean (`4.33s`), Frontend Vitest `7 passed` (`3.89s`), Local E2E Playwright `PASS`, Scale benchmark `50M/1000J <= 540ms`.
 
-1. **PostgreSQL Row-Level Locking & Multi-User Concurrency Test:** Not yet executed against live Neon/PostgreSQL (`psql`/`docker` unavailable locally).
-2. **Production Container Build & Boot:** `Dockerfile` multi-stage build has not yet been executed in a live Docker daemon or Render runtime (`docker` unavailable locally).
-3. **Backup & Restoration Drill:** Verified `pg_dump`/`pg_restore` against Neon `neondb` has not yet been executed (`pg_dump`/`pg_restore` unavailable locally).
-4. **Access Control Decision for Company Data:** Individual authentication and RBAC were intentionally removed per project request. A publicly reachable unauthenticated URL cannot protect confidential company schedules without network/proxy/auth protection approved by the company.
-
-## Verified Ready Components
-- Zero-login shared workspace exposing all `17` functional pages identically.
-- Clean empty-database initialization (`0` machines, `0` jobs, no Excel dependency).
-- Verified Capacity Tests A–F, interval-union downtime merging, and 3-machine Urgent Interruption scenario (`50 + 5 = 55h`).
-- Optimized capacity context queries (`50 machines / 1,000 jobs` dashboard & planning load `< 0.8s`).
-- Durable PostgreSQL `generated_reports.content_bytes` fallback + interrupted worker recovery for Render Free ephemeral containers.
-- Clean Git history (`0` exposed credentials/keys/env files) and `0` production npm vulnerabilities (`npm audit --omit=dev`).
+## Remaining Items Required Before Full Confidential Company Use
+1. **Execute Live Neon `pg_dump` / `pg_restore` Drill** on a non-production branch (`NOT VERIFIED` locally).
+2. **Company Access Control Sign-Off:** Publicly reachable unauthenticated URL is not suitable for confidential company data without an approved protection mechanism (reverse proxy auth, IP allowlist, or auth layer).
+3. **Clean Test Data on Neon** using the SQL scripts in Section I of [FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md).
