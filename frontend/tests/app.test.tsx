@@ -133,7 +133,7 @@ describe("MachinaIQ UI components", () => {
     expect(screen.getByRole("button", { name: /Add Machine/i })).toBeInTheDocument();
   });
 
-  it("requires actual daily hours when adding a machine", async () => {
+  it("shows explicit inline validation when saving a machine with empty daily hours", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
@@ -144,7 +144,10 @@ describe("MachinaIQ UI components", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /Add Machine/i }));
     expect(screen.getByLabelText("Daily Available Hours")).toHaveValue(null);
-    expect(screen.getByRole("button", { name: /Save Machine/i })).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText("e.g., CNC-01"), { target: { value: "M6" } });
+    fireEvent.change(screen.getByPlaceholderText("Mazak VCN-530C"), { target: { value: "Test Mazak" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Machine/i }));
+    expect(await screen.findByText(/Daily Available Hours is required/i)).toBeInTheDocument();
   });
 
   it("offers a blank shift form when no shifts are configured", async () => {

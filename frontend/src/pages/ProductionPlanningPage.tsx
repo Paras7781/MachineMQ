@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Search } from "lucide-react";
+import { AlertTriangle, CalendarClock, Search } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
@@ -64,8 +64,10 @@ export function ProductionPlanningPage({
   const [allowOverload, setAllowOverload] = useState(false);
   const [overloadReason, setOverloadReason] = useState("");
   const [cellErr, setCellErr] = useState<string | null>(null);
-
-  const canEdit = true;
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchStartDate, setBatchStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [batchPreview, setBatchPreview] = useState<any | null>(null);
+  const [batchErr, setBatchErr] = useState<string | null>(null);
 
   const { data: matrix, isLoading } = useQuery({
     queryKey: ["planning", planningYear, planningMonth, machineFilter, statusFilter, search],
@@ -109,6 +111,37 @@ export function ProductionPlanningPage({
     onError: (e: any) => setCellErr(e?.message || "Failed to update allocation"),
   });
 
+  const batchMut = useMutation({
+    mutationFn: (previewOnly: boolean) =>
+      apiFetch<any>("/planning/auto-schedule-batch", {
+        method: "POST",
+        body: JSON.stringify({
+          start_date: batchStartDate,
+          preview_only: previewOnly,
+          replace_existing: true,
+        }),
+      }),
+    onSuccess: (res, previewOnly) => {
+      setBatchErr(null);
+      if (previewOnly) {
+        setBatchPreview(res);
+      } else {
+        setBatchOpen(false);
+        setBatchPreview(null);
+        queryClient.invalidateQueries({ queryKey: ["planning"] });
+        queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+        queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+        queryClient.invalidateQueries({ queryKey: ["gantt"] });
+        queryClient.invalidateQueries({ queryKey: ["capacity-calendar"] });
+        queryClient.invalidateQueries({ queryKey: ["utilization"] });
+        queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+      }
+    },
+    onError: (e: any) => setBatchErr(e?.message || "Failed to auto-schedule jobs"),
+  });
+
   const summaryLookup = useMemo(() => {
     const map: Record<string, MonthlyMatrixResponse["daily_summaries"][number]> = {};
     for (const s of matrix?.daily_summaries || []) {
@@ -132,6 +165,17 @@ export function ProductionPlanningPage({
             Click any date × machine cell to edit planned machining hours. Holidays and capacity overloads are highlighted automatically.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            setBatchPreview(null);
+            setBatchErr(null);
+            setBatchOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700"
+        >
+          <CalendarClock className="h-3.5 w-3.5" /> Auto-Schedule Jobs
+        </button>
       </div>
 
       {/* Filters */}
@@ -257,7 +301,6 @@ export function ProductionPlanningPage({
                       <td
                         key={key}
                         onClick={() => {
-                          if (!canEdit) return;
                           setCellErr(null);
                           setEditCell({
                             jobId: job.id,
@@ -269,9 +312,7 @@ export function ProductionPlanningPage({
                             hours: val,
                           });
                         }}
-                        className={`border border-slate-200 px-1 py-1.5 text-right tabular-nums dark:border-slate-700 ${
-                          canEdit ? "cursor-pointer hover:bg-blue-100/70 dark:hover:bg-navy-800" : ""
-                        } ${ds?.is_holiday && val === 0 ? "bg-amber-50/70 dark:bg-amber-950/30" : ""} ${
+                        className={`cursor-pointer border border-slate-200 px-1 py-1.5 text-right tabular-nums hover:bg-blue-100/70 dark:border-slate-700 dark:hover:bg-navy-800 ${ds?.is_holiday && val === 0 ? "bg-amber-50/70 dark:bg-amber-950/30" : ""} ${
                           val > 0 ? "bg-blue-50 font-semibold text-navy-900 dark:bg-navy-900/60 dark:text-blue-200" : ""
                         }`}
                       >
@@ -383,6 +424,84 @@ export function ProductionPlanningPage({
           </div>
         </Modal>
       )}
+
+      {/* Batch Auto-Schedule Modal */}
+      <Modal
+        open={batchOpen}
+        onClose={() => { setBatchOpen(false); setBatchPreview(null); }}
+        title="Auto-Schedule Assigned Jobs Across Working Days"
+        subtitle="Distributes remaining machining hours across available working days while respecting existing capacity, holidays, and maintenance."
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-3 text-xs">
+          {batchErr && <div className="rounded border border-red-300 bg-red-50 p-2 text-red-800">{batchErr}</div>}
+          <div>
+            <label className="mb-1 block font-semibold">Start Date for Scheduling</label>
+            <input
+              type="date"
+              value={batchStartDate}
+              onChange={(e) => { setBatchStartDate(e.target.value); setBatchPreview(null); }}
+              className="rounded border border-slate-300 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+
+          {batchPreview && (
+            <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/60">
+              <div className="font-semibold">{batchPreview.count} assigned job(s) ready for scheduling:</div>
+              {batchPreview.count === 0 ? (
+                <div className="text-slate-500">No active jobs with assigned machines and remaining hours were found.</div>
+              ) : (
+                <div className="max-h-56 overflow-y-auto rounded border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      <tr>
+                        <th className="px-2 py-1.5">Job</th>
+                        <th className="px-2 py-1.5">Machine</th>
+                        <th className="px-2 py-1.5 text-right">Scheduled</th>
+                        <th className="px-2 py-1.5">Start</th>
+                        <th className="px-2 py-1.5">Est. Completion</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {(batchPreview.jobs || []).map((item: any) => (
+                        <tr key={item.job_id}>
+                          <td className="px-2 py-1 font-medium">{item.job_number} — {item.tool_name}</td>
+                          <td className="px-2 py-1 font-mono">{item.machine_code}</td>
+                          <td className="px-2 py-1 text-right tabular-nums font-semibold">{item.scheduled_hours}h</td>
+                          <td className="px-2 py-1 font-mono">{item.estimated_start_date || "-"}</td>
+                          <td className="px-2 py-1 font-mono">{item.estimated_completion_date || "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setBatchOpen(false)} className="rounded border px-3 py-1.5">
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={batchMut.isPending}
+              onClick={() => batchMut.mutate(true)}
+              className="rounded border border-navy-700 px-3 py-1.5 font-semibold text-navy-800 hover:bg-navy-50 dark:text-blue-300"
+            >
+              Preview Batch Plan
+            </button>
+            <button
+              type="button"
+              disabled={!batchPreview || batchPreview.count === 0 || batchMut.isPending}
+              onClick={() => batchMut.mutate(false)}
+              className="rounded bg-emerald-700 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              Confirm & Apply Schedule
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

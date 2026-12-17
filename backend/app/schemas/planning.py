@@ -73,3 +73,21 @@ class CapacityExceptionCreateRequest(BaseModel):
     delta_minutes: int = 0
     reason: str = Field(..., min_length=2)
 
+
+class AutoScheduleRequest(BaseModel):
+    job_id: int
+    machine_id: Optional[int] = None
+    start_date: Optional[date] = None
+    preview_only: bool = True
+    replace_existing: bool = True
+    allow_overload: bool = False
+    overload_reason: Optional[str] = None
+
+
+class BatchAutoScheduleRequest(BaseModel):
+    job_ids: Optional[List[int]] = None
+    start_date: Optional[date] = None
+    preview_only: bool = True
+    replace_existing: bool = True
+
+

@@ -5,7 +5,6 @@ import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 
 export function ExcelImportPage() {
-  const canExecuteImport = true;
   const queryClient = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [updateExisting, setUpdateExisting] = useState(true);
@@ -49,31 +48,25 @@ export function ExcelImportPage() {
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        {!canExecuteImport && (
-          <div className="mb-3 rounded border border-amber-300 bg-amber-50 p-2.5 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-            View-only mode: uploading or committing Excel imports requires imports:execute permission.
-          </div>
-        )}
         {err && <div className="mb-3 rounded border border-red-300 bg-red-50 p-2.5 text-xs text-red-800">{err}</div>}
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <input
             type="file"
             accept=".xlsx"
-            disabled={!canExecuteImport}
             onChange={(e) => {
               setFile(e.target.files?.[0] || null);
               setPreview(null);
             }}
-            className="rounded border border-slate-300 p-1.5 disabled:opacity-50 dark:border-slate-700"
+            className="rounded border border-slate-300 p-1.5 dark:border-slate-700"
           />
           <label className="flex items-center gap-1.5 font-medium">
-            <input type="checkbox" disabled={!canExecuteImport} checked={updateExisting} onChange={(e) => setUpdateExisting(e.target.checked)} />
+            <input type="checkbox" checked={updateExisting} onChange={(e) => setUpdateExisting(e.target.checked)} />
             Update existing matching job numbers (preserves higher progress)
           </label>
           <button
             type="button"
-            disabled={!canExecuteImport || !file || runMut.isPending}
+            disabled={!file || runMut.isPending}
             onClick={() => runMut.mutate(false)}
             className="rounded border border-navy-700 px-3 py-2 font-semibold text-navy-800 hover:bg-navy-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-300"
           >
@@ -81,7 +74,7 @@ export function ExcelImportPage() {
           </button>
           <button
             type="button"
-            disabled={!canExecuteImport || !file || runMut.isPending}
+            disabled={!file || runMut.isPending}
             onClick={() => runMut.mutate(true)}
             className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3.5 py-2 font-semibold text-white hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-50"
           >

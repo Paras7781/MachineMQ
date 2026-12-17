@@ -7,7 +7,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { Plus, Search } from "lucide-react";
+import { CalendarClock, Plus, Search } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
@@ -37,6 +37,14 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
   const [assignedMachineId, setAssignedMachineId] = useState<number | "">("");
   const [priority, setPriority] = useState("NORMAL");
   const [customerName, setCustomerName] = useState("");
+  const [autoScheduleOnSave, setAutoScheduleOnSave] = useState(false);
+  const [scheduleStartDate, setScheduleStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+
+  const [schedJob, setSchedJob] = useState<ToolJob | null>(null);
+  const [schedMachineId, setSchedMachineId] = useState<number | "">("");
+  const [schedStartDate, setSchedStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [schedPreview, setSchedPreview] = useState<any | null>(null);
+  const [schedErr, setSchedErr] = useState<string | null>(null);
 
   const effectiveStatus = fixedStatus || statusFilter;
   const { data: jobsRes, isLoading } = useQuery({
@@ -85,32 +93,47 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
 
   const createMut = useMutation({
     mutationFn: () => {
+      const cleanTool = toolName.trim();
+      const cleanJobNum = jobNumber.trim();
+      if (!editingJob && !cleanJobNum) throw new Error("Job Number is required.");
+      if (!cleanTool) throw new Error("Tool Name is required.");
+      if (!Number.isFinite(Number(requiredHours)) || Number(requiredHours) <= 0) {
+        throw new Error("Required Hours must be greater than 0.");
+      }
+      if (!Number.isFinite(Number(setupHours)) || Number(setupHours) < 0) {
+        throw new Error("Setup Hours cannot be negative.");
+      }
+
       if (editingJob) {
         return apiFetch(`/jobs/${editingJob.id}`, {
           method: "PATCH",
           body: JSON.stringify({
-            tool_name: toolName,
-            operation_type: operationType,
+            tool_name: cleanTool,
+            operation_type: operationType.trim() || "General Machining",
             required_hours: Number(requiredHours),
             setup_hours: Number(setupHours),
             assigned_machine_id: assignedMachineId ? Number(assignedMachineId) : null,
             priority,
-            customer_name: customerName || null,
+            customer_name: customerName.trim() || null,
+            auto_schedule: Boolean(assignedMachineId && autoScheduleOnSave),
+            schedule_start_date: assignedMachineId && autoScheduleOnSave ? scheduleStartDate : undefined,
           }),
         });
       }
       return apiFetch("/jobs", {
         method: "POST",
         body: JSON.stringify({
-          job_number: jobNumber,
-          serial_number: serialNumber || jobNumber,
-          tool_name: toolName,
-          operation_type: operationType,
+          job_number: cleanJobNum,
+          serial_number: serialNumber.trim() || cleanJobNum,
+          tool_name: cleanTool,
+          operation_type: operationType.trim() || "General Machining",
           required_hours: Number(requiredHours),
           setup_hours: Number(setupHours),
           assigned_machine_id: assignedMachineId ? Number(assignedMachineId) : null,
           priority,
-          customer_name: customerName || null,
+          customer_name: customerName.trim() || null,
+          auto_schedule: Boolean(assignedMachineId && autoScheduleOnSave),
+          schedule_start_date: assignedMachineId && autoScheduleOnSave ? scheduleStartDate : undefined,
         }),
       });
     },
@@ -125,10 +148,57 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
       queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
       queryClient.invalidateQueries({ queryKey: ["planning"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["utilization"] });
       queryClient.invalidateQueries({ queryKey: ["reports-status"] });
     },
     onError: (e: any) => setErr(e?.message || "Failed to save job"),
   });
+
+  const autoSchedMut = useMutation({
+    mutationFn: (previewOnly: boolean) => {
+      if (!schedJob) throw new Error("No job selected");
+      if (!schedMachineId) throw new Error("Select a machine before generating a schedule.");
+      if (!schedStartDate) throw new Error("Select a start date.");
+      return apiFetch<any>("/planning/auto-schedule", {
+        method: "POST",
+        body: JSON.stringify({
+          job_id: schedJob.id,
+          machine_id: Number(schedMachineId),
+          start_date: schedStartDate,
+          preview_only: previewOnly,
+          replace_existing: true,
+        }),
+      });
+    },
+    onSuccess: (res, previewOnly) => {
+      setSchedErr(null);
+      if (previewOnly) {
+        setSchedPreview(res);
+      } else {
+        setSchedJob(null);
+        setSchedPreview(null);
+        queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+        queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
+        queryClient.invalidateQueries({ queryKey: ["planning"] });
+        queryClient.invalidateQueries({ queryKey: ["gantt"] });
+        queryClient.invalidateQueries({ queryKey: ["capacity-calendar"] });
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+        queryClient.invalidateQueries({ queryKey: ["utilization"] });
+        queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+      }
+    },
+    onError: (e: any) => setSchedErr(e?.message || "Auto-schedule failed"),
+  });
+
+  const openScheduleModal = (job: ToolJob) => {
+    setSchedJob(job);
+    setSchedMachineId(job.assigned_machine_id || "");
+    setSchedStartDate(new Date().toISOString().slice(0, 10));
+    setSchedPreview(null);
+    setSchedErr(null);
+  };
 
   const openCreateModal = () => {
     setEditingJob(null);
@@ -141,6 +211,8 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
     setAssignedMachineId("");
     setPriority("NORMAL");
     setCustomerName("");
+    setAutoScheduleOnSave(false);
+    setScheduleStartDate(new Date().toISOString().slice(0, 10));
     setErr(null);
     setCreateOpen(true);
   };
@@ -156,6 +228,8 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
     setAssignedMachineId(job.assigned_machine_id || "");
     setPriority(job.priority);
     setCustomerName(job.customer_name || "");
+    setAutoScheduleOnSave(false);
+    setScheduleStartDate(new Date().toISOString().slice(0, 10));
     setErr(null);
     setCreateOpen(true);
   };
@@ -187,6 +261,17 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
         header: "Bal (h)",
         cell: (info) => <span className="tabular-nums font-semibold">{info.getValue()}</span>,
       }),
+      columnHelper.accessor("allocated_hours", {
+        header: "Alloc (h)",
+        cell: (info) => {
+          const val = info.getValue() ?? 0;
+          return (
+            <span className={`tabular-nums font-medium ${val === 0 ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}`}>
+              {val}
+            </span>
+          );
+        },
+      }),
       columnHelper.display({
         id: "progress",
         header: "Progress",
@@ -210,6 +295,16 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
         header: "Actions",
         cell: ({ row }) => (
           <div className="flex gap-1">
+            {row.original.status !== "COMPLETED" && row.original.status !== "CANCELLED" && (
+              <button
+                type="button"
+                onClick={() => openScheduleModal(row.original)}
+                className="inline-flex items-center gap-1 rounded bg-navy-800 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-navy-700"
+              >
+                <CalendarClock className="h-3 w-3" />
+                Schedule
+              </button>
+            )}
             <button
               type="button"
               onClick={() => openEditModal(row.original)}
@@ -316,9 +411,9 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {isLoading ? (
-              <tr><td colSpan={11} className="p-4 text-center text-slate-500">Loading jobs...</td></tr>
+              <tr><td colSpan={12} className="p-4 text-center text-slate-500">Loading jobs...</td></tr>
             ) : table.getRowModel().rows.length === 0 ? (
-              <tr><td colSpan={11} className="p-4 text-center text-slate-500">No matching tool jobs found.</td></tr>
+              <tr><td colSpan={12} className="p-4 text-center text-slate-500">No matching tool jobs found.</td></tr>
             ) : (
               table.getRowModel().rows.map((row) => (
                 <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -385,6 +480,29 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
             <label className="mb-1 block font-semibold">Customer Name (optional)</label>
             <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} className="w-full rounded border px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800" />
           </div>
+          {assignedMachineId && (
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+              <label className="flex items-center gap-2 font-semibold text-navy-900 dark:text-slate-100">
+                <input
+                  type="checkbox"
+                  checked={autoScheduleOnSave}
+                  onChange={(e) => setAutoScheduleOnSave(e.target.checked)}
+                />
+                Automatically distribute hours across working days
+              </label>
+              {autoScheduleOnSave && (
+                <div className="mt-2">
+                  <label className="mb-1 block font-medium text-slate-600 dark:text-slate-300">Schedule Start Date</label>
+                  <input
+                    type="date"
+                    value={scheduleStartDate}
+                    onChange={(e) => setScheduleStartDate(e.target.value)}
+                    className="rounded border px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+              )}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => { setCreateOpen(false); setEditingJob(null); }} className="rounded border px-3 py-1.5">Cancel</button>
             <button type="button" disabled={createMut.isPending} onClick={() => createMut.mutate()} className="rounded bg-navy-800 px-3.5 py-1.5 font-semibold text-white">
@@ -392,6 +510,116 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Auto-Schedule Preview & Confirm Modal */}
+      <Modal
+        open={Boolean(schedJob)}
+        onClose={() => { setSchedJob(null); setSchedPreview(null); }}
+        title={`Auto-Schedule Job — ${schedJob?.job_number || ""}`}
+        subtitle={schedJob ? `${schedJob.tool_name} • ${schedJob.remaining_hours}h remaining (${schedJob.setup_hours}h setup)` : ""}
+        maxWidthClass="max-w-2xl"
+      >
+        {schedJob && (
+          <div className="space-y-3 text-xs">
+            {schedErr && <div className="rounded border border-red-300 bg-red-50 p-2 text-red-800">{schedErr}</div>}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block font-semibold">Target Machine</label>
+                <select
+                  value={schedMachineId}
+                  onChange={(e) => { setSchedMachineId(e.target.value ? Number(e.target.value) : ""); setSchedPreview(null); }}
+                  className="w-full rounded border bg-white px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="">Select Machine...</option>
+                  {machines.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.machine_code} — {m.machine_name} ({m.daily_available_hours}h/day)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold">Schedule Start Date</label>
+                <input
+                  type="date"
+                  value={schedStartDate}
+                  onChange={(e) => { setSchedStartDate(e.target.value); setSchedPreview(null); }}
+                  className="w-full rounded border px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+            </div>
+
+            {schedPreview && (
+              <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-semibold">Scheduled:</span>{" "}
+                    <strong className="tabular-nums text-emerald-700 dark:text-emerald-300">{schedPreview.scheduled_hours}h</strong>{" "}
+                    across <strong>{schedPreview.working_days_used}</strong> working days
+                  </div>
+                  <div>
+                    <span className="font-semibold">Est. Completion:</span>{" "}
+                    <strong>{schedPreview.estimated_completion_date || "N/A"}</strong>
+                  </div>
+                </div>
+                {schedPreview.warnings?.length > 0 && (
+                  <div className="rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">
+                    {schedPreview.warnings.map((w: string) => <div key={w}>{w}</div>)}
+                  </div>
+                )}
+                <div className="max-h-48 overflow-y-auto rounded border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      <tr>
+                        <th className="px-2 py-1.5">Date</th>
+                        <th className="px-2 py-1.5 text-right">Net Cap</th>
+                        <th className="px-2 py-1.5 text-right">Existing</th>
+                        <th className="px-2 py-1.5 text-right">Planned</th>
+                        <th className="px-2 py-1.5 text-right">Free Left</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {(schedPreview.daily_allocations || []).map((d: any) => (
+                        <tr key={d.date} className={d.is_holiday || d.net_capacity_hours === 0 ? "bg-amber-50/70 text-slate-500 dark:bg-amber-950/20" : ""}>
+                          <td className="px-2 py-1 font-mono">
+                            {d.date} {d.holiday_name ? `(${d.holiday_name})` : ""}
+                          </td>
+                          <td className="px-2 py-1 text-right tabular-nums">{d.net_capacity_hours}h</td>
+                          <td className="px-2 py-1 text-right tabular-nums">{d.existing_allocated_hours}h</td>
+                          <td className="px-2 py-1 text-right font-bold tabular-nums text-navy-800 dark:text-blue-400">{d.allocated_hours}h</td>
+                          <td className="px-2 py-1 text-right tabular-nums">{d.unallocated_after_hours}h</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => { setSchedJob(null); setSchedPreview(null); }} className="rounded border px-3 py-1.5">
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={autoSchedMut.isPending}
+                onClick={() => autoSchedMut.mutate(true)}
+                className="rounded border border-navy-700 px-3 py-1.5 font-semibold text-navy-800 hover:bg-navy-50 dark:text-blue-300"
+              >
+                Preview Allocation
+              </button>
+              <button
+                type="button"
+                disabled={!schedPreview || autoSchedMut.isPending || schedPreview.scheduled_hours <= 0}
+                onClick={() => autoSchedMut.mutate(false)}
+                className="rounded bg-emerald-700 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                Confirm Schedule
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Execution History Modal */}

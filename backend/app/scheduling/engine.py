@@ -1117,6 +1117,145 @@ def insert_urgent_job(
     )
     cursor += timedelta(minutes=urgent_duration_mins)
 
+    # Rebalance DailyMachineAllocation rows for the urgent job and any displaced allocated jobs on this machine
+    tz_zone = ZoneInfo(get_settings().COMPANY_TIMEZONE)
+    urgent_total_mins = urgent_duration_mins + setup_mins
+    urgent_touched_dates: set[date] = {eff_date}
+
+    # Find jobs on this machine that already had allocations on or after eff_date
+    future_allocs = db.scalars(
+        select(DailyMachineAllocation)
+        .where(
+            DailyMachineAllocation.machine_id == machine.id,
+            DailyMachineAllocation.allocation_date >= eff_date,
+        )
+        .order_by(DailyMachineAllocation.allocation_date.asc())
+    ).all()
+    queue_order_rows = db.scalars(
+        select(MachineJobQueue)
+        .where(MachineJobQueue.machine_id == machine.id)
+        .order_by(MachineJobQueue.queue_position.asc())
+    ).all()
+    queue_pos_map = {q.job_id: q.queue_position for q in queue_order_rows}
+
+    displaced_totals: Dict[int, int] = {}
+    for row in future_allocs:
+        if row.job_id == urgent_job.id:
+            urgent_touched_dates.add(row.allocation_date)
+            db.delete(row)
+            continue
+        # Interrupted job or queued jobs with future allocations get rebalanced around the urgent job
+        if running_job and row.job_id == running_job.id:
+            displaced_totals[row.job_id] = running_job.remaining_minutes
+        else:
+            displaced_totals[row.job_id] = displaced_totals.get(row.job_id, 0) + row.planned_minutes
+        urgent_touched_dates.add(row.allocation_date)
+        db.delete(row)
+
+    # Also clear non-actual future PLANNED segments for displaced jobs on this machine before rebuilding them
+    displaced_job_ids = list(displaced_totals.keys())
+    eff_day_start = datetime.combine(eff_date, datetime.min.time(), tzinfo=tz_zone)
+    if displaced_job_ids:
+        old_future_segs = db.scalars(
+            select(JobScheduleSegment).where(
+                JobScheduleSegment.machine_id == machine.id,
+                JobScheduleSegment.job_id.in_(displaced_job_ids),
+                JobScheduleSegment.segment_type == "PLANNED",
+                JobScheduleSegment.is_actual.is_(False),
+                JobScheduleSegment.start_at >= eff_day_start,
+            )
+        ).all()
+        for seg in old_future_segs:
+            db.delete(seg)
+    db.flush()
+
+    urgent_plan = _plan_allocation_distribution(
+        db,
+        machine=machine,
+        total_minutes_needed=urgent_total_mins,
+        start_date=eff_date,
+    )
+    for entry in urgent_plan["daily_allocations"]:
+        add_mins = int(entry["allocated_minutes"])
+        if add_mins <= 0:
+            continue
+        alloc_d = date.fromisoformat(entry["date"])
+        urgent_touched_dates.add(alloc_d)
+        db.add(
+            DailyMachineAllocation(
+                machine_id=machine.id,
+                job_id=urgent_job.id,
+                allocation_date=alloc_d,
+                planned_minutes=add_mins,
+                overload_approved=False,
+                created_by_id=actor.id,
+            )
+        )
+    db.flush()
+
+    # Rebalance interrupted running job first, then remaining displaced jobs in queue order
+    ordered_displaced = sorted(
+        displaced_job_ids,
+        key=lambda jid: (0 if (running_job and jid == running_job.id) else 1, queue_pos_map.get(jid, 999999), jid),
+    )
+    for d_job_id in ordered_displaced:
+        d_job = db.get(ToolJob, d_job_id)
+        if not d_job or d_job.status in ("COMPLETED", "CANCELLED"):
+            continue
+        needed = min(d_job.remaining_minutes, displaced_totals.get(d_job_id, 0)) if running_job is None or d_job_id != running_job.id else d_job.remaining_minutes
+        if needed <= 0:
+            continue
+        d_plan = _plan_allocation_distribution(
+            db,
+            machine=machine,
+            total_minutes_needed=needed,
+            start_date=eff_date,
+        )
+        d_seg_order = (
+            db.scalar(
+                select(func.coalesce(func.max(JobScheduleSegment.segment_order), 0)).where(
+                    JobScheduleSegment.job_id == d_job.id
+                )
+            )
+            or 0
+        ) + 1
+        for entry in d_plan["daily_allocations"]:
+            add_mins = int(entry["allocated_minutes"])
+            if add_mins <= 0:
+                continue
+            alloc_d = date.fromisoformat(entry["date"])
+            urgent_touched_dates.add(alloc_d)
+            db.add(
+                DailyMachineAllocation(
+                    machine_id=machine.id,
+                    job_id=d_job.id,
+                    allocation_date=alloc_d,
+                    planned_minutes=add_mins,
+                    overload_approved=False,
+                    created_by_id=actor.id,
+                )
+            )
+            seg_start = datetime.combine(alloc_d, datetime.min.time(), tzinfo=tz_zone) + timedelta(hours=6)
+            db.add(
+                JobScheduleSegment(
+                    job_id=d_job.id,
+                    machine_id=machine.id,
+                    segment_type="PLANNED",
+                    segment_order=d_seg_order,
+                    start_at=seg_start,
+                    end_at=seg_start + timedelta(minutes=add_mins),
+                    planned_minutes=add_mins,
+                    is_actual=False,
+                    notes=f"Rescheduled after urgent job {urgent_job.job_number}",
+                )
+            )
+            d_seg_order += 1
+        db.flush()
+        if d_plan["estimated_completion_date"] is not None:
+            d_job.planned_completion_at = datetime.combine(
+                d_plan["estimated_completion_date"], datetime.min.time(), tzinfo=tz_zone
+            ) + timedelta(hours=6)
+
     if running_job:
         interruption = JobInterruption(
             machine_id=machine.id,
@@ -1137,29 +1276,30 @@ def insert_urgent_job(
         db.add(interruption)
         db.flush()
 
-        # Add visual split planned continuation segment for the interrupted job
-        running_job.planned_completion_at = cursor + timedelta(minutes=running_job.remaining_minutes)
-        next_order = (
-            db.scalar(
-                select(func.coalesce(func.max(JobScheduleSegment.segment_order), 0)).where(
-                    JobScheduleSegment.job_id == running_job.id
+        # Ensure interrupted job still has a continuation Gantt segment if it had no daily allocations
+        if running_job.id not in displaced_totals:
+            running_job.planned_completion_at = cursor + timedelta(minutes=running_job.remaining_minutes)
+            next_order = (
+                db.scalar(
+                    select(func.coalesce(func.max(JobScheduleSegment.segment_order), 0)).where(
+                        JobScheduleSegment.job_id == running_job.id
+                    )
+                )
+                or 0
+            ) + 1
+            db.add(
+                JobScheduleSegment(
+                    job_id=running_job.id,
+                    machine_id=machine.id,
+                    segment_type="PLANNED",
+                    segment_order=next_order,
+                    start_at=cursor,
+                    end_at=running_job.planned_completion_at,
+                    planned_minutes=running_job.remaining_minutes,
+                    is_actual=False,
+                    notes=f"Rescheduled continuation after urgent job {urgent_job.job_number}",
                 )
             )
-            or 0
-        ) + 1
-        db.add(
-            JobScheduleSegment(
-                job_id=running_job.id,
-                machine_id=machine.id,
-                segment_type="PLANNED",
-                segment_order=next_order,
-                start_at=cursor,
-                end_at=running_job.planned_completion_at,
-                planned_minutes=running_job.remaining_minutes,
-                is_actual=False,
-                notes=f"Rescheduled continuation after urgent job {urgent_job.job_number}",
-            )
-        )
 
     if auto_start_urgent:
         urgent_job.status = "RUNNING"
@@ -1208,7 +1348,8 @@ def insert_urgent_job(
         entity_id=machine.id,
         payload={"machine_id": machine.id, "urgent_job_id": urgent_job.id},
     )
-    _enqueue_for_date(db, eff_date, "urgent_job_inserted", actor.id)
+    for dt_item in urgent_touched_dates:
+        _enqueue_for_date(db, dt_item, "urgent_job_inserted", actor.id)
     db.commit()
     db.refresh(urgent_job)
     if interruption:
@@ -1390,26 +1531,7 @@ def upsert_daily_allocation(
         )
     )
     prev_mins = existing.planned_minutes if existing else 0
-
-    # Validate remaining job hours against total future/current planned allocations if increasing
-    if planned_mins > prev_mins:
-        total_job_planned = int(
-            db.scalar(
-                select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
-                    DailyMachineAllocation.job_id == job.id,
-                    DailyMachineAllocation.allocation_date >= _local_today(get_settings().COMPANY_TIMEZONE),
-                )
-            )
-            or 0
-        )
-        projected_job_planned = total_job_planned - prev_mins + planned_mins
-        if projected_job_planned > job.remaining_minutes and job.remaining_minutes > 0:
-            # Allow within reason if explicitly overload-approved, otherwise warn/reject
-            if not allow_overload:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Planned allocations ({minutes_to_hours(projected_job_planned)}h) exceed remaining hours ({minutes_to_hours(job.remaining_minutes)}h) for {job.job_number}.",
-                )
+    touched_dates = {allocation_date}
 
     avail_mins, is_holiday, holiday_name = get_machine_daily_capacity_info(db, machine, allocation_date)
     current_machine_day = get_machine_daily_planned_minutes(db, machine.id, allocation_date)
@@ -1434,9 +1556,43 @@ def upsert_daily_allocation(
                 detail="Overload reason is required when authorizing overload planning.",
             )
 
+    # Validate remaining job hours (+ setup if work not started yet) against planned allocations if increasing
+    if planned_mins > prev_mins and not allow_overload:
+        alloc_sum_stmt = select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+            DailyMachineAllocation.job_id == job.id
+        )
+        if job.completed_minutes > 0:
+            cutoff = min(_local_today(get_settings().COMPANY_TIMEZONE), allocation_date)
+            alloc_sum_stmt = alloc_sum_stmt.where(DailyMachineAllocation.allocation_date >= cutoff)
+        total_job_planned = int(db.scalar(alloc_sum_stmt) or 0)
+        projected_job_planned = total_job_planned - prev_mins + planned_mins
+        max_allocatable_mins = job.remaining_minutes + (job.setup_minutes if job.completed_minutes == 0 else 0)
+        if projected_job_planned > max_allocatable_mins and max_allocatable_mins > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Planned allocations ({minutes_to_hours(projected_job_planned)}h) exceed remaining schedulable hours ({minutes_to_hours(max_allocatable_mins)}h) for {job.job_number}.",
+            )
+
+    tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
+    day_start_dt = datetime.combine(allocation_date, datetime.min.time(), tzinfo=tz)
+    day_end_dt = datetime.combine(allocation_date + timedelta(days=1), datetime.min.time(), tzinfo=tz)
+
     if planned_mins == 0:
         if existing:
             db.delete(existing)
+        seg = db.scalar(
+            select(JobScheduleSegment).where(
+                JobScheduleSegment.job_id == job.id,
+                JobScheduleSegment.machine_id == machine.id,
+                JobScheduleSegment.segment_type == "PLANNED",
+                JobScheduleSegment.start_at >= day_start_dt,
+                JobScheduleSegment.start_at < day_end_dt,
+            )
+        )
+        if seg:
+            db.delete(seg)
+        db.flush()
+        _sync_job_schedule_metadata(db, job=job, actor=actor, tz=tz, reason="Updated daily allocation")
         result = None
     else:
         if existing:
@@ -1456,23 +1612,19 @@ def upsert_daily_allocation(
             )
             db.add(result)
 
-        if job.status == "PENDING":
-            job.status = "SCHEDULED"
-            job.assigned_machine_id = job.assigned_machine_id or machine.id
-            _ensure_in_queue(db, machine.id, job.id, front=False)
-            _record_status_change(db, job, "PENDING", "SCHEDULED", actor.id, "Scheduled daily allocation")
+        job.assigned_machine_id = job.assigned_machine_id or machine.id
+        _ensure_in_queue(db, machine.id, job.id, front=False)
 
         # Sync or upsert PLANNED segment for this allocation_date
-        tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
-        seg_start = datetime.combine(allocation_date, datetime.min.time(), tzinfo=tz) + timedelta(hours=6)
+        seg_start = day_start_dt + timedelta(hours=6)
         seg_end = seg_start + timedelta(minutes=planned_mins)
         seg = db.scalar(
             select(JobScheduleSegment).where(
                 JobScheduleSegment.job_id == job.id,
                 JobScheduleSegment.machine_id == machine.id,
                 JobScheduleSegment.segment_type == "PLANNED",
-                JobScheduleSegment.start_at >= datetime.combine(allocation_date, datetime.min.time(), tzinfo=tz),
-                JobScheduleSegment.start_at < datetime.combine(allocation_date + timedelta(days=1), datetime.min.time(), tzinfo=tz),
+                JobScheduleSegment.start_at >= day_start_dt,
+                JobScheduleSegment.start_at < day_end_dt,
             )
         )
         if seg:
@@ -1492,6 +1644,8 @@ def upsert_daily_allocation(
                     notes="Monthly plan allocation",
                 )
             )
+        db.flush()
+        _sync_job_schedule_metadata(db, job=job, actor=actor, tz=tz, reason="Scheduled daily allocation")
 
     if new_machine_day > avail_mins:
         create_notification(
@@ -1523,9 +1677,432 @@ def upsert_daily_allocation(
         entity_id=machine.id,
         payload={"machine_id": machine.id, "job_id": job.id, "date": allocation_date.isoformat()},
     )
-    _enqueue_for_date(db, allocation_date, "allocation_updated", actor.id)
+    for dt_item in touched_dates:
+        _enqueue_for_date(db, dt_item, "allocation_updated", actor.id)
     db.commit()
     if result:
         db.refresh(result)
     return result
+
+
+def _sync_job_schedule_metadata(
+    db: Session,
+    *,
+    job: ToolJob,
+    actor: Optional[WorkspaceActor],
+    tz: ZoneInfo,
+    reason: str,
+) -> None:
+    """Keep job.status (PENDING vs SCHEDULED) and planned start/completion aligned with real daily allocations."""
+    allocs = db.scalars(
+        select(DailyMachineAllocation)
+        .where(DailyMachineAllocation.job_id == job.id, DailyMachineAllocation.planned_minutes > 0)
+        .order_by(DailyMachineAllocation.allocation_date.asc())
+    ).all()
+    actor_id = actor.id if actor else None
+    if allocs:
+        first_d = allocs[0].allocation_date
+        last_d = allocs[-1].allocation_date
+        job.planned_start_at = datetime.combine(first_d, datetime.min.time(), tzinfo=tz) + timedelta(hours=6)
+        job.planned_completion_at = datetime.combine(last_d, datetime.min.time(), tzinfo=tz) + timedelta(
+            hours=6, minutes=allocs[-1].planned_minutes
+        )
+        if job.status == "PENDING":
+            job.status = "SCHEDULED"
+            _record_status_change(db, job, "PENDING", "SCHEDULED", actor_id, reason)
+    else:
+        job.planned_start_at = None
+        job.planned_completion_at = None
+        if job.status == "SCHEDULED":
+            job.status = "PENDING"
+            _record_status_change(db, job, "SCHEDULED", "PENDING", actor_id, "No remaining daily allocations")
+
+
+def _plan_allocation_distribution(
+    db: Session,
+    *,
+    machine: Machine,
+    total_minutes_needed: int,
+    start_date: date,
+    virtual_extra_load: Optional[Dict[tuple[int, date], int]] = None,
+    excluded_job_allocs_by_date: Optional[Dict[date, int]] = None,
+    max_horizon_days: int = 365,
+) -> Dict[str, Any]:
+    """Compute a day-by-day capacity-aware allocation plan without mutating the database."""
+    remaining = max(0, int(total_minutes_needed))
+    day_entries: List[Dict[str, Any]] = []
+    first_alloc_date: Optional[date] = None
+    last_alloc_date: Optional[date] = None
+    working_days_used = 0
+    extra = virtual_extra_load or {}
+    excluded = excluded_job_allocs_by_date or {}
+
+    for offset in range(max_horizon_days):
+        if remaining <= 0:
+            break
+        d = start_date + timedelta(days=offset)
+        avail_mins, is_holiday, holiday_name = get_machine_daily_capacity_info(db, machine, d)
+        db_planned = get_machine_daily_planned_minutes(db, machine.id, d)
+        existing_without_replaced = max(0, db_planned - excluded.get(d, 0) + extra.get((machine.id, d), 0))
+        free_mins = max(0, avail_mins - existing_without_replaced)
+        add_mins = min(remaining, free_mins) if (avail_mins > 0 and free_mins > 0) else 0
+
+        if add_mins > 0:
+            if first_alloc_date is None:
+                first_alloc_date = d
+            last_alloc_date = d
+            working_days_used += 1
+            remaining -= add_mins
+
+        if first_alloc_date is not None or offset == 0 or is_holiday or avail_mins == 0:
+            day_entries.append(
+                {
+                    "date": d.isoformat(),
+                    "net_capacity_hours": minutes_to_hours(avail_mins),
+                    "existing_allocated_hours": minutes_to_hours(existing_without_replaced),
+                    "allocated_hours": minutes_to_hours(add_mins),
+                    "allocated_minutes": add_mins,
+                    "total_after_hours": minutes_to_hours(existing_without_replaced + add_mins),
+                    "unallocated_after_hours": minutes_to_hours(max(0, avail_mins - (existing_without_replaced + add_mins))),
+                    "is_holiday": is_holiday,
+                    "holiday_name": holiday_name,
+                }
+            )
+
+    # Trim trailing zero-capacity days after last_alloc_date (unless nothing could be scheduled)
+    if last_alloc_date is not None:
+        cutoff_iso = last_alloc_date.isoformat()
+        day_entries = [row for row in day_entries if row["date"] <= cutoff_iso]
+
+    return {
+        "total_needed_minutes": total_minutes_needed,
+        "scheduled_minutes": total_minutes_needed - remaining,
+        "unscheduled_minutes": remaining,
+        "working_days_used": working_days_used,
+        "estimated_start_date": first_alloc_date,
+        "estimated_completion_date": last_alloc_date,
+        "daily_allocations": day_entries,
+    }
+
+
+def auto_schedule_job(
+    db: Session,
+    *,
+    job_id: int,
+    actor: WorkspaceActor,
+    machine_id: Optional[int] = None,
+    start_date: Optional[date] = None,
+    preview_only: bool = True,
+    replace_existing: bool = True,
+    allow_overload: bool = False,
+    overload_reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Automatically distribute a job's schedulable hours across available working days of a machine."""
+    job = db.get(ToolJob, job_id)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    if job.status in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot auto-schedule a {job.status} job.")
+
+    target_machine_id = machine_id or job.assigned_machine_id
+    if not target_machine_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Select or assign a machine before auto-scheduling this job.",
+        )
+    machine = _lock_machine(db, target_machine_id)
+    _validate_machine_compatibility(db, job, machine)
+
+    tz_name = get_settings().COMPANY_TIMEZONE
+    tz = ZoneInfo(tz_name)
+    eff_start = start_date or _local_today(tz_name)
+
+    existing_allocs = db.scalars(
+        select(DailyMachineAllocation).where(DailyMachineAllocation.job_id == job.id)
+    ).all()
+    excluded_by_date: Dict[date, int] = {}
+    if replace_existing:
+        for row in existing_allocs:
+            if row.machine_id == machine.id:
+                excluded_by_date[row.allocation_date] = excluded_by_date.get(row.allocation_date, 0) + row.planned_minutes
+        needed_mins = job.remaining_minutes + (job.setup_minutes if job.completed_minutes == 0 else 0)
+    else:
+        already_allocated = sum(r.planned_minutes for r in existing_allocs)
+        total_req = job.remaining_minutes + (job.setup_minutes if job.completed_minutes == 0 else 0)
+        needed_mins = max(0, total_req - already_allocated)
+
+    if needed_mins <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job {job.job_number} has 0 remaining hours left to schedule.",
+        )
+
+    plan = _plan_allocation_distribution(
+        db,
+        machine=machine,
+        total_minutes_needed=needed_mins,
+        start_date=eff_start,
+        excluded_job_allocs_by_date=excluded_by_date,
+    )
+
+    warnings: List[str] = []
+    exceeds_deadline = False
+    est_start = plan["estimated_start_date"]
+    est_end = plan["estimated_completion_date"]
+    if plan["unscheduled_minutes"] > 0:
+        warnings.append(
+            f"Insufficient capacity on {machine.machine_code}: {minutes_to_hours(plan['unscheduled_minutes'])}h could not be scheduled within 365 days from {eff_start.isoformat()}."
+        )
+    dl_dt = job.delivery_deadline
+    dl_date = dl_dt.astimezone(tz).date() if (dl_dt and dl_dt.tzinfo) else (dl_dt.date() if dl_dt else None)
+    if est_end and dl_date and est_end > dl_date:
+        exceeds_deadline = True
+        warnings.append(
+            f"Estimated completion ({est_end.isoformat()}) exceeds delivery deadline ({dl_date.isoformat()})."
+        )
+
+    result_payload: Dict[str, Any] = {
+        "preview": preview_only,
+        "job_id": job.id,
+        "job_number": job.job_number,
+        "tool_name": job.tool_name,
+        "machine_id": machine.id,
+        "machine_code": machine.machine_code,
+        "machine_name": machine.machine_name,
+        "start_date": eff_start.isoformat(),
+        "total_hours_to_schedule": minutes_to_hours(needed_mins),
+        "scheduled_hours": minutes_to_hours(plan["scheduled_minutes"]),
+        "unscheduled_hours": minutes_to_hours(plan["unscheduled_minutes"]),
+        "working_days_used": plan["working_days_used"],
+        "estimated_start_date": est_start.isoformat() if est_start else None,
+        "estimated_completion_date": est_end.isoformat() if est_end else None,
+        "delivery_deadline": job.delivery_deadline.isoformat() if job.delivery_deadline else None,
+        "exceeds_deadline": exceeds_deadline,
+        "warnings": warnings,
+        "daily_allocations": plan["daily_allocations"],
+    }
+
+    if preview_only:
+        return result_payload
+
+    if plan["unscheduled_minutes"] > 0 and not allow_overload:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=warnings[0] if warnings else "Insufficient machine capacity to schedule job.",
+        )
+
+    touched_dates: set[date] = set()
+    if replace_existing:
+        for row in existing_allocs:
+            touched_dates.add(row.allocation_date)
+            db.delete(row)
+        old_segs = db.scalars(
+            select(JobScheduleSegment).where(
+                JobScheduleSegment.job_id == job.id,
+                JobScheduleSegment.segment_type == "PLANNED",
+                JobScheduleSegment.is_actual.is_(False),
+            )
+        ).all()
+        for seg in old_segs:
+            db.delete(seg)
+        db.flush()
+
+    seg_order = (
+        db.scalar(
+            select(func.coalesce(func.max(JobScheduleSegment.segment_order), 0)).where(
+                JobScheduleSegment.job_id == job.id
+            )
+        )
+        or 0
+    ) + 1
+
+    for entry in plan["daily_allocations"]:
+        add_mins = int(entry["allocated_minutes"])
+        if add_mins <= 0:
+            continue
+        alloc_d = date.fromisoformat(entry["date"])
+        touched_dates.add(alloc_d)
+        db.add(
+            DailyMachineAllocation(
+                machine_id=machine.id,
+                job_id=job.id,
+                allocation_date=alloc_d,
+                planned_minutes=add_mins,
+                overload_approved=False,
+                created_by_id=actor.id,
+            )
+        )
+        seg_start = datetime.combine(alloc_d, datetime.min.time(), tzinfo=tz) + timedelta(hours=6)
+        db.add(
+            JobScheduleSegment(
+                job_id=job.id,
+                machine_id=machine.id,
+                segment_type="PLANNED",
+                segment_order=seg_order,
+                start_at=seg_start,
+                end_at=seg_start + timedelta(minutes=add_mins),
+                planned_minutes=add_mins,
+                is_actual=False,
+                notes=f"Auto-scheduled starting {eff_start.isoformat()}",
+            )
+        )
+        seg_order += 1
+
+    job.assigned_machine_id = machine.id
+    _ensure_in_queue(db, machine.id, job.id, front=False)
+    db.flush()
+    _sync_job_schedule_metadata(
+        db,
+        job=job,
+        actor=actor,
+        tz=tz,
+        reason=f"Auto-scheduled {minutes_to_hours(plan['scheduled_minutes'])}h on {machine.machine_code}",
+    )
+
+    record_audit(
+        db,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="JOB_AUTO_SCHEDULE",
+        entity_type="tool_job",
+        entity_id=job.id,
+        updated_values={
+            "machine_id": machine.id,
+            "start_date": eff_start.isoformat(),
+            "scheduled_hours": result_payload["scheduled_hours"],
+            "estimated_completion_date": result_payload["estimated_completion_date"],
+        },
+        reason=overload_reason or "Auto-scheduled machining hours",
+    )
+    emit_realtime_event(
+        db,
+        event_type="schedule.allocation_updated",
+        entity_type="tool_job",
+        entity_id=job.id,
+        payload={"machine_id": machine.id, "job_id": job.id, "start_date": eff_start.isoformat()},
+    )
+    for dt_item in touched_dates:
+        _enqueue_for_date(db, dt_item, "auto_scheduled", actor.id)
+    db.commit()
+    db.refresh(job)
+    return result_payload
+
+
+def auto_schedule_batch(
+    db: Session,
+    *,
+    actor: WorkspaceActor,
+    job_ids: Optional[List[int]] = None,
+    start_date: Optional[date] = None,
+    preview_only: bool = True,
+    replace_existing: bool = True,
+) -> Dict[str, Any]:
+    """Auto-schedule multiple jobs respecting priority order and cumulative machine load."""
+    priority_rank = {"URGENT": 0, "HIGH": 1, "NORMAL": 2, "LOW": 3}
+    stmt = select(ToolJob).where(
+        ToolJob.assigned_machine_id.is_not(None),
+        ToolJob.status.in_(["PENDING", "SCHEDULED", "PAUSED"]),
+        ToolJob.remaining_minutes > 0,
+    )
+    if job_ids:
+        stmt = stmt.where(ToolJob.id.in_(job_ids))
+    jobs = sorted(
+        db.scalars(stmt).all(),
+        key=lambda j: (
+            priority_rank.get(j.priority, 2),
+            j.delivery_deadline.isoformat() if j.delivery_deadline else "9999-12-31",
+            j.id,
+        ),
+    )
+
+    if preview_only:
+        tz_name = get_settings().COMPANY_TIMEZONE
+        tz = ZoneInfo(tz_name)
+        eff_start = start_date or _local_today(tz_name)
+        virtual_load: Dict[tuple[int, date], int] = {}
+        previews: List[Dict[str, Any]] = []
+        for job in jobs:
+            machine = db.get(Machine, job.assigned_machine_id)
+            if not machine or not machine.is_active:
+                continue
+            existing_allocs = db.scalars(
+                select(DailyMachineAllocation).where(DailyMachineAllocation.job_id == job.id)
+            ).all()
+            excluded: Dict[date, int] = {}
+            if replace_existing:
+                for row in existing_allocs:
+                    if row.machine_id == machine.id:
+                        excluded[row.allocation_date] = excluded.get(row.allocation_date, 0) + row.planned_minutes
+                needed = job.remaining_minutes + (job.setup_minutes if job.completed_minutes == 0 else 0)
+            else:
+                needed = max(
+                    0,
+                    job.remaining_minutes
+                    + (job.setup_minutes if job.completed_minutes == 0 else 0)
+                    - sum(r.planned_minutes for r in existing_allocs),
+                )
+            if needed <= 0:
+                continue
+            plan = _plan_allocation_distribution(
+                db,
+                machine=machine,
+                total_minutes_needed=needed,
+                start_date=eff_start,
+                virtual_extra_load=virtual_load,
+                excluded_job_allocs_by_date=excluded,
+            )
+            for row in plan["daily_allocations"]:
+                if row["allocated_minutes"] > 0:
+                    d_obj = date.fromisoformat(row["date"])
+                    key = (machine.id, d_obj)
+                    virtual_load[key] = virtual_load.get(key, 0) + int(row["allocated_minutes"]) - excluded.get(d_obj, 0)
+            est_end = plan["estimated_completion_date"]
+            dl_date = (
+                job.delivery_deadline.astimezone(tz).date()
+                if (job.delivery_deadline and job.delivery_deadline.tzinfo)
+                else (job.delivery_deadline.date() if job.delivery_deadline else None)
+            )
+            previews.append(
+                {
+                    "preview": True,
+                    "job_id": job.id,
+                    "job_number": job.job_number,
+                    "tool_name": job.tool_name,
+                    "machine_id": machine.id,
+                    "machine_code": machine.machine_code,
+                    "machine_name": machine.machine_name,
+                    "start_date": eff_start.isoformat(),
+                    "total_hours_to_schedule": minutes_to_hours(needed),
+                    "scheduled_hours": minutes_to_hours(plan["scheduled_minutes"]),
+                    "unscheduled_hours": minutes_to_hours(plan["unscheduled_minutes"]),
+                    "working_days_used": plan["working_days_used"],
+                    "estimated_start_date": plan["estimated_start_date"].isoformat() if plan["estimated_start_date"] else None,
+                    "estimated_completion_date": est_end.isoformat() if est_end else None,
+                    "delivery_deadline": job.delivery_deadline.isoformat() if job.delivery_deadline else None,
+                    "exceeds_deadline": bool(est_end and dl_date and est_end > dl_date),
+                    "warnings": (
+                        [f"Unscheduled hours remaining: {minutes_to_hours(plan['unscheduled_minutes'])}h"]
+                        if plan["unscheduled_minutes"] > 0
+                        else []
+                    ),
+                    "daily_allocations": plan["daily_allocations"],
+                }
+            )
+        return {"preview": True, "count": len(previews), "jobs": previews}
+
+    applied: List[Dict[str, Any]] = []
+    for job in jobs:
+        applied.append(
+            auto_schedule_job(
+                db,
+                job_id=job.id,
+                actor=actor,
+                machine_id=job.assigned_machine_id,
+                start_date=start_date,
+                preview_only=False,
+                replace_existing=replace_existing,
+            )
+        )
+    return {"preview": False, "count": len(applied), "jobs": applied}
+
 

@@ -38,15 +38,25 @@ export function MachinesPage() {
 
   const saveMut = useMutation({
     mutationFn: () => {
+      const cleanCode = code.trim();
+      const cleanName = name.trim();
+      if (!cleanCode) throw new Error("Machine Code is required.");
+      if (!cleanName) throw new Error("Machine Name is required.");
+      if (!dailyHours.trim()) throw new Error("Daily Available Hours is required (enter a value between 0 and 24).");
+      const parsedHours = Number(dailyHours);
+      if (!Number.isFinite(parsedHours) || parsedHours < 0 || parsedHours > 24) {
+        throw new Error("Daily Available Hours must be between 0 and 24.");
+      }
+
       const payload: Record<string, any> = {
-        machine_code: code,
-        machine_name: name,
-        manufacturer: manufacturer || null,
-        model: model || null,
-        specifications: specs || null,
-        machining_dimensions: dimensions || null,
-        daily_available_hours: Number(dailyHours),
-        location: location || null,
+        machine_code: cleanCode,
+        machine_name: cleanName,
+        manufacturer: manufacturer.trim() || null,
+        model: model.trim() || null,
+        specifications: specs.trim() || null,
+        machining_dimensions: dimensions.trim() || null,
+        daily_available_hours: parsedHours,
+        location: location.trim() || null,
         supported_operations: ops.split(",").map((s) => s.trim()).filter(Boolean),
       };
       if (useNewCategory || categories.length === 0) {
@@ -277,8 +287,8 @@ export function MachinesPage() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="rounded border px-3 py-1.5">Cancel</button>
-            <button type="button" disabled={saveMut.isPending || !dailyHours.trim()} onClick={() => saveMut.mutate()} className="rounded bg-navy-800 px-3.5 py-1.5 font-semibold text-white">
-              Save Machine
+            <button type="button" disabled={saveMut.isPending} onClick={() => saveMut.mutate()} className="rounded bg-navy-800 px-3.5 py-1.5 font-semibold text-white hover:bg-navy-700 disabled:opacity-50">
+              {saveMut.isPending ? "Saving..." : "Save Machine"}
             </button>
           </div>
         </div>

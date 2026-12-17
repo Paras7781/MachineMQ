@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class JobCreate(BaseModel):
@@ -22,6 +22,24 @@ class JobCreate(BaseModel):
     delivery_deadline: Optional[datetime] = None
     assigned_operator_id: Optional[int] = None
     notes: Optional[str] = None
+    auto_schedule: bool = False
+    schedule_start_date: Optional[date] = None
+
+    @field_validator("job_number", "serial_number", "tool_name")
+    @classmethod
+    def strip_req_job(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Field cannot be empty or whitespace")
+        return s
+
+    @field_validator("tool_number", "description", "customer_name", "project_name", "notes")
+    @classmethod
+    def strip_opt_job(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        return s if s else None
 
 
 class JobUpdate(BaseModel):
@@ -41,6 +59,16 @@ class JobUpdate(BaseModel):
     delivery_deadline: Optional[datetime] = None
     assigned_operator_id: Optional[int] = None
     notes: Optional[str] = None
+    auto_schedule: bool = False
+    schedule_start_date: Optional[date] = None
+
+    @field_validator("tool_name", "tool_number", "description", "customer_name", "project_name", "notes")
+    @classmethod
+    def strip_opt_update(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        return s if s else None
 
 
 class JobOut(BaseModel):
@@ -56,6 +84,7 @@ class JobOut(BaseModel):
     required_hours: float
     completed_hours: float
     remaining_hours: float
+    allocated_hours: float = 0.0
     setup_hours: float
     progress_pct: float
     is_overrun: bool

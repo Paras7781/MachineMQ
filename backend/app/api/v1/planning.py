@@ -19,8 +19,10 @@ from app.models.job import (
 )
 from app.models.machine import Machine
 from app.scheduling.calculations import build_capacity_context, get_machine_monthly_summary, minutes_to_hours
-from app.scheduling.engine import upsert_daily_allocation
+from app.scheduling.engine import auto_schedule_batch, auto_schedule_job, upsert_daily_allocation
 from app.schemas.planning import (
+    AutoScheduleRequest,
+    BatchAutoScheduleRequest,
     BulkAllocationRequest,
     DailyAllocationUpsertRequest,
     QueueReorderRequest,
@@ -396,4 +398,40 @@ def reschedule_segment(
     enqueue_report_regeneration(db, planning_year=payload.new_start_at.year, planning_month=payload.new_start_at.month, trigger_reason="segment_rescheduled", triggered_by_id=current_user.id)
     db.commit()
     return {"preview": False, "segment_id": seg.id, "start_at": seg.start_at.isoformat(), "end_at": seg.end_at.isoformat()}
+
+
+@router.post("/auto-schedule")
+def api_auto_schedule_job(
+    payload: AutoScheduleRequest,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    return auto_schedule_job(
+        db,
+        job_id=payload.job_id,
+        actor=current_user,
+        machine_id=payload.machine_id,
+        start_date=payload.start_date,
+        preview_only=payload.preview_only,
+        replace_existing=payload.replace_existing,
+        allow_overload=payload.allow_overload,
+        overload_reason=payload.overload_reason,
+    )
+
+
+@router.post("/auto-schedule-batch")
+def api_auto_schedule_batch(
+    payload: BatchAutoScheduleRequest,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    return auto_schedule_batch(
+        db,
+        actor=current_user,
+        job_ids=payload.job_ids,
+        start_date=payload.start_date,
+        preview_only=payload.preview_only,
+        replace_existing=payload.replace_existing,
+    )
+
 

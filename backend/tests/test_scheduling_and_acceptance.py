@@ -306,3 +306,101 @@ def test_compatibility_overload_holidays_leap_year_and_rbac(client):
         avail_h, is_h, hname = get_machine_daily_capacity_info(db, m1, date(2026, 11, 20))
         assert avail_h == 0 and is_h is True and hname == "Foundry Maintenance Day"
 
+
+def test_section9_auto_scheduling_status_semantics_and_urgent_rebalance(client):
+    """Verify Section 8 & 9 acceptance scenario: PENDING until allocated, exact Dec 17-22 distribution, and urgent rebalance."""
+    # Replace seeded 5 machines with exact Section 7/9 fleet: CNC-01 (22h), CNC-02 (20h), CNC-03 (18h)
+    with get_session_factory()() as db:
+        for m in db.query(Machine).all():
+            m.is_active = False
+        db.commit()
+
+    c1 = client.post("/api/v1/machines", json={"machine_code": "CNC-01", "machine_name": "\tTEST-CNC-01", "category_name": "Finish machining", "daily_available_hours": 22.0}).json()
+    c2 = client.post("/api/v1/machines", json={"machine_code": "CNC-02", "machine_name": "TEST-CNC-02", "category_name": "Finish machining", "daily_available_hours": 20.0}).json()
+    c3 = client.post("/api/v1/machines", json={"machine_code": "CNC-03", "machine_name": "TEST-CNC-03", "category_name": "Rough machining", "daily_available_hours": 18.0}).json()
+    assert c1["machine_name"] == "TEST-CNC-01"
+
+    # Creating & assigning jobs without scheduling MUST stay PENDING with 0 allocated_hours
+    j1 = client.post("/api/v1/jobs", json={"job_number": "JOB-001", "serial_number": "1", "tool_name": "Test Tool A", "required_hours": 100.0, "setup_hours": 0.0, "assigned_machine_id": c1["id"]}).json()
+    j2 = client.post("/api/v1/jobs", json={"job_number": "JOB-002", "serial_number": "2", "tool_name": "Test Tool B", "required_hours": 150.0, "setup_hours": 0.0, "assigned_machine_id": c2["id"]}).json()
+    j3 = client.post("/api/v1/jobs", json={"job_number": "JOB-003", "serial_number": "3", "tool_name": "Test Tool C", "required_hours": 200.0, "setup_hours": 0.0, "assigned_machine_id": c3["id"]}).json()
+    assert j1["status"] == "PENDING" and j1["allocated_hours"] == 0.0
+    assert j2["status"] == "PENDING" and j3["status"] == "PENDING"
+
+    # Preview JOB-001 starting 2026-12-17 (Sunday Dec 20 off -> 22, 22, 22, 0, 22, 12 = 100h, ends Dec 22)
+    prev = client.post("/api/v1/planning/auto-schedule", json={"job_id": j1["id"], "machine_id": c1["id"], "start_date": "2026-12-17", "preview_only": True}).json()
+    assert prev["preview"] is True
+    assert prev["scheduled_hours"] == 100.0
+    assert prev["estimated_completion_date"] == "2026-12-22"
+    by_day = {r["date"]: r["allocated_hours"] for r in prev["daily_allocations"]}
+    assert by_day == {
+        "2026-12-17": 22.0,
+        "2026-12-18": 22.0,
+        "2026-12-19": 22.0,
+        "2026-12-20": 0.0,
+        "2026-12-21": 22.0,
+        "2026-12-22": 12.0,
+    }
+
+    # Confirm all 3 jobs via batch auto-schedule starting 2026-12-01 (or individual starting 2026-12-17)
+    assert client.post("/api/v1/planning/auto-schedule", json={"job_id": j1["id"], "machine_id": c1["id"], "start_date": "2026-12-17", "preview_only": False}).status_code == 200
+    assert client.post("/api/v1/planning/auto-schedule", json={"job_id": j2["id"], "machine_id": c2["id"], "start_date": "2026-12-17", "preview_only": False}).status_code == 200
+    assert client.post("/api/v1/planning/auto-schedule", json={"job_id": j3["id"], "machine_id": c3["id"], "start_date": "2026-12-17", "preview_only": False}).status_code == 200
+
+    j1_after = client.get(f"/api/v1/jobs/{j1['id']}").json()
+    assert j1_after["status"] == "SCHEDULED"
+    assert j1_after["allocated_hours"] == 100.0
+
+    # Verify December 2026 Dashboard totals match Section 9 exactly
+    dash = client.get("/api/v1/capacity/dashboard?period=monthly&year=2026&month=12").json()
+    summary = dash["summary"]
+    assert summary["net_available_capacity_hours"] == 1620.0
+    assert summary["allocated_machining_hours"] == 450.0
+    assert summary["unallocated_capacity_hours"] == 1170.0
+    assert summary["remaining_job_workload_hours"] == 450.0
+    assert summary["actual_utilization_pct"] == 0.0
+    assert abs(summary["planned_utilization_pct"] - 27.78) < 0.02
+
+    rows = {r["machine_code"]: r for r in dash["machine_capacity_rows"]}
+    assert rows["CNC-01"]["allocated_hours"] == 100.0 and rows["CNC-01"]["unallocated_hours"] == 494.0
+    assert abs(rows["CNC-01"]["planned_utilization_pct"] - 16.84) < 0.02
+    assert rows["CNC-02"]["allocated_hours"] == 150.0 and rows["CNC-02"]["unallocated_hours"] == 390.0
+    assert abs(rows["CNC-02"]["planned_utilization_pct"] - 27.78) < 0.02
+    assert rows["CNC-03"]["allocated_hours"] == 200.0 and rows["CNC-03"]["unallocated_hours"] == 286.0
+    assert abs(rows["CNC-03"]["planned_utilization_pct"] - 41.15) < 0.02
+
+    # Start JOB-001, log 30h confirmed progress, then insert 15h urgent job on CNC-01
+    assert client.post(f"/api/v1/jobs/{j1['id']}/start", json={"machine_id": c1["id"]}).status_code == 200
+    assert client.post(f"/api/v1/jobs/{j1['id']}/progress", json={"hours_delta": 30.0}).status_code == 200
+    urg = client.post(
+        "/api/v1/jobs/urgent/insert",
+        json={
+            "machine_id": c1["id"],
+            "job_number": "URG-SEC10",
+            "tool_name": "Urgent Flange",
+            "required_hours": 15.0,
+            "setup_hours": 0.0,
+            "reason": "Line stop customer emergency",
+            "safe_stop_confirmed": True,
+            "preview_only": False,
+            "auto_start_urgent": True,
+        },
+    )
+    assert urg.status_code == 200
+    urg_id = urg.json()["urgent_job"]["id"]
+    j1_paused = client.get(f"/api/v1/jobs/{j1['id']}").json()
+    assert j1_paused["status"] == "PAUSED"
+    assert j1_paused["completed_hours"] == 30.0
+    assert j1_paused["remaining_hours"] == 70.0
+    # Urgent job got 15h allocated + JOB-001 rebalanced to its 70h remaining = 85h future allocations on CNC-01
+    assert client.get(f"/api/v1/jobs/{urg_id}").json()["allocated_hours"] == 15.0
+    assert j1_paused["allocated_hours"] == 70.0
+
+    # Complete urgent 15h, resume JOB-001, complete remaining 70h -> combined 115h productive
+    assert client.post(f"/api/v1/jobs/{urg_id}/complete", json={"final_hours_delta": 15.0}).status_code == 200
+    assert client.post(f"/api/v1/jobs/{j1['id']}/resume", json={"operator_confirmed": True}).status_code == 200
+    assert client.post(f"/api/v1/jobs/{j1['id']}/complete", json={"final_hours_delta": 70.0}).status_code == 200
+    assert client.get(f"/api/v1/jobs/{j1['id']}").json()["completed_hours"] == 100.0
+    assert client.get(f"/api/v1/jobs/{urg_id}").json()["completed_hours"] == 15.0
+
+

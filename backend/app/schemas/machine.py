@@ -1,6 +1,13 @@
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _clean_optional(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    s = v.strip()
+    return s if s else None
 
 
 class MachineCategoryCreate(BaseModel):
@@ -8,6 +15,14 @@ class MachineCategoryCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     description: Optional[str] = None
     sort_order: int = 0
+
+    @field_validator("code", "name")
+    @classmethod
+    def strip_required(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Field cannot be empty or whitespace")
+        return s
 
 
 class MachineCategoryOut(BaseModel):
@@ -34,6 +49,28 @@ class MachineCreate(BaseModel):
     notes: Optional[str] = None
     sort_order: int = 0
 
+    @field_validator("machine_code", "machine_name")
+    @classmethod
+    def strip_required_machine(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Field cannot be empty or whitespace")
+        return s
+
+    @field_validator(
+        "category_name",
+        "manufacturer",
+        "model",
+        "specifications",
+        "machining_dimensions",
+        "default_shift_config",
+        "location",
+        "notes",
+    )
+    @classmethod
+    def strip_optional_machine(cls, v: Optional[str]) -> Optional[str]:
+        return _clean_optional(v)
+
 
 class MachineUpdate(BaseModel):
     machine_name: Optional[str] = Field(None, min_length=1, max_length=150)
@@ -51,6 +88,30 @@ class MachineUpdate(BaseModel):
     supported_operations: Optional[List[str]] = None
     notes: Optional[str] = None
     sort_order: Optional[int] = None
+
+    @field_validator("machine_name")
+    @classmethod
+    def strip_optional_req_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            raise ValueError("Machine name cannot be empty or whitespace")
+        return s
+
+    @field_validator(
+        "category_name",
+        "manufacturer",
+        "model",
+        "specifications",
+        "machining_dimensions",
+        "default_shift_config",
+        "location",
+        "notes",
+    )
+    @classmethod
+    def strip_optional_fields(cls, v: Optional[str]) -> Optional[str]:
+        return _clean_optional(v)
 
 
 class MachineOut(BaseModel):

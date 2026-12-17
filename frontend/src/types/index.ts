@@ -39,6 +39,7 @@ export interface ToolJob {
   required_hours: number;
   completed_hours: number;
   remaining_hours: number;
+  allocated_hours?: number;
   setup_hours: number;
   progress_pct: number;
   is_overrun: boolean;

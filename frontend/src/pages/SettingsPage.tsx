@@ -10,7 +10,6 @@ const EMPTY_SETTINGS: Setting[] = [];
 export function SettingsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const canManage = true;
 
   const { data: settings = EMPTY_SETTINGS } = useQuery({
     queryKey: ["settings"],
@@ -43,20 +42,13 @@ export function SettingsPage() {
         </div>
         <button
           type="button"
-          disabled={!canManage || saveMut.isPending}
-          title={!canManage ? "Requires settings:manage permission" : undefined}
+          disabled={saveMut.isPending}
           onClick={() => saveMut.mutate()}
           className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Save className="h-3.5 w-3.5" /> Save Settings
         </button>
       </div>
-
-      {!canManage && (
-        <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-          View-only company policy settings: modifying system policies requires settings:manage permission.
-        </div>
-      )}
 
       {savedMsg && <div className="rounded border border-emerald-300 bg-emerald-50 p-2.5 text-xs text-emerald-800">{savedMsg}</div>}
 
@@ -87,10 +79,9 @@ export function SettingsPage() {
             </div>
             <div>
               <input
-                disabled={!canManage}
                 value={values[s.key] ?? ""}
                 onChange={(e) => setValues((prev) => ({ ...prev, [s.key]: e.target.value }))}
-                className="w-full rounded border border-slate-300 px-2.5 py-1.5 disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-800"
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
           </div>

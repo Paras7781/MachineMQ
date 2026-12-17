@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.job import (
+    DailyMachineAllocation,
     JobExecutionSession,
     JobInterruption,
     JobMachineCompatibility,
@@ -21,6 +22,7 @@ from app.models.job import (
 from app.models.machine import Machine
 from app.scheduling.calculations import compute_remaining_minutes, hours_to_minutes, minutes_to_hours
 from app.scheduling.engine import (
+    auto_schedule_job,
     complete_job,
     insert_urgent_job,
     pause_job,
@@ -56,7 +58,7 @@ def _format_hms(seconds: int) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d}"
 
 
-def _serialize_job(job: ToolJob) -> JobOut:
+def _serialize_job(job: ToolJob, allocated_mins: int = 0) -> JobOut:
     pct = round((job.completed_minutes / job.required_minutes) * 100, 1) if job.required_minutes > 0 else 0.0
     return JobOut(
         id=job.id,
@@ -71,6 +73,7 @@ def _serialize_job(job: ToolJob) -> JobOut:
         required_hours=minutes_to_hours(job.required_minutes),
         completed_hours=minutes_to_hours(job.completed_minutes),
         remaining_hours=minutes_to_hours(job.remaining_minutes),
+        allocated_hours=minutes_to_hours(allocated_mins),
         setup_hours=minutes_to_hours(job.setup_minutes),
         progress_pct=pct,
         is_overrun=job.is_overrun,
@@ -144,8 +147,18 @@ def list_jobs(
         .unique()
         .all()
     )
+    job_ids = [j.id for j in items]
+    alloc_map: dict[int, int] = {}
+    if job_ids:
+        alloc_rows = db.execute(
+            select(DailyMachineAllocation.job_id, func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0))
+            .where(DailyMachineAllocation.job_id.in_(job_ids))
+            .group_by(DailyMachineAllocation.job_id)
+        ).all()
+        alloc_map = {int(jid): int(mins or 0) for jid, mins in alloc_rows}
+
     return {
-        "items": [_serialize_job(j) for j in items],
+        "items": [_serialize_job(j, alloc_map.get(j.id, 0)) for j in items],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -165,7 +178,8 @@ def create_job(
 
     req_mins = hours_to_minutes(payload.required_hours)
     setup_mins = hours_to_minutes(payload.setup_hours)
-    initial_status = "SCHEDULED" if payload.assigned_machine_id else "PENDING"
+    # Never mark a job SCHEDULED solely from machine assignment; require actual date-wise allocations
+    initial_status = "PENDING"
 
     if payload.assigned_machine_id:
         machine = db.get(Machine, payload.assigned_machine_id)
@@ -231,12 +245,31 @@ def create_job(
     emit_realtime_event(db, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     db.commit()
 
+    if payload.auto_schedule and payload.assigned_machine_id:
+        auto_schedule_job(
+            db,
+            job_id=job.id,
+            actor=current_user,
+            machine_id=payload.assigned_machine_id,
+            start_date=payload.schedule_start_date,
+            preview_only=False,
+            replace_existing=True,
+        )
+
     loaded = db.scalar(
         select(ToolJob)
         .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
         .where(ToolJob.id == job.id)
     )
-    return _serialize_job(loaded)
+    alloc_mins = int(
+        db.scalar(
+            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+                DailyMachineAllocation.job_id == job.id
+            )
+        )
+        or 0
+    )
+    return _serialize_job(loaded, alloc_mins)
 
 
 @router.get("/{job_id}", response_model=JobOut)
@@ -252,7 +285,15 @@ def get_job(
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
-    return _serialize_job(job)
+    alloc_mins = int(
+        db.scalar(
+            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+                DailyMachineAllocation.job_id == job.id
+            )
+        )
+        or 0
+    )
+    return _serialize_job(job, alloc_mins)
 
 
 @router.patch("/{job_id}", response_model=JobOut)
@@ -306,13 +347,37 @@ def update_job(
         db.flush()
         for m_id in set(payload.compatible_machine_ids):
             db.add(JobMachineCompatibility(job_id=job.id, machine_id=m_id))
-    if payload.assigned_machine_id is not None and payload.assigned_machine_id != job.assigned_machine_id:
-        compat_ids = [c.machine_id for c in job.compatible_machines] if payload.compatible_machine_ids is None else payload.compatible_machine_ids
-        if compat_ids and payload.assigned_machine_id not in compat_ids:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Assigned machine is not compatible with job")
-        job.assigned_machine_id = payload.assigned_machine_id
-        if job.status == "PENDING":
-            job.status = "SCHEDULED"
+    if "assigned_machine_id" in payload.model_fields_set and payload.assigned_machine_id != job.assigned_machine_id:
+        if payload.assigned_machine_id is None:
+            job.assigned_machine_id = None
+            has_allocs = db.scalar(
+                select(func.count(DailyMachineAllocation.id)).where(
+                    DailyMachineAllocation.job_id == job.id, DailyMachineAllocation.planned_minutes > 0
+                )
+            )
+            if job.status == "SCHEDULED" and not has_allocs:
+                job.status = "PENDING"
+        else:
+            machine = db.get(Machine, payload.assigned_machine_id)
+            if not machine or not machine.is_active:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or inactive assigned machine")
+            compat_ids = [c.machine_id for c in job.compatible_machines] if payload.compatible_machine_ids is None else payload.compatible_machine_ids
+            if compat_ids and payload.assigned_machine_id not in compat_ids:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Assigned machine is not compatible with job")
+            job.assigned_machine_id = payload.assigned_machine_id
+            existing_q = db.scalar(
+                select(MachineJobQueue).where(
+                    MachineJobQueue.machine_id == payload.assigned_machine_id,
+                    MachineJobQueue.job_id == job.id,
+                )
+            )
+            if not existing_q:
+                max_q = db.scalar(
+                    select(func.coalesce(func.max(MachineJobQueue.queue_position), 0)).where(
+                        MachineJobQueue.machine_id == payload.assigned_machine_id
+                    )
+                )
+                db.add(MachineJobQueue(machine_id=payload.assigned_machine_id, job_id=job.id, queue_position=(max_q or 0) + 1))
 
     record_audit(
         db,
@@ -329,12 +394,31 @@ def update_job(
     emit_realtime_event(db, event_type="job.updated", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     db.commit()
 
+    if payload.auto_schedule and job.assigned_machine_id and job.status not in ("COMPLETED", "CANCELLED"):
+        auto_schedule_job(
+            db,
+            job_id=job.id,
+            actor=current_user,
+            machine_id=job.assigned_machine_id,
+            start_date=payload.schedule_start_date,
+            preview_only=False,
+            replace_existing=True,
+        )
+
     loaded = db.scalar(
         select(ToolJob)
         .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
         .where(ToolJob.id == job.id)
     )
-    return _serialize_job(loaded)
+    alloc_mins = int(
+        db.scalar(
+            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+                DailyMachineAllocation.job_id == job.id
+            )
+        )
+        or 0
+    )
+    return _serialize_job(loaded, alloc_mins)
 
 
 @router.post("/{job_id}/start")

@@ -15,8 +15,6 @@ export function OperatorWorkspacePage({
   planningYear: number;
   planningMonth: number;
 }) {
-  const canOperate = true;
-  const canBreakdown = true;
   const queryClient = useQueryClient();
   const { data: overview, isLoading } = useQuery({
     queryKey: ["dashboard", planningYear, planningMonth],
@@ -151,11 +149,6 @@ export function OperatorWorkspacePage({
             Company-wide machine execution status, synchronized HH:MM:SS live timers, queues, paused jobs, and history.
           </p>
         </div>
-        {!canOperate && (
-          <span className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-            View-only mode: execution controls require execution:operate permission.
-          </span>
-        )}
       </div>
 
       {/* Large Machine Selector Tabs */}
@@ -265,8 +258,7 @@ export function OperatorWorkspacePage({
               <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-4">
                 <button
                   type="button"
-                  disabled={!canOperate || actionMut.isPending}
-                  title={!canOperate ? "Requires execution:operate permission" : undefined}
+                  disabled={actionMut.isPending}
                   onClick={() => {
                     setHoursVal(1);
                     setErr(null);
@@ -279,8 +271,7 @@ export function OperatorWorkspacePage({
                 </button>
                 <button
                   type="button"
-                  disabled={!canOperate || actionMut.isPending}
-                  title={!canOperate ? "Requires execution:operate permission" : undefined}
+                  disabled={actionMut.isPending}
                   onClick={() => {
                     setHoursVal(0);
                     setErr(null);
@@ -293,8 +284,7 @@ export function OperatorWorkspacePage({
                 </button>
                 <button
                   type="button"
-                  disabled={!canOperate || actionMut.isPending}
-                  title={!canOperate ? "Requires execution:operate permission" : undefined}
+                  disabled={actionMut.isPending}
                   onClick={() => {
                     setHoursVal(0);
                     setErr(null);
@@ -307,8 +297,7 @@ export function OperatorWorkspacePage({
                 </button>
                 <button
                   type="button"
-                  disabled={!canBreakdown || actionMut.isPending}
-                  title={!canBreakdown ? "Requires execution:report_breakdown permission" : undefined}
+                  disabled={actionMut.isPending}
                   onClick={() => {
                     setErr(null);
                     setModal("breakdown");
@@ -332,8 +321,7 @@ export function OperatorWorkspacePage({
                   </div>
                   <button
                     type="button"
-                    disabled={!canOperate || actionMut.isPending}
-                    title={!canOperate ? "Requires execution:operate permission" : undefined}
+                    disabled={actionMut.isPending}
                     onClick={() => {
                       setErr(null);
                       setModal("resume");
@@ -354,8 +342,7 @@ export function OperatorWorkspacePage({
                   </div>
                   <button
                     type="button"
-                    disabled={!canOperate || actionMut.isPending}
-                    title={!canOperate ? "Requires execution:operate permission" : undefined}
+                    disabled={actionMut.isPending}
                     onClick={() => actionMut.mutate({ kind: "start", jobId: activeCard.next_scheduled_job!.id })}
                     className="mt-3 inline-flex items-center gap-2 rounded-lg bg-navy-800 px-5 py-3 text-sm font-bold text-white hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -372,8 +359,7 @@ export function OperatorWorkspacePage({
 
               <button
                 type="button"
-                disabled={!canBreakdown || actionMut.isPending}
-                title={!canBreakdown ? "Requires execution:report_breakdown permission" : undefined}
+                disabled={actionMut.isPending}
                 onClick={() => {
                   setErr(null);
                   setModal("breakdown");
