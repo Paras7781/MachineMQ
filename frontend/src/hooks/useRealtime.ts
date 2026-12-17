@@ -26,6 +26,11 @@ export function useRealtimeSync(enabled: boolean) {
       queryClient.invalidateQueries({ queryKey: ["gantt"] });
       queryClient.invalidateQueries({ queryKey: ["utilization"] });
       queryClient.invalidateQueries({ queryKey: ["capacity-calendar"] });
+      queryClient.invalidateQueries({ queryKey: ["shifts"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-shifts"] });
+      queryClient.invalidateQueries({ queryKey: ["holidays"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-exceptions"] });
+      queryClient.invalidateQueries({ queryKey: ["downtime"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["reports-status"] });
       queryClient.invalidateQueries({ queryKey: ["reports-history"] });
@@ -75,6 +80,7 @@ export function useRealtimeSync(enabled: boolean) {
         "schedule.segment_moved",
         "schedule.rebalanced",
         "downtime.updated",
+        "calendar.updated",
         "report.generated",
       ]) {
         es.addEventListener(evtName, refreshAll);

@@ -49,7 +49,17 @@ class ShiftCreateRequest(BaseModel):
     end_time: time
     is_overnight: bool = False
     break_minutes: int = Field(0, ge=0, le=480)
-    net_capacity_minutes: int = Field(..., ge=0, le=1440)
+    net_capacity_minutes: Optional[int] = Field(None, ge=0, le=1440)
+
+
+class ShiftUpdateRequest(BaseModel):
+    code: Optional[str] = Field(None, min_length=1, max_length=32)
+    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    start_time: Optional[time] = None
+    end_time: Optional[time] = None
+    is_overnight: Optional[bool] = None
+    break_minutes: Optional[int] = Field(None, ge=0, le=480)
+    is_active: Optional[bool] = None
 
 
 class MachineShiftAssignRequest(BaseModel):
@@ -57,6 +67,13 @@ class MachineShiftAssignRequest(BaseModel):
     shift_id: int
     day_of_week: int = Field(..., ge=0, le=6)
     is_working: bool = True
+
+
+class MachineShiftUpdateRequest(BaseModel):
+    machine_id: Optional[int] = None
+    shift_id: Optional[int] = None
+    day_of_week: Optional[int] = Field(None, ge=0, le=6)
+    is_working: Optional[bool] = None
 
 
 class HolidayCreateRequest(BaseModel):
@@ -68,6 +85,16 @@ class HolidayCreateRequest(BaseModel):
     notes: Optional[str] = None
 
 
+class HolidayUpdateRequest(BaseModel):
+    holiday_date: Optional[date] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=150)
+    holiday_type: Optional[str] = None
+    is_working_day: Optional[bool] = None
+    machine_id: Optional[int] = None
+    clear_machine_id: bool = False
+    notes: Optional[str] = None
+
+
 class CapacityExceptionCreateRequest(BaseModel):
     machine_id: int
     exception_date: date
@@ -75,6 +102,16 @@ class CapacityExceptionCreateRequest(BaseModel):
     override_minutes: Optional[int] = Field(None, ge=0, le=1440)
     delta_minutes: int = 0
     reason: str = Field(..., min_length=2)
+
+
+class CapacityExceptionUpdateRequest(BaseModel):
+    machine_id: Optional[int] = None
+    exception_date: Optional[date] = None
+    exception_type: Optional[str] = None
+    override_minutes: Optional[int] = Field(None, ge=0, le=1440)
+    clear_override: bool = False
+    delta_minutes: Optional[int] = None
+    reason: Optional[str] = Field(None, min_length=2)
 
 
 class AutoScheduleRequest(BaseModel):

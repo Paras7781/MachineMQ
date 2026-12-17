@@ -392,9 +392,9 @@ def test_section9_auto_scheduling_status_semantics_and_urgent_rebalance(client):
     assert j1_paused["status"] == "PAUSED"
     assert j1_paused["completed_hours"] == 30.0
     assert j1_paused["remaining_hours"] == 70.0
-    # Urgent job got 15h allocated + JOB-001 rebalanced to its 70h remaining = 85h future allocations on CNC-01
+    # Urgent job got 15h allocated + JOB-001 rebalanced to its 70h remaining future allocations on CNC-01
     assert client.get(f"/api/v1/jobs/{urg_id}").json()["allocated_hours"] == 15.0
-    assert j1_paused["allocated_hours"] == 70.0
+    assert j1_paused["future_planned_hours"] == 70.0
 
     # Complete urgent 15h, resume JOB-001, complete remaining 70h -> combined 115h productive
     assert client.post(f"/api/v1/jobs/{urg_id}/complete", json={"final_hours_delta": 15.0}).status_code == 200

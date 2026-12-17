@@ -283,5 +283,87 @@ describe("MachinaIQ UI components", () => {
     expect(screen.getByRole("button", { name: "Complete" })).toBeInTheDocument();
     spy.mockRestore();
   });
+
+  it("renders Edit/Delete buttons on shifts, assignments, holidays, exceptions, maintenance, and shows shift deletion dependency dialog", async () => {
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string) => {
+      if (path === "/calendar/shifts") {
+        return Promise.resolve([
+          {
+            id: 11,
+            code: "S1",
+            name: "Day Shift",
+            start_time: "08:00",
+            end_time: "18:00",
+            is_overnight: false,
+            break_minutes: 60,
+            net_capacity_hours: 9,
+            is_active: true,
+            assignments_count: 1,
+          },
+        ]);
+      }
+      if (path === "/calendar/shifts/11/dependencies") {
+        return Promise.resolve({
+          shift: { id: 11, code: "S1", name: "Day Shift", start_time: "08:00", end_time: "18:00", net_capacity_hours: 9 },
+          affected_assignments: [
+            { assignment_id: 21, machine_id: 1, machine_code: "M1", machine_name: "Okuma 1", day_of_week: 0, day_name: "Monday", is_working: true },
+          ],
+          alternative_shifts: [],
+        });
+      }
+      if (path === "/calendar/machine-shifts") {
+        return Promise.resolve([
+          { id: 21, machine_id: 1, machine_code: "M1", machine_name: "Okuma 1", shift_id: 11, shift_code: "S1", shift_name: "Day Shift", start_time: "08:00", end_time: "18:00", net_capacity_hours: 9, day_of_week: 0, day_name: "Monday", is_working: true },
+        ]);
+      }
+      if (path.startsWith("/calendar/holidays")) {
+        return Promise.resolve([
+          { id: 31, holiday_date: "2026-12-25", name: "Year End", holiday_type: "COMPANY", is_working_day: false },
+        ]);
+      }
+      if (path === "/calendar/exceptions") {
+        return Promise.resolve([
+          { id: 41, machine_id: 1, machine_code: "M1", exception_date: "2026-12-19", exception_type: "OVERTIME", delta_minutes: 120, delta_hours: 2, reason: "Extra" },
+        ]);
+      }
+      if (path === "/calendar/downtime") {
+        return Promise.resolve([
+          { id: 51, machine_id: 1, machine_code: "M1", downtime_type: "PLANNED_MAINTENANCE", start_at: "2026-12-20T08:00:00Z", end_at: "2026-12-20T10:00:00Z", duration_hours: 2, reason: "PM", is_resolved: false },
+        ]);
+      }
+      if (path === "/machines") {
+        return Promise.resolve([{ id: 1, machine_code: "M1", machine_name: "Okuma 1", category_name: "Finish", daily_available_hours: 22 }]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <CapacityCalendarPage planningYear={2026} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByRole("button", { name: "Edit shift S1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete shift S1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit assignment M1 Monday" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit holiday Year End" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit exception 41" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit downtime 51" })).toBeInTheDocument();
+
+    // Auto-calc net hours preview on create form: 08:00 -> 17:00 minus 30m break = 8.5h
+    fireEvent.change(screen.getByLabelText("Shift start time"), { target: { value: "08:00" } });
+    fireEvent.change(screen.getByLabelText("Shift end time"), { target: { value: "17:00" } });
+    fireEvent.change(screen.getByLabelText("Shift break minutes"), { target: { value: "30" } });
+    expect(screen.getByLabelText("Shift net hours")).toHaveValue(8.5);
+
+    // Click Delete shift S1 -> dependency dialog displays affected machine M1 + Monday
+    fireEvent.click(screen.getByRole("button", { name: "Delete shift S1" }));
+    expect(await screen.findByText(/Delete Shift — Day Shift/i)).toBeInTheDocument();
+    expect(screen.getByText(/assigned to 1 machine working-day slot/i)).toBeInTheDocument();
+    spy.mockRestore();
+  });
 });
 

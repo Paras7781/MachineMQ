@@ -293,6 +293,29 @@ def main() -> None:
             mgr_page.click('a[href="/reports"]')
             mgr_page.wait_for_selector("text=Reports & Master Schedule Exports", timeout=10000)
 
+            # Verify Shift & Calendar CRUD UI on /calendar (Create -> Auto Net Hours -> Edit -> Delete Confirm Dialog)
+            mgr_page.click('a[href="/calendar"]')
+            mgr_page.wait_for_selector("h1:has-text('Capacity Calendar, Shifts & Downtime')", timeout=10000)
+            mgr_page.fill('input[aria-label="Shift code"]', "E2E-S1")
+            mgr_page.fill('input[aria-label="Shift name"]', "E2E Day Shift")
+            mgr_page.fill('input[aria-label="Shift start time"]', "08:00")
+            mgr_page.fill('input[aria-label="Shift end time"]', "18:00")
+            mgr_page.fill('input[aria-label="Shift break minutes"]', "60")
+            assert mgr_page.input_value('input[aria-label="Shift net hours"]') == "9"
+            mgr_page.click('button:has-text("Add Shift")')
+            mgr_page.wait_for_selector('button[aria-label="Edit shift E2E-S1"]', timeout=10000)
+            mgr_page.click('button[aria-label="Edit shift E2E-S1"]')
+            mgr_page.wait_for_selector("text=Edit Shift — E2E-S1", timeout=10000)
+            mgr_page.click('button:has-text("Save Shift Changes")')
+            mgr_page.click('button[aria-label="Delete shift E2E-S1"]')
+            mgr_page.wait_for_selector("text=Delete Shift — E2E Day Shift", timeout=10000)
+            mgr_page.click('button:has-text("Confirm Delete Shift")')
+            mgr_page.wait_for_function(
+                "() => !document.querySelector('button[aria-label=\"Delete shift E2E-S1\"]')",
+                timeout=10000,
+            )
+            print("[E2E] Capacity Calendar shift create/auto-calc/edit/delete verified.")
+
             # Operator resumes and completes job cleanly
             op_page.click('button:has-text("Resume Job")')
             op_page.check('input[type="checkbox"]')

@@ -277,6 +277,8 @@ def get_machine_daily_capacity_breakdown(
                 shift = ctx.shifts_by_id.get(a.shift_id) if ctx is not None else db.get(Shift, a.shift_id)
                 if shift and shift.is_active:
                     configured_minutes += shift.net_capacity_minutes
+        if configured_minutes == 0 and holiday and holiday.is_working_day:
+            configured_minutes = machine.daily_available_minutes
     elif holiday and holiday.is_working_day:
         configured_minutes = machine.daily_available_minutes
     elif weekday == 6:
