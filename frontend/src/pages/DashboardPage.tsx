@@ -398,6 +398,26 @@ export function DashboardPage({
                   </button>
                 )}
 
+                {!mc.current_job && !mc.awaiting_resume_job && mc.paused_job && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoursInput(0);
+                      setActionError(null);
+                      setActionModal({
+                        type: "complete",
+                        machineId: mc.machine_id,
+                        jobId: mc.paused_job!.id,
+                        jobNumber: mc.paused_job!.job_number,
+                        toolName: mc.paused_job!.tool_name,
+                      });
+                    }}
+                    className="rounded bg-teal-600 px-2 py-1 font-semibold text-white hover:bg-teal-700"
+                  >
+                    Complete {mc.paused_job.job_number}
+                  </button>
+                )}
+
                 {!mc.current_job && !mc.awaiting_resume_job && mc.next_scheduled_job && (
                   <button
                     type="button"

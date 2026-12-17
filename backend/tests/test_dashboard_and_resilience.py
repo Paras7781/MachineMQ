@@ -25,6 +25,7 @@ def test_dashboard_utilization_gantt_audit_and_notifications(client):
             "required_hours": 40.0,
             "assigned_machine_id": m1_id,
             "priority": "HIGH",
+            "auto_schedule": False,
         },
     )
     assert j_resp.status_code == 201

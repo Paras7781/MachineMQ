@@ -79,9 +79,9 @@ def test_mandatory_capacity_tests_a_to_f(client):
     assert by_code["Z"]["net_capacity_hours"] == 450.0
 
     # --- Test B: Allocate Job A=100h on X, Job B=150h on Y, Job C=200h on Z ---
-    ja = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-A", "serial_number": "1", "tool_name": "Job A", "required_hours": 100.0, "assigned_machine_id": mx["id"]}).json()
-    jb = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-B", "serial_number": "2", "tool_name": "Job B", "required_hours": 150.0, "assigned_machine_id": my["id"]}).json()
-    jc = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-C", "serial_number": "3", "tool_name": "Job C", "required_hours": 200.0, "assigned_machine_id": mz["id"]}).json()
+    ja = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-A", "serial_number": "1", "tool_name": "Job A", "required_hours": 100.0, "assigned_machine_id": mx["id"], "auto_schedule": False}).json()
+    jb = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-B", "serial_number": "2", "tool_name": "Job B", "required_hours": 150.0, "assigned_machine_id": my["id"], "auto_schedule": False}).json()
+    jc = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-C", "serial_number": "3", "tool_name": "Job C", "required_hours": 200.0, "assigned_machine_id": mz["id"], "auto_schedule": False}).json()
 
     # Working dates in Nov 2026 (Mon-Sat)
     work_dates_nov = [
@@ -119,7 +119,7 @@ def test_mandatory_capacity_tests_a_to_f(client):
     assert by_code_b["Z"]["unallocated_hours"] == 250.0
 
     # --- Test C: Add New 80-hour Job to Machine X within same month ---
-    j_new = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-NEW80", "serial_number": "4", "tool_name": "New 80h Job", "required_hours": 80.0, "assigned_machine_id": mx["id"]}).json()
+    j_new = client.post("/api/v1/jobs", headers=planner_h, json={"job_number": "JOB-NEW80", "serial_number": "4", "tool_name": "New 80h Job", "required_hours": 80.0, "assigned_machine_id": mx["id"], "auto_schedule": False}).json()
     _allocate_total(mx["id"], j_new["id"], 22.0, 80.0, start_idx=6)
 
     dash_c = client.get("/api/v1/capacity/dashboard?period=monthly&year=2026&month=11", headers=planner_h).json()

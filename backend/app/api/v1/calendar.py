@@ -12,7 +12,7 @@ from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.calendar import CapacityException, Holiday, MachineDowntime, MachineShiftAssignment, Shift
 from app.models.machine import Machine
 from app.scheduling.calculations import get_machine_day_summary, minutes_to_hours
-from app.scheduling.engine import resolve_downtime
+from app.scheduling.engine import rebalance_machine_schedule, resolve_downtime
 from app.schemas.planning import (
     CapacityExceptionCreateRequest,
     HolidayCreateRequest,
@@ -114,6 +114,13 @@ def assign_machine_shift(
             )
         )
     db.commit()
+    rebalance_machine_schedule(
+        db,
+        machine_id=payload.machine_id,
+        actor=current_user,
+        trigger_reason="machine_shift_updated",
+        commit=True,
+    )
     return {"status": "saved"}
 
 
@@ -174,6 +181,23 @@ def create_holiday(
     )
     db.commit()
     db.refresh(h)
+    if h.machine_id:
+        rebalance_machine_schedule(
+            db,
+            machine_id=h.machine_id,
+            actor=current_user,
+            trigger_reason="holiday_added",
+            commit=True,
+        )
+    else:
+        for mid in db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id, Machine.is_active.is_(True))).all():
+            rebalance_machine_schedule(
+                db,
+                machine_id=mid,
+                actor=current_user,
+                trigger_reason="holiday_added",
+                commit=True,
+            )
     return {"id": h.id, "holiday_date": h.holiday_date.isoformat(), "name": h.name}
 
 
@@ -187,9 +211,27 @@ def delete_holiday(
     if not h:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holiday not found")
     d = h.holiday_date
+    target_mid = h.machine_id
     db.delete(h)
     enqueue_report_regeneration(db, planning_year=d.year, planning_month=d.month, trigger_reason="holiday_removed", triggered_by_id=current_user.id)
     db.commit()
+    if target_mid:
+        rebalance_machine_schedule(
+            db,
+            machine_id=target_mid,
+            actor=current_user,
+            trigger_reason="holiday_removed",
+            commit=True,
+        )
+    else:
+        for mid in db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id, Machine.is_active.is_(True))).all():
+            rebalance_machine_schedule(
+                db,
+                machine_id=mid,
+                actor=current_user,
+                trigger_reason="holiday_removed",
+                commit=True,
+            )
     return {"deleted": True}
 
 
@@ -249,6 +291,13 @@ def create_capacity_exception(
     )
     db.commit()
     db.refresh(exc)
+    rebalance_machine_schedule(
+        db,
+        machine_id=payload.machine_id,
+        actor=current_user,
+        trigger_reason="capacity_exception_added",
+        commit=True,
+    )
     return {"id": exc.id}
 
 
@@ -329,6 +378,13 @@ def schedule_machine_downtime(
     )
     db.commit()
     db.refresh(dt)
+    rebalance_machine_schedule(
+        db,
+        machine_id=m.id,
+        actor=current_user,
+        trigger_reason="downtime_scheduled",
+        commit=True,
+    )
     return {
         "id": dt.id,
         "machine_id": dt.machine_id,

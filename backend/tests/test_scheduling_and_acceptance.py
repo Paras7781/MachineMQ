@@ -320,10 +320,10 @@ def test_section9_auto_scheduling_status_semantics_and_urgent_rebalance(client):
     c3 = client.post("/api/v1/machines", json={"machine_code": "CNC-03", "machine_name": "TEST-CNC-03", "category_name": "Rough machining", "daily_available_hours": 18.0}).json()
     assert c1["machine_name"] == "TEST-CNC-01"
 
-    # Creating & assigning jobs without scheduling MUST stay PENDING with 0 allocated_hours
-    j1 = client.post("/api/v1/jobs", json={"job_number": "JOB-001", "serial_number": "1", "tool_name": "Test Tool A", "required_hours": 100.0, "setup_hours": 0.0, "assigned_machine_id": c1["id"]}).json()
-    j2 = client.post("/api/v1/jobs", json={"job_number": "JOB-002", "serial_number": "2", "tool_name": "Test Tool B", "required_hours": 150.0, "setup_hours": 0.0, "assigned_machine_id": c2["id"]}).json()
-    j3 = client.post("/api/v1/jobs", json={"job_number": "JOB-003", "serial_number": "3", "tool_name": "Test Tool C", "required_hours": 200.0, "setup_hours": 0.0, "assigned_machine_id": c3["id"]}).json()
+    # Creating & assigning jobs with auto_schedule=False stays PENDING with 0 allocated_hours until scheduled
+    j1 = client.post("/api/v1/jobs", json={"job_number": "JOB-001", "serial_number": "1", "tool_name": "Test Tool A", "required_hours": 100.0, "setup_hours": 0.0, "assigned_machine_id": c1["id"], "auto_schedule": False}).json()
+    j2 = client.post("/api/v1/jobs", json={"job_number": "JOB-002", "serial_number": "2", "tool_name": "Test Tool B", "required_hours": 150.0, "setup_hours": 0.0, "assigned_machine_id": c2["id"], "auto_schedule": False}).json()
+    j3 = client.post("/api/v1/jobs", json={"job_number": "JOB-003", "serial_number": "3", "tool_name": "Test Tool C", "required_hours": 200.0, "setup_hours": 0.0, "assigned_machine_id": c3["id"], "auto_schedule": False}).json()
     assert j1["status"] == "PENDING" and j1["allocated_hours"] == 0.0
     assert j2["status"] == "PENDING" and j3["status"] == "PENDING"
 

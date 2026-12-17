@@ -280,6 +280,8 @@ def main() -> None:
             mgr_page.click('a[href="/planning"]')
             mgr_page.wait_for_selector("h1:has-text('Monthly Production Planning')", timeout=15000)
             mgr_page.wait_for_selector("table", timeout=10000)
+            mgr_page.wait_for_selector('th:has-text("Future Plan")', timeout=10000)
+            mgr_page.click('button:has-text("Recalculate Schedule")')
             mgr_page.screenshot(path=str(shot_dir / "05_monthly_planning.png"), full_page=False)
 
             mgr_page.click('a[href="/schedule"]')

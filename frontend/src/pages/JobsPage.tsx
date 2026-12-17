@@ -192,6 +192,23 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
     onError: (e: any) => setSchedErr(e?.message || "Auto-schedule failed"),
   });
 
+  const completeMut = useMutation({
+    mutationFn: (jobId: number) =>
+      apiFetch(`/jobs/${jobId}/complete`, {
+        method: "POST",
+        body: JSON.stringify({ final_hours_delta: 0 }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
+      queryClient.invalidateQueries({ queryKey: ["planning"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["utilization"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+    },
+  });
+
   const openScheduleModal = (job: ToolJob) => {
     setSchedJob(job);
     setSchedMachineId(job.assigned_machine_id || "");
@@ -211,7 +228,7 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
     setAssignedMachineId("");
     setPriority("NORMAL");
     setCustomerName("");
-    setAutoScheduleOnSave(false);
+    setAutoScheduleOnSave(true);
     setScheduleStartDate(new Date().toISOString().slice(0, 10));
     setErr(null);
     setCreateOpen(true);
@@ -228,7 +245,7 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
     setAssignedMachineId(job.assigned_machine_id || "");
     setPriority(job.priority);
     setCustomerName(job.customer_name || "");
-    setAutoScheduleOnSave(false);
+    setAutoScheduleOnSave(true);
     setScheduleStartDate(new Date().toISOString().slice(0, 10));
     setErr(null);
     setCreateOpen(true);
@@ -255,18 +272,28 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
       }),
       columnHelper.accessor("completed_hours", {
         header: "Done (h)",
-        cell: (info) => <span className="tabular-nums">{info.getValue()}</span>,
+        cell: ({ row }) => (
+          <div className="tabular-nums">
+            <span>{row.original.completed_hours}</span>
+            {row.original.is_overrun && (
+              <span className="ml-1 rounded bg-red-100 px-1 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                +{row.original.overrun_hours}h over
+              </span>
+            )}
+          </div>
+        ),
       }),
       columnHelper.accessor("remaining_hours", {
         header: "Bal (h)",
         cell: (info) => <span className="tabular-nums font-semibold">{info.getValue()}</span>,
       }),
-      columnHelper.accessor("allocated_hours", {
-        header: "Alloc (h)",
-        cell: (info) => {
-          const val = info.getValue() ?? 0;
+      columnHelper.accessor("future_planned_hours", {
+        header: "Future Plan (h)",
+        cell: ({ row }) => {
+          const val = row.original.future_planned_hours ?? row.original.allocated_hours ?? 0;
+          const rem = row.original.remaining_hours ?? 0;
           return (
-            <span className={`tabular-nums font-medium ${val === 0 ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}`}>
+            <span className={`tabular-nums font-medium ${rem > 0 && val === 0 ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}`}>
               {val}
             </span>
           );
@@ -303,6 +330,16 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
               >
                 <CalendarClock className="h-3 w-3" />
                 Schedule
+              </button>
+            )}
+            {row.original.status === "PAUSED" && (
+              <button
+                type="button"
+                disabled={completeMut.isPending}
+                onClick={() => completeMut.mutate(row.original.id)}
+                className="rounded bg-teal-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                Complete
               </button>
             )}
             <button
@@ -488,7 +525,7 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
                   checked={autoScheduleOnSave}
                   onChange={(e) => setAutoScheduleOnSave(e.target.checked)}
                 />
-                Automatically distribute hours across working days
+                Automatically recalculate &amp; distribute remaining hours across working days
               </label>
               {autoScheduleOnSave && (
                 <div className="mt-2">

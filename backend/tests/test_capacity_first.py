@@ -83,7 +83,7 @@ def test_capacity_dashboard_zero_full_overload_underutilized_and_cross_month(cli
     j1 = client.post(
         "/api/v1/jobs",
         headers=planner_h,
-        json={"job_number": "CAP-J1", "serial_number": "1", "tool_name": "Full Day Tool", "required_hours": 50.0, "assigned_machine_id": m1["id"]},
+        json={"job_number": "CAP-J1", "serial_number": "1", "tool_name": "Full Day Tool", "required_hours": 50.0, "assigned_machine_id": m1["id"], "auto_schedule": False},
     ).json()
     assert client.put("/api/v1/planning/allocations", headers=planner_h, json={"machine_id": m1["id"], "job_id": j1["id"], "allocation_date": "2026-11-30", "planned_hours": 22.0}).status_code == 200
     assert client.put("/api/v1/planning/allocations", headers=planner_h, json={"machine_id": m1["id"], "job_id": j1["id"], "allocation_date": "2026-12-01", "planned_hours": 10.0}).status_code == 200
@@ -92,7 +92,7 @@ def test_capacity_dashboard_zero_full_overload_underutilized_and_cross_month(cli
     j2 = client.post(
         "/api/v1/jobs",
         headers=planner_h,
-        json={"job_number": "CAP-J2", "serial_number": "2", "tool_name": "Overload Tool", "required_hours": 40.0, "assigned_machine_id": m2["id"]},
+        json={"job_number": "CAP-J2", "serial_number": "2", "tool_name": "Overload Tool", "required_hours": 40.0, "assigned_machine_id": m2["id"], "auto_schedule": False},
     ).json()
     assert client.put(
         "/api/v1/planning/allocations",
@@ -153,7 +153,7 @@ def test_new_job_capacity_checker_and_urgent_alternative_suggestion(client):
     blocker = client.post(
         "/api/v1/jobs",
         headers=planner_h,
-        json={"job_number": "BLK-1", "serial_number": "1", "tool_name": "Blocker", "required_hours": 60.0, "assigned_machine_id": m1["id"]},
+        json={"job_number": "BLK-1", "serial_number": "1", "tool_name": "Blocker", "required_hours": 60.0, "assigned_machine_id": m1["id"], "auto_schedule": False},
     ).json()
     client.put("/api/v1/planning/allocations", headers=planner_h, json={"machine_id": m1["id"], "job_id": blocker["id"], "allocation_date": "2026-11-18", "planned_hours": 22.0})
     client.put("/api/v1/planning/allocations", headers=planner_h, json={"machine_id": m1["id"], "job_id": blocker["id"], "allocation_date": "2026-11-19", "planned_hours": 22.0})

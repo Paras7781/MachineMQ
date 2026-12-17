@@ -152,6 +152,7 @@ class DailyMachineAllocation(Base, TimestampMixin):
     job_id: Mapped[int] = mapped_column(ForeignKey("tool_jobs.id", ondelete="CASCADE"), nullable=False)
     allocation_date: Mapped[date] = mapped_column(Date, nullable=False)
     planned_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     overload_approved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     overload_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)

@@ -7,7 +7,10 @@ import { AppLayout } from "../src/layouts/AppLayout";
 import { CapacityDashboardPage } from "../src/pages/CapacityDashboardPage";
 import { CapacityCalendarPage } from "../src/pages/CapacityCalendarPage";
 import { MachinesPage } from "../src/pages/MachinesPage";
+import { ProductionPlanningPage } from "../src/pages/ProductionPlanningPage";
+import { JobsPage } from "../src/pages/JobsPage";
 import { SettingsPage } from "../src/pages/SettingsPage";
+import * as apiModule from "../src/services/api";
 import { StatusBadge, PriorityBadge, ProgressBar } from "../src/components/ui/Badges";
 import { LiveTimer, formatHms } from "../src/components/ui/LiveTimer";
 
@@ -179,6 +182,106 @@ describe("MachinaIQ UI components", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(consoleError.mock.calls.some(([message]) => String(message).includes("Maximum update depth exceeded"))).toBe(false);
     consoleError.mockRestore();
+  });
+
+  it("displays overrun hours, locked cells, future planned hours, and Recalculate Schedule controls", async () => {
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string) => {
+      if (path.startsWith("/planning/monthly")) {
+        return Promise.resolve({
+          year: 2026,
+          month: 12,
+          days_in_month: 31,
+          dates: ["2026-12-17"],
+          machines: [{ id: 5, machine_code: "M1", machine_name: "okuma 1", category_name: "Finish machining" }],
+          jobs: [
+            {
+              id: 8,
+              serial_number: "1",
+              job_number: "d321",
+              tool_name: "Core Plate",
+              required_hours: 100,
+              completed_hours: 30,
+              remaining_hours: 70,
+              overrun_hours: 0,
+              is_overrun: false,
+              future_planned_hours: 70,
+              status: "PAUSED",
+              priority: "NORMAL",
+              is_urgent: false,
+              assigned_machine_id: 5,
+              assigned_machine_code: "M1",
+            },
+            {
+              id: 9,
+              serial_number: "2",
+              job_number: "d322",
+              tool_name: "Overrun Cavity",
+              required_hours: 50,
+              completed_hours: 66,
+              remaining_hours: 0,
+              overrun_hours: 16,
+              is_overrun: true,
+              future_planned_hours: 0,
+              status: "PAUSED",
+              priority: "NORMAL",
+              is_urgent: false,
+              assigned_machine_id: 5,
+              assigned_machine_code: "M1",
+            },
+          ],
+          allocations: { "8:5:2026-12-17": 22 },
+          locked_cells: ["8:5:2026-12-17"],
+          daily_summaries: [],
+        });
+      }
+      if (path.startsWith("/jobs")) {
+        return Promise.resolve({
+          items: [
+            {
+              id: 9,
+              job_number: "d322",
+              serial_number: "2",
+              tool_name: "Overrun Cavity",
+              operation_type: "General Machining",
+              required_hours: 50,
+              completed_hours: 66,
+              remaining_hours: 0,
+              future_planned_hours: 0,
+              setup_hours: 0.5,
+              progress_pct: 100,
+              is_overrun: true,
+              overrun_hours: 16,
+              assigned_machine_code: "M1",
+              compatible_machine_ids: [5],
+              priority: "NORMAL",
+              status: "PAUSED",
+              awaiting_resume: false,
+              is_urgent: false,
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ProductionPlanningPage planningYear={2026} planningMonth={12} />
+          <JobsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByRole("button", { name: /Recalculate Schedule/i })).toBeInTheDocument();
+    expect(screen.getAllByText("+16h over").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("70h")).toBeInTheDocument();
+    expect(screen.getByTitle("Locked manual allocation")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Complete" })).toBeInTheDocument();
+    spy.mockRestore();
   });
 });
 

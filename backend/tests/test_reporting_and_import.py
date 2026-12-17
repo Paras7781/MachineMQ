@@ -36,6 +36,7 @@ def test_excel_and_csv_generation_and_formula_injection_protection(client):
             "tool_name": "=CMD('calc')",
             "required_hours": 16.0,
             "assigned_machine_id": m6_id,
+            "auto_schedule": False,
         },
     )
     assert job_resp.status_code == 201

@@ -19,13 +19,14 @@ from app.models.job import (
 )
 from app.models.machine import Machine
 from app.scheduling.calculations import build_capacity_context, get_machine_monthly_summary, minutes_to_hours
-from app.scheduling.engine import auto_schedule_batch, auto_schedule_job, upsert_daily_allocation
+from app.scheduling.engine import _job_outstanding_setup_minutes, auto_schedule_batch, auto_schedule_job, rebalance_machine_schedule, upsert_daily_allocation
 from app.schemas.planning import (
     AutoScheduleRequest,
     BatchAutoScheduleRequest,
     BulkAllocationRequest,
     DailyAllocationUpsertRequest,
     QueueReorderRequest,
+    RebalanceScheduleRequest,
     SegmentRescheduleRequest,
 )
 from app.services.audit_service import record_audit
@@ -81,8 +82,24 @@ def get_monthly_planning_matrix(
         )
     ).all()
     alloc_lookup: Dict[str, float] = {}
+    locked_cells: List[str] = []
     for a in allocations:
-        alloc_lookup[f"{a.job_id}:{a.machine_id}:{a.allocation_date.isoformat()}"] = minutes_to_hours(a.planned_minutes)
+        k = f"{a.job_id}:{a.machine_id}:{a.allocation_date.isoformat()}"
+        alloc_lookup[k] = minutes_to_hours(a.planned_minutes)
+        if a.is_locked:
+            locked_cells.append(k)
+
+    from sqlalchemy import func as sa_func
+    today_dt = datetime.now(ZoneInfo(settings.COMPANY_TIMEZONE)).date()
+    job_ids = [j.id for j in jobs]
+    future_alloc_map: Dict[int, int] = {}
+    if job_ids:
+        for jid, f_mins in db.execute(
+            select(DailyMachineAllocation.job_id, sa_func.coalesce(sa_func.sum(DailyMachineAllocation.planned_minutes), 0))
+            .where(DailyMachineAllocation.job_id.in_(job_ids), DailyMachineAllocation.allocation_date >= today_dt)
+            .group_by(DailyMachineAllocation.job_id)
+        ).all():
+            future_alloc_map[int(jid)] = int(f_mins or 0)
 
     daily_machine_totals: List[Dict] = []
     cap_ctx = build_capacity_context(db, machines[0].company_id, dates[0], dates[-1], settings.COMPANY_TIMEZONE) if machines else None
@@ -128,6 +145,11 @@ def get_monthly_planning_matrix(
                 "required_hours": minutes_to_hours(j.required_minutes),
                 "completed_hours": minutes_to_hours(j.completed_minutes),
                 "remaining_hours": minutes_to_hours(j.remaining_minutes),
+                "overrun_hours": minutes_to_hours(j.overrun_minutes),
+                "is_overrun": j.is_overrun,
+                "setup_hours": minutes_to_hours(j.setup_minutes),
+                "outstanding_setup_hours": minutes_to_hours(_job_outstanding_setup_minutes(db, j)),
+                "future_planned_hours": minutes_to_hours(future_alloc_map.get(j.id, 0)),
                 "status": j.status,
                 "priority": j.priority,
                 "is_urgent": j.is_urgent,
@@ -137,6 +159,7 @@ def get_monthly_planning_matrix(
             for j in jobs
         ],
         "allocations": alloc_lookup,
+        "locked_cells": locked_cells,
         "daily_summaries": daily_machine_totals,
     }
 
@@ -154,6 +177,8 @@ def upsert_allocation_endpoint(
         allocation_date=payload.allocation_date,
         planned_hours=payload.planned_hours,
         actor=current_user,
+        is_locked=payload.is_locked,
+        auto_rebalance=payload.auto_rebalance,
         allow_overload=payload.allow_overload,
         overload_reason=payload.overload_reason,
     )
@@ -161,6 +186,7 @@ def upsert_allocation_endpoint(
         "status": "updated",
         "allocation_id": alloc.id if alloc else None,
         "planned_hours": minutes_to_hours(alloc.planned_minutes) if alloc else 0.0,
+        "is_locked": alloc.is_locked if alloc else False,
     }
 
 
@@ -179,6 +205,8 @@ def bulk_allocations(
             allocation_date=item.allocation_date,
             planned_hours=item.planned_hours,
             actor=current_user,
+            is_locked=item.is_locked,
+            auto_rebalance=False,
             allow_overload=payload.allow_overload,
             overload_reason=payload.overload_reason,
         )
@@ -233,6 +261,14 @@ def reorder_machine_queue(
         payload={"machine_id": payload.machine_id, "ordered_job_ids": payload.ordered_job_ids},
     )
     db.commit()
+    if payload.approve_reschedule:
+        rebalance_machine_schedule(
+            db,
+            machine_id=payload.machine_id,
+            actor=current_user,
+            trigger_reason="queue_reordered",
+            commit=True,
+        )
     return {"machine_id": payload.machine_id, "ordered_job_ids": payload.ordered_job_ids}
 
 
@@ -433,5 +469,43 @@ def api_auto_schedule_batch(
         preview_only=payload.preview_only,
         replace_existing=payload.replace_existing,
     )
+
+
+@router.post("/rebalance")
+def api_rebalance_schedule(
+    payload: RebalanceScheduleRequest,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    """Recalculate remaining-hours-based future allocations across active machines (respecting locked manual cells unless include_locked=True)."""
+    if payload.machine_id is not None:
+        return {
+            "machines": [
+                rebalance_machine_schedule(
+                    db,
+                    machine_id=payload.machine_id,
+                    actor=current_user,
+                    anchor_date=payload.start_date,
+                    include_locked=payload.include_locked,
+                    trigger_reason="manual_rebalance",
+                    commit=True,
+                )
+            ]
+        }
+
+    machine_ids = db.scalars(select(Machine.id).where(Machine.is_active.is_(True)).order_by(Machine.sort_order)).all()
+    results = [
+        rebalance_machine_schedule(
+            db,
+            machine_id=mid,
+            actor=current_user,
+            anchor_date=payload.start_date,
+            include_locked=payload.include_locked,
+            trigger_reason="manual_rebalance",
+            commit=True,
+        )
+        for mid in machine_ids
+    ]
+    return {"machines": results}
 
 

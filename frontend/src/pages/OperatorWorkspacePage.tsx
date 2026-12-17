@@ -82,8 +82,10 @@ export function OperatorWorkspacePage({
           body: JSON.stringify({ operator_confirmed: resumeConfirm }),
         });
       }
-      if (action.kind === "complete" && activeCard.current_job) {
-        return apiFetch(`/jobs/${activeCard.current_job.id}/complete`, {
+      if (action.kind === "complete") {
+        const targetJobId = action.jobId || activeCard.current_job?.id;
+        if (!targetJobId) return;
+        return apiFetch(`/jobs/${targetJobId}/complete`, {
           method: "POST",
           body: JSON.stringify({ final_hours_delta: Number(hoursVal) || 0 }),
         });
@@ -317,19 +319,34 @@ export function OperatorWorkspacePage({
                     Paused Job Awaiting Action
                   </div>
                   <div className="mt-1 text-base font-bold">
-                    {resumeTarget.job_number} — {resumeTarget.tool_name} ({resumeTarget.remaining_hours}h remaining)
+                    {resumeTarget.job_number} — {resumeTarget.tool_name} ({resumeTarget.remaining_hours}h remaining
+                    {resumeTarget.is_overrun ? `, +${resumeTarget.overrun_hours}h overrun` : ""})
                   </div>
-                  <button
-                    type="button"
-                    disabled={actionMut.isPending}
-                    onClick={() => {
-                      setErr(null);
-                      setModal("resume");
-                    }}
-                    className="mt-3 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Play className="h-4 w-4" /> Resume Job
-                  </button>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={actionMut.isPending}
+                      onClick={() => {
+                        setErr(null);
+                        setModal("resume");
+                      }}
+                      className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Play className="h-4 w-4" /> Resume Job
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionMut.isPending}
+                      onClick={() => {
+                        setHoursVal(0);
+                        setErr(null);
+                        setModal("complete");
+                      }}
+                      className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-5 py-3 text-sm font-bold text-white hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-4 w-4" /> Complete Job
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -497,12 +514,15 @@ export function OperatorWorkspacePage({
               </>
             )}
 
-            {modal === "complete" && activeCard.current_job && (
-              <div className="rounded bg-teal-50 p-3 text-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
-                <div><strong>Job:</strong> {activeCard.current_job.job_number} — {activeCard.current_job.tool_name}</div>
-                <div><strong>Recorded so far:</strong> {activeCard.current_job.completed_hours}h + {hoursVal}h final = {(activeCard.current_job.completed_hours + Number(hoursVal || 0)).toFixed(2)}h</div>
-              </div>
-            )}
+            {modal === "complete" && (activeCard.current_job || resumeTarget) && (() => {
+              const target = activeCard.current_job || resumeTarget!;
+              return (
+                <div className="rounded bg-teal-50 p-3 text-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
+                  <div><strong>Job:</strong> {target.job_number} — {target.tool_name}</div>
+                  <div><strong>Recorded so far:</strong> {target.completed_hours}h + {hoursVal}h final = {(target.completed_hours + Number(hoursVal || 0)).toFixed(2)}h</div>
+                </div>
+              );
+            })()}
 
             {modal === "breakdown" && (
               <div>
@@ -527,7 +547,7 @@ export function OperatorWorkspacePage({
                 onClick={() =>
                   actionMut.mutate({
                     kind: modal,
-                    jobId: modal === "resume" ? resumeTarget?.id : activeCard.current_job?.id,
+                    jobId: modal === "resume" ? resumeTarget?.id : (activeCard.current_job?.id ?? resumeTarget?.id),
                   })
                 }
                 className="rounded bg-navy-800 px-4 py-1.5 font-semibold text-white hover:bg-navy-700"

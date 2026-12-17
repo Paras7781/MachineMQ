@@ -22,10 +22,13 @@ from app.models.job import (
 from app.models.machine import Machine
 from app.scheduling.calculations import compute_remaining_minutes, hours_to_minutes, minutes_to_hours
 from app.scheduling.engine import (
+    _clear_future_job_allocations,
+    _job_outstanding_setup_minutes,
     auto_schedule_job,
     complete_job,
     insert_urgent_job,
     pause_job,
+    rebalance_machine_schedule,
     report_breakdown,
     resume_job,
     start_job,
@@ -58,7 +61,35 @@ def _format_hms(seconds: int) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d}"
 
 
-def _serialize_job(job: ToolJob, allocated_mins: int = 0) -> JobOut:
+def _job_allocation_totals(db: Session, job: ToolJob) -> tuple[int, int, int]:
+    today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
+    total_alloc = int(
+        db.scalar(
+            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+                DailyMachineAllocation.job_id == job.id
+            )
+        )
+        or 0
+    )
+    future_alloc = int(
+        db.scalar(
+            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+                DailyMachineAllocation.job_id == job.id,
+                DailyMachineAllocation.allocation_date >= today,
+            )
+        )
+        or 0
+    )
+    outstanding_setup = _job_outstanding_setup_minutes(db, job)
+    return total_alloc, future_alloc, outstanding_setup
+
+
+def _serialize_job(
+    job: ToolJob,
+    allocated_mins: int = 0,
+    future_planned_mins: int = 0,
+    outstanding_setup_mins: int = 0,
+) -> JobOut:
     pct = round((job.completed_minutes / job.required_minutes) * 100, 1) if job.required_minutes > 0 else 0.0
     return JobOut(
         id=job.id,
@@ -74,7 +105,9 @@ def _serialize_job(job: ToolJob, allocated_mins: int = 0) -> JobOut:
         completed_hours=minutes_to_hours(job.completed_minutes),
         remaining_hours=minutes_to_hours(job.remaining_minutes),
         allocated_hours=minutes_to_hours(allocated_mins),
+        future_planned_hours=minutes_to_hours(future_planned_mins),
         setup_hours=minutes_to_hours(job.setup_minutes),
+        outstanding_setup_hours=minutes_to_hours(outstanding_setup_mins),
         progress_pct=pct,
         is_overrun=job.is_overrun,
         overrun_hours=minutes_to_hours(job.overrun_minutes),
@@ -148,7 +181,9 @@ def list_jobs(
         .all()
     )
     job_ids = [j.id for j in items]
+    today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
     alloc_map: dict[int, int] = {}
+    future_map: dict[int, int] = {}
     if job_ids:
         alloc_rows = db.execute(
             select(DailyMachineAllocation.job_id, func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0))
@@ -157,8 +192,23 @@ def list_jobs(
         ).all()
         alloc_map = {int(jid): int(mins or 0) for jid, mins in alloc_rows}
 
+        future_rows = db.execute(
+            select(DailyMachineAllocation.job_id, func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0))
+            .where(DailyMachineAllocation.job_id.in_(job_ids), DailyMachineAllocation.allocation_date >= today)
+            .group_by(DailyMachineAllocation.job_id)
+        ).all()
+        future_map = {int(jid): int(mins or 0) for jid, mins in future_rows}
+
     return {
-        "items": [_serialize_job(j, alloc_map.get(j.id, 0)) for j in items],
+        "items": [
+            _serialize_job(
+                j,
+                alloc_map.get(j.id, 0),
+                future_map.get(j.id, 0),
+                _job_outstanding_setup_minutes(db, j),
+            )
+            for j in items
+        ],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -246,14 +296,13 @@ def create_job(
     db.commit()
 
     if payload.auto_schedule and payload.assigned_machine_id:
-        auto_schedule_job(
+        rebalance_machine_schedule(
             db,
-            job_id=job.id,
-            actor=current_user,
             machine_id=payload.assigned_machine_id,
-            start_date=payload.schedule_start_date,
-            preview_only=False,
-            replace_existing=True,
+            actor=current_user,
+            job_start_overrides=({job.id: payload.schedule_start_date} if payload.schedule_start_date else None),
+            trigger_reason="job_created",
+            commit=True,
         )
 
     loaded = db.scalar(
@@ -261,15 +310,8 @@ def create_job(
         .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
         .where(ToolJob.id == job.id)
     )
-    alloc_mins = int(
-        db.scalar(
-            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
-                DailyMachineAllocation.job_id == job.id
-            )
-        )
-        or 0
-    )
-    return _serialize_job(loaded, alloc_mins)
+    a_tot, a_fut, o_setup = _job_allocation_totals(db, loaded)
+    return _serialize_job(loaded, a_tot, a_fut, o_setup)
 
 
 @router.get("/{job_id}", response_model=JobOut)
@@ -285,15 +327,8 @@ def get_job(
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
-    alloc_mins = int(
-        db.scalar(
-            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
-                DailyMachineAllocation.job_id == job.id
-            )
-        )
-        or 0
-    )
-    return _serialize_job(job, alloc_mins)
+    a_tot, a_fut, o_setup = _job_allocation_totals(db, job)
+    return _serialize_job(job, a_tot, a_fut, o_setup)
 
 
 @router.patch("/{job_id}", response_model=JobOut)
@@ -310,6 +345,8 @@ def update_job(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
 
     prev = {"required_minutes": job.required_minutes, "assigned_machine_id": job.assigned_machine_id, "priority": job.priority}
+    prev_machine_id = job.assigned_machine_id
+    needs_rebalance = False
 
     if payload.tool_name is not None:
         job.tool_name = payload.tool_name
@@ -324,11 +361,21 @@ def update_job(
     if payload.operation_type is not None:
         job.operation_type = payload.operation_type
     if payload.required_hours is not None:
-        job.required_minutes = hours_to_minutes(payload.required_hours)
+        new_req = hours_to_minutes(payload.required_hours)
+        if new_req != job.required_minutes:
+            needs_rebalance = True
+        job.required_minutes = new_req
         job.remaining_minutes = compute_remaining_minutes(job.required_minutes, job.completed_minutes)
+        job.overrun_minutes = max(0, job.completed_minutes - job.required_minutes)
+        job.is_overrun = job.overrun_minutes > 0
     if payload.setup_hours is not None:
-        job.setup_minutes = hours_to_minutes(payload.setup_hours)
+        new_setup = hours_to_minutes(payload.setup_hours)
+        if new_setup != job.setup_minutes:
+            needs_rebalance = True
+        job.setup_minutes = new_setup
     if payload.priority is not None:
+        if payload.priority != job.priority:
+            needs_rebalance = True
         job.priority = payload.priority
         job.is_urgent = payload.priority == "URGENT"
     if payload.planned_start_at is not None:
@@ -348,6 +395,7 @@ def update_job(
         for m_id in set(payload.compatible_machine_ids):
             db.add(JobMachineCompatibility(job_id=job.id, machine_id=m_id))
     if "assigned_machine_id" in payload.model_fields_set and payload.assigned_machine_id != job.assigned_machine_id:
+        needs_rebalance = True
         if payload.assigned_machine_id is None:
             job.assigned_machine_id = None
             has_allocs = db.scalar(
@@ -394,31 +442,34 @@ def update_job(
     emit_realtime_event(db, event_type="job.updated", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     db.commit()
 
-    if payload.auto_schedule and job.assigned_machine_id and job.status not in ("COMPLETED", "CANCELLED"):
-        auto_schedule_job(
-            db,
-            job_id=job.id,
-            actor=current_user,
-            machine_id=job.assigned_machine_id,
-            start_date=payload.schedule_start_date,
-            preview_only=False,
-            replace_existing=True,
-        )
+    if payload.auto_schedule and (needs_rebalance or payload.schedule_start_date):
+        if job.assigned_machine_id is None or (prev_machine_id and prev_machine_id != job.assigned_machine_id):
+            _clear_future_job_allocations(db, job=job, from_date=today, include_locked=False)
+            if prev_machine_id:
+                rebalance_machine_schedule(
+                    db,
+                    machine_id=prev_machine_id,
+                    actor=current_user,
+                    trigger_reason="job_reassigned",
+                    commit=True,
+                )
+        if job.assigned_machine_id and job.status not in ("COMPLETED", "CANCELLED"):
+            rebalance_machine_schedule(
+                db,
+                machine_id=job.assigned_machine_id,
+                actor=current_user,
+                job_start_overrides=({job.id: payload.schedule_start_date} if payload.schedule_start_date else None),
+                trigger_reason="job_updated",
+                commit=True,
+            )
 
     loaded = db.scalar(
         select(ToolJob)
         .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
         .where(ToolJob.id == job.id)
     )
-    alloc_mins = int(
-        db.scalar(
-            select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
-                DailyMachineAllocation.job_id == job.id
-            )
-        )
-        or 0
-    )
-    return _serialize_job(loaded, alloc_mins)
+    a_tot, a_fut, o_setup = _job_allocation_totals(db, loaded)
+    return _serialize_job(loaded, a_tot, a_fut, o_setup)
 
 
 @router.post("/{job_id}/start")
@@ -583,6 +634,17 @@ def api_cancel_job(
     today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
     enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="job_cancelled", triggered_by_id=current_user.id)
     emit_realtime_event(db, event_type="job.cancelled", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    if job.assigned_machine_id:
+        rebalance_machine_schedule(
+            db,
+            machine_id=job.assigned_machine_id,
+            actor=current_user,
+            anchor_date=today,
+            trigger_reason="job_cancelled",
+            commit=False,
+        )
+    else:
+        _clear_future_job_allocations(db, job=job, from_date=today, include_locked=True)
     db.commit()
     return {"job_id": job.id, "status": "CANCELLED"}
 

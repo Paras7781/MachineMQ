@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CalendarClock, Search } from "lucide-react";
+import { AlertTriangle, CalendarClock, Lock, RefreshCw, Search } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
@@ -19,6 +19,11 @@ interface MonthlyMatrixResponse {
     required_hours: number;
     completed_hours: number;
     remaining_hours: number;
+    overrun_hours?: number;
+    is_overrun?: boolean;
+    setup_hours?: number;
+    outstanding_setup_hours?: number;
+    future_planned_hours?: number;
     status: string;
     priority: string;
     is_urgent: boolean;
@@ -26,6 +31,7 @@ interface MonthlyMatrixResponse {
     assigned_machine_code: string | null;
   }>;
   allocations: Record<string, number>;
+  locked_cells?: string[];
   daily_summaries: Array<{
     date: string;
     machine_id: number;
@@ -60,7 +66,9 @@ export function ProductionPlanningPage({
     machineCode: string;
     date: string;
     hours: number;
+    isLocked: boolean;
   } | null>(null);
+  const [autoRebalance, setAutoRebalance] = useState(true);
   const [allowOverload, setAllowOverload] = useState(false);
   const [overloadReason, setOverloadReason] = useState("");
   const [cellErr, setCellErr] = useState<string | null>(null);
@@ -92,6 +100,8 @@ export function ProductionPlanningPage({
           job_id: editCell!.jobId,
           allocation_date: editCell!.date,
           planned_hours: Number(editCell!.hours),
+          is_locked: editCell!.isLocked,
+          auto_rebalance: autoRebalance,
           allow_overload: allowOverload,
           overload_reason: allowOverload ? overloadReason : null,
         }),
@@ -109,6 +119,25 @@ export function ProductionPlanningPage({
       queryClient.invalidateQueries({ queryKey: ["reports-status"] });
     },
     onError: (e: any) => setCellErr(e?.message || "Failed to update allocation"),
+  });
+
+  const rebalanceMut = useMutation({
+    mutationFn: () =>
+      apiFetch<any>("/planning/rebalance", {
+        method: "POST",
+        body: JSON.stringify({ include_locked: false }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["planning"] });
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["gantt"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-calendar"] });
+      queryClient.invalidateQueries({ queryKey: ["utilization"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+    },
   });
 
   const batchMut = useMutation({
@@ -165,17 +194,27 @@ export function ProductionPlanningPage({
             Click any date × machine cell to edit planned machining hours. Holidays and capacity overloads are highlighted automatically.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setBatchPreview(null);
-            setBatchErr(null);
-            setBatchOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700"
-        >
-          <CalendarClock className="h-3.5 w-3.5" /> Auto-Schedule Jobs
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={rebalanceMut.isPending}
+            onClick={() => rebalanceMut.mutate()}
+            className="inline-flex items-center gap-1.5 rounded border border-navy-700 bg-white px-3 py-1.5 text-xs font-semibold text-navy-800 hover:bg-navy-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${rebalanceMut.isPending ? "animate-spin" : ""}`} /> Recalculate Schedule
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBatchPreview(null);
+              setBatchErr(null);
+              setBatchOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded bg-navy-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-700"
+          >
+            <CalendarClock className="h-3.5 w-3.5" /> Auto-Schedule Jobs
+          </button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -231,6 +270,7 @@ export function ProductionPlanningPage({
               <th rowSpan={2} className="sticky left-[324px] z-30 min-w-[58px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Bal</th>
               <th rowSpan={2} className="border border-navy-800 bg-navy-950 px-2 py-2">Status</th>
               <th rowSpan={2} className="border border-navy-800 bg-navy-950 px-2 py-2">Machine</th>
+              <th rowSpan={2} className="border border-navy-800 bg-navy-950 px-2 py-2 text-right">Future Plan</th>
               {matrix.dates.map((d) => {
                 const isSun = new Date(d + "T00:00:00").getDay() === 0;
                 return (
@@ -281,7 +321,12 @@ export function ProductionPlanningPage({
                   {job.required_hours}
                 </td>
                 <td className="sticky left-[266px] z-10 border border-slate-200 bg-white px-2 py-1.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900">
-                  {job.completed_hours}
+                  <div>{job.completed_hours}</div>
+                  {job.is_overrun && (
+                    <div className="text-[10px] font-semibold text-red-600 dark:text-red-400">
+                      +{job.overrun_hours}h over
+                    </div>
+                  )}
                 </td>
                 <td className="sticky left-[324px] z-10 border border-slate-200 bg-white px-2 py-1.5 text-right font-semibold tabular-nums dark:border-slate-700 dark:bg-slate-900">
                   {job.remaining_hours}
@@ -292,16 +337,23 @@ export function ProductionPlanningPage({
                 <td className="border border-slate-200 px-2 py-1.5 text-center font-mono dark:border-slate-700">
                   {job.assigned_machine_code || "-"}
                 </td>
+                <td className="border border-slate-200 px-2 py-1.5 text-right tabular-nums dark:border-slate-700">
+                  {job.future_planned_hours ?? 0}h
+                </td>
                 {matrix.dates.map((d) =>
                   matrix.machines.map((m) => {
                     const key = `${job.id}:${m.id}:${d}`;
                     const val = matrix.allocations[key] || 0;
+                    const isLocked = Array.isArray(matrix.locked_cells)
+                      ? matrix.locked_cells.includes(key)
+                      : Boolean((matrix.locked_cells as any)?.[key]);
                     const ds = summaryLookup[`${d}:${m.id}`];
                     return (
                       <td
                         key={key}
                         onClick={() => {
                           setCellErr(null);
+                          setAutoRebalance(true);
                           setEditCell({
                             jobId: job.id,
                             jobNumber: job.job_number,
@@ -310,13 +362,22 @@ export function ProductionPlanningPage({
                             machineCode: m.machine_code,
                             date: d,
                             hours: val,
+                            isLocked: val > 0 ? isLocked : true,
                           });
                         }}
+                        title={isLocked ? "Locked manual allocation" : undefined}
                         className={`cursor-pointer border border-slate-200 px-1 py-1.5 text-right tabular-nums hover:bg-blue-100/70 dark:border-slate-700 dark:hover:bg-navy-800 ${ds?.is_holiday && val === 0 ? "bg-amber-50/70 dark:bg-amber-950/30" : ""} ${
-                          val > 0 ? "bg-blue-50 font-semibold text-navy-900 dark:bg-navy-900/60 dark:text-blue-200" : ""
+                          isLocked
+                            ? "bg-amber-100/80 font-bold text-amber-950 dark:bg-amber-950/60 dark:text-amber-200"
+                            : val > 0
+                              ? "bg-blue-50 font-semibold text-navy-900 dark:bg-navy-900/60 dark:text-blue-200"
+                              : ""
                         }`}
                       >
-                        {val > 0 ? val : ""}
+                        <span className="inline-flex items-center justify-end gap-0.5">
+                          {isLocked && val > 0 && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-700 dark:text-amber-300" />}
+                          {val > 0 ? val : ""}
+                        </span>
                       </td>
                     );
                   })
@@ -333,7 +394,7 @@ export function ProductionPlanningPage({
               { label: "Capacity Status", key: "capacity_status" },
             ].map((rowDef) => (
               <tr key={rowDef.key} className="bg-slate-100 font-semibold dark:bg-slate-800">
-                <td colSpan={7} className="sticky left-0 z-10 border border-slate-300 bg-slate-100 px-3 py-1.5 text-right dark:border-slate-700 dark:bg-slate-800">
+                <td colSpan={8} className="sticky left-0 z-10 border border-slate-300 bg-slate-100 px-3 py-1.5 text-right dark:border-slate-700 dark:bg-slate-800">
                   {rowDef.label}
                 </td>
                 {matrix.dates.map((d) =>
@@ -391,6 +452,25 @@ export function ProductionPlanningPage({
                 onChange={(e) => setEditCell({ ...editCell, hours: Number(e.target.value) })}
                 className="w-full rounded border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
               />
+            </div>
+
+            <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+              <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={editCell.isLocked}
+                  onChange={(e) => setEditCell({ ...editCell, isLocked: e.target.checked })}
+                />
+                Lock Manual Cell (preserve when automatic rescheduling runs)
+              </label>
+              <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={autoRebalance}
+                  onChange={(e) => setAutoRebalance(e.target.checked)}
+                />
+                Recalculate remaining unlocked working days automatically
+              </label>
             </div>
 
             <div className="space-y-2 rounded border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-800 dark:bg-amber-950/30">

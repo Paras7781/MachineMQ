@@ -13,6 +13,7 @@ from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.job import JobExecutionSession, MachineJobQueue, ToolJob
 from app.models.machine import Machine, MachineCapability, MachineCategory
 from app.scheduling.calculations import get_machine_day_summary, hours_to_minutes, minutes_to_hours
+from app.scheduling.engine import rebalance_machine_schedule
 from app.schemas.machine import MachineCategoryCreate, MachineCreate, MachineOut, MachineUpdate
 from app.services.audit_service import record_audit
 from app.services.realtime_service import emit_realtime_event
@@ -281,6 +282,15 @@ def update_machine(
         },
     )
     today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
+    if payload.daily_available_hours is not None or payload.is_active is not None:
+        rebalance_machine_schedule(
+            db,
+            machine_id=m.id,
+            actor=current_user,
+            anchor_date=today,
+            trigger_reason="machine_updated",
+            commit=False,
+        )
     enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="machine_updated", triggered_by_id=current_user.id)
     emit_realtime_event(db, event_type="machine.updated", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
     db.commit()

@@ -22,7 +22,7 @@ class JobCreate(BaseModel):
     delivery_deadline: Optional[datetime] = None
     assigned_operator_id: Optional[int] = None
     notes: Optional[str] = None
-    auto_schedule: bool = False
+    auto_schedule: bool = True
     schedule_start_date: Optional[date] = None
 
     @field_validator("job_number", "serial_number", "tool_name")
@@ -59,7 +59,7 @@ class JobUpdate(BaseModel):
     delivery_deadline: Optional[datetime] = None
     assigned_operator_id: Optional[int] = None
     notes: Optional[str] = None
-    auto_schedule: bool = False
+    auto_schedule: bool = True
     schedule_start_date: Optional[date] = None
 
     @field_validator("tool_name", "tool_number", "description", "customer_name", "project_name", "notes")
@@ -85,7 +85,9 @@ class JobOut(BaseModel):
     completed_hours: float
     remaining_hours: float
     allocated_hours: float = 0.0
+    future_planned_hours: float = 0.0
     setup_hours: float
+    outstanding_setup_hours: float = 0.0
     progress_pct: float
     is_overrun: bool
     overrun_hours: float

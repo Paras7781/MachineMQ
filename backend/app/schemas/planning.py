@@ -8,6 +8,8 @@ class DailyAllocationUpsertRequest(BaseModel):
     job_id: int
     allocation_date: date
     planned_hours: float = Field(..., ge=0, le=24)
+    is_locked: bool = True
+    auto_rebalance: bool = True
     allow_overload: bool = False
     overload_reason: Optional[str] = None
 
@@ -17,6 +19,7 @@ class BulkAllocationItem(BaseModel):
     job_id: int
     allocation_date: date
     planned_hours: float = Field(..., ge=0, le=24)
+    is_locked: bool = True
 
 
 class BulkAllocationRequest(BaseModel):
@@ -89,5 +92,12 @@ class BatchAutoScheduleRequest(BaseModel):
     start_date: Optional[date] = None
     preview_only: bool = True
     replace_existing: bool = True
+
+
+class RebalanceScheduleRequest(BaseModel):
+    machine_id: Optional[int] = None
+    start_date: Optional[date] = None
+    include_locked: bool = False
+
 
 

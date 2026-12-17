@@ -28,7 +28,7 @@ from app.scheduling.calculations import (
     minutes_to_hours,
 )
 from app.scheduling.capacity_checker import evaluate_new_job_capacity
-from app.scheduling.engine import upsert_daily_allocation
+from app.scheduling.engine import rebalance_machine_schedule, upsert_daily_allocation
 from app.services.audit_service import record_audit
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
@@ -482,16 +482,27 @@ def accept_and_schedule_checked_job(
     db.commit()
 
     # Commit confirmed daily allocations using existing validated scheduling service
-    for alloc in payload.allocations:
-        upsert_daily_allocation(
+    if payload.allocations:
+        for alloc in payload.allocations:
+            upsert_daily_allocation(
+                db,
+                machine_id=machine.id,
+                job_id=job.id,
+                allocation_date=alloc.allocation_date,
+                planned_hours=alloc.hours,
+                actor=current_user,
+                allow_overload=payload.allow_overload,
+                overload_reason=payload.overload_reason,
+                is_locked=False,
+                auto_rebalance=False,
+            )
+    else:
+        rebalance_machine_schedule(
             db,
             machine_id=machine.id,
-            job_id=job.id,
-            allocation_date=alloc.allocation_date,
-            planned_hours=alloc.hours,
             actor=current_user,
-            allow_overload=payload.allow_overload,
-            overload_reason=payload.overload_reason,
+            anchor_date=now_dt.date(),
+            trigger_reason="capacity_checker_accept",
         )
 
     return {
