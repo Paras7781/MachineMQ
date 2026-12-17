@@ -1,20 +1,16 @@
 # MachinaIQ Production Readiness Report
 
-**Audit Date:** 2026-12-17  
-**Deployed Commit:** `28a350e` (`https://machinemq.onrender.com`)  
-**Verdict:** **CLOUD STAGING VERIFIED — CONDITIONALLY READY**
+**Handover Date:** 2026-12-17  
+**Live Deployment:** `https://machinemq.onrender.com` (`commit acfb0e0`)  
+**Repository:** `https://github.com/Paras7781/MachineMQ.git` (`main`)  
+**Final Verdict:** **CONDITIONAL / CLOUD STAGING VERIFIED — NOT READY FOR UNPROTECTED CONFIDENTIAL PRODUCTION**
 
-## Verified Production-Grade Capabilities Live on Render + Neon
-1. **Shared 17-Page Website Without Authentication Overhead:** All `17/17` routes verified live in Playwright Chrome with `0` console errors and `0` HTTP `5xx` responses; mobile (`390×844`) overflow check passed.
-2. **Accurate Capacity Engine & Automatic Date-Wise Scheduling (`28a350e`):**
-   - `JOB-001` (`100h`, `CNC-01 22h/d`, start `2026-12-17`, Sun `Dec 20` off) automatically allocates `22, 22, 22, 0, 22, 12h` ending `2026-12-22`.
-   - Live December 2026 shop metrics (`CNC-01..03`): `1,620h` net, `450h` allocated, `1,170h` unallocated, `27.78%` planned utilization.
-   - Overlapping breakdown (`08:00–12:00`) + maintenance (`10:00–14:00`) deduplicated cleanly to `6.0h` union (`16.0h` net on `22h/d` machine).
-3. **Urgent Interruption & Multi-Browser SSE Sync:** Live two-browser synchronization verified (`Start Job`, refresh preservation, `100h->30h` progress + `15h` urgent completion + resume/complete `= 115h`).
-4. **Dynamic Excel & CSV Reporting:** Downloaded real `.xlsx` (`15,046 B`), Flattened `.csv`, and Utilization `.csv` from live Render endpoints and verified exact machine/job/utilization contents.
-5. **Automated Suites (Post-Fix):** Backend Pytest `31 passed`, Frontend `tsc -b && vite build` clean (`4.33s`), Frontend Vitest `7 passed` (`3.89s`), Local E2E Playwright `PASS`, Scale benchmark `50M/1000J <= 540ms`.
+## Verified Production Functionality
+1. **33/33 Backend Pytest Passed + 7/7 Frontend Vitest Passed + Clean Production Vite Build (`7.28s`).**
+2. **Concurrent Safety & Ephemeral Restart Recovery Verified Live (`acfb0e0`):** Concurrent report generation (`2` parallel requests -> `200 COMPLETED`, no CRC-32 errors), `IntegrityError -> 409` execution lock race guard, and instant DB `content_bytes` report recovery after container restart (`15,605 B`).
+3. **Capacity, Scheduling & Multi-Browser Live Sync Verified:** Section 9 Dec 17–22 schedule (`1620h / 450h / 1170h / 27.78%`), cross-month setup (`Dec 30 -> Jan 1`), urgent pause/resume (`50+5=55h` & `100+15=115h`), Dec 28 downtime union (`16.0h` net), 2-browser SSE live timer sync, valid dry-run & duplicate import guard, and `17/17` routes HTTP 200.
 
-## Remaining Items Required Before Full Confidential Company Use
-1. **Execute Live Neon `pg_dump` / `pg_restore` Drill** on a non-production branch (`NOT VERIFIED` locally).
-2. **Company Access Control Sign-Off:** Publicly reachable unauthenticated URL is not suitable for confidential company data without an approved protection mechanism (reverse proxy auth, IP allowlist, or auth layer).
-3. **Clean Test Data on Neon** using the SQL scripts in Section I of [FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md).
+## Remaining Prerequisites Before Full Company Cutover
+1. **Create `pg_dump` Backup & Verify Restore** on an isolated Neon test branch (`BLOCKED` locally: `pg_dump`/`pg_restore` unavailable & Neon credentials held securely by owner).
+2. **Execute Transactional Neon Cleanup SQL** (after backup) and verify live empty-DB state (`0 machines`, `0 jobs`, `N/A` utilization).
+3. **Enable Company-Wide Access Protection** (Cloudflare Access / IP Allowlist / Proxy Basic Auth) before storing confidential schedules on the public Render URL.

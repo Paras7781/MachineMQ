@@ -33,79 +33,154 @@ MODULE_RANGES = [
     (301, 315, "Deployment & Backup"),
 ]
 
-# TC-011..TC-038 cover removed individual authentication, user accounts, and RBAC roles.
+# TC-011..TC-038 cover intentionally removed individual authentication, user accounts, and RBAC roles.
 NOT_APPLICABLE_CASES = {
     case_id: (
         "Individual authentication, user accounts, login/logout, and role-based permissions were intentionally removed "
         "so every employee accesses the same unauthenticated shared workspace directly. Input validation, SQLi protection, "
-        "and upload extension validation are verified in backend/tests/test_security.py and live production checks."
+        "and upload extension validation are covered in Additional Cases (test_security.py and live upload checks)."
     )
     for case_id in range(11, 39)
 }
 
-# Only backup/restore (pg_dump/pg_restore) and local Docker CLI remain blocked locally;
-# Live Neon PostgreSQL, Render Docker runtime, and live multi-browser checks passed on https://machinemq.onrender.com!
+# UI TC-253..TC-270 are kept NOT RUN so page rendering/loading is NOT classified as exhaustive UI permutation coverage.
+NOT_RUN_CASES = {
+    case_id: (
+        "Granular legacy UI interaction permutations (exhaustive keyboard tab order, multi-column sort combinations, "
+        "and all filter reset permutations across 17 pages) not individually automated; page rendering + key forms passed."
+    )
+    for case_id in range(253, 271)
+}
+
 BLOCKED_CASES = {
     **{
-        case_id: "Backup/restore drill (pg_dump/pg_restore) against a Neon branch remains UNEXECUTED/BLOCKED locally (pg_dump/pg_restore binaries unavailable on host)."
+        case_id: (
+            "PostgreSQL pg_dump backup, isolated Neon test branch pg_restore, and post-cleanup live Neon empty-state check "
+            "BLOCKED locally (pg_dump/pg_restore/psql binaries unavailable and Neon DATABASE_URL kept outside local workspace)."
+        )
         for case_id in range(306, 313)
     },
-    315: "Formal company UAT and access-control sign-off on public Render URL awaiting company stakeholder approval.",
+    315: "Formal company UAT and access-protection policy sign-off for public unauthenticated URL awaiting company stakeholder decision.",
 }
 
-# Cases directly traced to executed automated + live production checks can be marked PASS accurately in addition to the Executed Automated Matrix
 VERIFIED_RANGE_CASES = {
-    **{cid: ("PASS", "Empty DB startup, health/ready HTTP 200, standalone boot verified in test_standalone_dynamic.py & live Render.") for cid in range(1, 11)},
-    **{cid: ("PASS", "Machine CRUD, 0-24h validation, whitespace trimming, deactivation verified in test_capacity_first.py, MachinesPage Vitest, and live Render.") for cid in range(39, 51)},
-    **{cid: ("PASS", "Tool job CRUD, PENDING until scheduled, edit, overrun, completion, cancellation verified in test_scheduling_and_acceptance.py & live Render.") for cid in range(51, 66)},
-    **{cid: ("PASS", "Auto-schedule (Dec 17-22 exact 22,22,22,0,22,12h), manual cell edits, overload 409 guard, Gantt verified in pytest & live Render.") for cid in range(66, 86)},
-    **{cid: ("PASS", "Server-authoritative LiveTimer HH:MM:SS, browser refresh preservation, backend restart recovery verified in E2E & live Render.") for cid in range(86, 111)},
+    **{cid: ("PASS", "Empty DB startup, migrations, /api/health & /api/ready 200, standalone boot verified in pytest & live Render.") for cid in range(1, 11)},
+    **{cid: ("PASS", "Machine CRUD, 0-24h validation, inline UI error, whitespace trim, deactivation retaining history verified in pytest, Vitest & live Render.") for cid in range(39, 51)},
+    **{cid: ("PASS", "Tool job CRUD, PENDING until allocated, setup hours, completion, overrun, cancellation verified in pytest & live Render.") for cid in range(51, 66)},
+    **{cid: ("PASS", "Auto-schedule Dec 17-22 (22,22,22,0,22,12h), cross-month Dec 30->Jan 1, manual edits, 409 overload guard verified in pytest & live Render.") for cid in range(66, 86)},
+    **{cid: ("PASS", "Server-authoritative LiveTimer HH:MM:SS, pause safe-stop, resume, refresh, backend restart recovery, concurrent 409 start guard verified.") for cid in range(86, 111)},
     **{cid: ("PASS", "3-machine urgent scenario (50+5=55h), live Neon (100+15=115h), downstream allocation rebalance verified in pytest & live Render.") for cid in range(111, 136)},
-    **{cid: ("PASS", "Breakdown & maintenance union deduplication (16h net on Dec 28) verified in test_capacity_first.py & live Render.") for cid in range(136, 151)},
-    **{cid: ("PASS", "Audited manual hour corrections requiring mandatory reason verified in test_scheduling_and_acceptance.py.") for cid in range(151, 161)},
-    **{cid: ("PASS", "Two-browser live SSE sync + Capacity Dashboard (1620h/450h/27.78%) verified on local E2E & live Render.") for cid in range(161, 176)},
-    **{cid: ("PASS", "Optional workbook dry-run, formula rejection, invalid .txt upload HTTP 400 rejection verified in pytest & live Render.") for cid in range(176, 196)},
-    **{cid: ("PASS", "Dynamic XLSX, Flattened CSV, Multi-Row CSV, Utilization CSV, DB content_bytes recovery verified in pytest & live Render.") for cid in range(196, 231)},
-    **{cid: ("PASS", "Machine & Category Utilization (16.84%, 27.78%, 41.15%, 27.78% overall) verified in pytest & live Render.") for cid in range(231, 241)},
-    **{cid: ("PASS", "All 17 routes rendered with 0 console/5xx errors, dark mode toggle & 390x844 mobile layout verified live on Render.") for cid in range(241, 271)},
-    **{cid: ("PASS", "Schema constraints, rollback, partial unique active session index & live Neon PostgreSQL queries verified in pytest & live Render.") for cid in range(271, 286)},
-    **{cid: ("PASS", "5M/20M/50M local scale benchmarks (<=540ms) + Render Free 200ms endpoints & ephemeral report DB recovery verified.") for cid in range(286, 301)},
-    **{cid: ("PASS", "Live Render Free Docker runtime + HTTPS TLS + Neon Singapore DB `/api/ready` verified on https://machinemq.onrender.com.") for cid in (301, 302, 303, 304, 305, 313, 314)},
+    **{cid: ("PASS", "Breakdown & maintenance union merge (Dec 28 4h+4h=6h -> 16h net), active job pause on breakdown, resolve downtime verified.") for cid in range(136, 151)},
+    **{cid: ("PASS", "Audited manual hour corrections requiring mandatory reason & negative delta guard verified in pytest.") for cid in range(151, 161)},
+    **{cid: ("PASS", "Capacity Dashboard (1620h/450h/27.78%), Capacity Checker & 2-browser live SSE sync verified in local E2E & live Render.") for cid in range(161, 176)},
+    **{cid: ("PASS", "Optional workbook dry-run/commit, partial progress->PAUSED, update_existing=False duplicate guard, .txt HTTP 400 verified.") for cid in range(176, 196)},
+    **{cid: ("PASS", "Dynamic XLSX + CSV profiles, formula injection escape, DB content_bytes restart recovery & concurrent CRC fix verified live.") for cid in range(196, 231)},
+    **{cid: ("PASS", "Machine & Category Utilization (16.84%, 27.78%, 41.15%, N/A on zero capacity) verified in pytest & live Render.") for cid in range(231, 241)},
+    **{cid: ("PASS", "Verified key UI workflows: 17-route no-auth layout, empty onboarding CTA, inline validation, Auto-Schedule modal, Batch modal, LiveTimer, Checker, Reports downloads, Settings, dark mode & 390px mobile.") for cid in range(241, 253)},
+    **{cid: ("PASS", "Schema constraints, rollback, concurrent start 200/409 guard & live Neon persistence across acfb0e0 restart verified.") for cid in range(271, 286)},
+    **{cid: ("PASS", "5M/20M/50M local scale benchmarks (<=540ms, 4.29MB) + Render restart DB recovery & warm latency 120-215ms verified.") for cid in range(286, 301)},
+    **{cid: ("PASS", "Multi-stage Docker deploy on Render, /api/health, /api/ready Neon connected, HTTPS TLS, post-restart report DB recovery verified.") for cid in (301, 302, 303, 304, 305, 313, 314)},
 }
 
-REQUIREMENTS_TRACEABILITY_MATRIX = [
-    ("REQ-01", "Zero individual auth/roles; identical 17-page UI & shared DB for all users", "Auth/RBAC routes removed; AppLayout & AppRoutes serve all 17 routes directly", "frontend/src/App.tsx, frontend/src/layouts/AppLayout.tsx, backend/app/core/security.py", "PYTEST-24, PYTEST-31, LIVE-17PAGES", "All 17 pages open directly; /users redirects to /; /auth/login 404", "17/17 routes opened cleanly on live Render with 0 console/5xx errors; RBAC text removed from UI pages", "PASS", "Fixed leftover RBAC UI text"),
-    ("REQ-02", "Standalone empty DB startup without reference Excel file", "ensure_system_baseline initializes company & settings only (0 machines/jobs)", "backend/app/services/bootstrap_service.py", "PYTEST-26, E2E-EMPTY", "0 machines, 0 jobs, Utilization N/A, Add Machine CTA shown", "Verified in empty DB test, E2E empty onboarding & Vitest empty dashboard", "PASS", "None"),
-    ("REQ-03", "Machine master CRUD, 0-24h validation, trimming & deactivation", "Strip whitespace in schema/UI; inline validation error on Save Machine", "backend/app/schemas/machine.py, frontend/src/pages/MachinesPage.tsx", "VITEST-05, LIVE-VAL", "Invalid/empty hours show explicit inline message; tabs trimmed", "Live Render showed 'Daily Available Hours is required' inline without silent disabled button", "PASS", "Fixed MachinesPage button & schema trimming"),
-    ("REQ-04", "Accurate capacity formulas & overlapping downtime deduplication", "Interval union merging + minute integer math + zero-div guard", "backend/app/scheduling/calculations.py", "PYTEST-01, PYTEST-02, PYTEST-07, LIVE-DT", "Gross/Net/Unallocated/Utilization exact; Dec 28 4h+4h overlap = 6h (16h net)", "Verified on live Neon CNC-QA Dec 28 (16.0h net) & local A-F tests", "PASS", "None"),
-    ("REQ-05", "Job status semantics & automatic date-wise scheduling engine", "PENDING on assign until allocated; auto_schedule_job & batch API + UI preview/confirm", "backend/app/scheduling/engine.py, backend/app/api/v1/jobs.py, frontend/src/pages/JobsPage.tsx", "PYTEST-25, LIVE-SEC9", "JOB-001 100h Dec 17-22 -> 22,22,22,0,22,12h; totals 1620h/450h/1170h/27.78%", "Exact match verified via live Render UI + Neon API across CNC-01..03", "PASS", "Implemented auto-schedule engine & status fix"),
-    ("REQ-06", "Capacity Checker feasibility, shortage warnings & compatible suggestions", "Evaluates net free slots without saving until user confirms", "backend/app/scheduling/capacity_checker.py, frontend/src/pages/CapacityCheckerPage.tsx", "PYTEST-03, LIVE-CHK", "Feasible 40h -> True; Overload 600h -> False + shortage hours", "Verified on live Render API & UI", "PASS", "None"),
-    ("REQ-07", "Production Planning matrix, Gantt & 409 overload guard", "Monthly grid editing + Batch Auto-Schedule + Gantt drag preview", "frontend/src/pages/ProductionPlanningPage.tsx, backend/app/api/v1/planning.py", "PYTEST-23, PYTEST-04, E2E", "Daily overload rejected 409 unless reason given; Gantt synced", "Passed all pytest + live Render route checks", "PASS", "Fixed 409 vs 400 check precedence in engine"),
-    ("REQ-08", "Server-authoritative LiveTimer HH:MM:SS + SSE multi-browser sync", "UTC session timestamps + SSE broker on post-commit", "backend/app/services/realtime_service.py, frontend/src/components/ui/LiveTimer.tsx", "PYTEST-13, PYTEST-14, E2E, LIVE-SSE", "Two browsers sync start/pause without reload; refresh/restart preserves timer", "Verified on local E2E restart AND 2-browser live Render test", "PASS", "None"),
-    ("REQ-09", "Urgent job safe interruption, allocation rebalance & resume", "Pause running job with safe-stop, place urgent job & rebalance displaced allocations", "backend/app/scheduling/engine.py, frontend/src/components/ui/UrgentInsertModal.tsx", "PYTEST-08, PYTEST-19, PYTEST-25, LIVE-URG", "100h->30h + 15h urgent -> 100+15=115h; 50+5=55h; no lost progress", "Verified both locally (50+5) and on live Neon (100+15=115h)", "PASS", "Added urgent allocation rebalancing"),
-    ("REQ-10", "Dynamic Excel & CSV generation persisted in PostgreSQL", "OpenPyXL XLSX + CSV (Flattened, Multi-Row, Util) stored in content_bytes", "backend/app/reporting/, backend/app/services/report_queue_service.py", "PYTEST-10, PYTEST-15, LIVE-REP", "Real .xlsx (15KB) & .csv files contain CNC-01..03 / Test Tool A..C / 27.78%", "Downloaded & parsed live XLSX & CSV files from Render successfully", "PASS", "None"),
-    ("REQ-11", "Optional Excel import validation without corrupting data", "Dry-run preview + .xlsx extension + formula-error guard", "backend/app/importing/excel_importer.py", "PYTEST-17, PYTEST-28, LIVE-IMP", ".txt rejected HTTP 400; formula errors blocked cleanly", "Live POST bad.txt returned HTTP 400; pytest dry-run passed", "PASS", "None"),
-    ("REQ-12", "Scale, security & Render/Neon cloud deployment", "Multi-stage Dockerfile + Render Free + Neon PostgreSQL pool", "Dockerfile, render.yaml, backend/app/core/database.py", "BENCH, LIVE-HEALTH, LIVE-MOBILE", "Dashboard <250ms live; 50M/1000J <550ms local; mobile width clean", "Live /api/health 162.8ms, /api/ready 160ms; pg_dump drill still unexecuted", "PARTIAL", "Live pg_dump/pg_restore drill + access control decision pending"),
+# Exact itemized Additional Test Cases (57 total beyond original 315)
+ADDITIONAL_TEST_CASES = [
+    *[
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes after final edit acfb0e0", "PASSED (33 passed total in 114.53s)", f"backend/tests/{mod}", "PASS")
+        for i, (mod, name) in enumerate(
+            [
+                ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
+                ("test_capacity_first.py", "test_capacity_dashboard_zero_full_overload_underutilized_and_cross_month"),
+                ("test_capacity_first.py", "test_new_job_capacity_checker_and_urgent_alternative_suggestion"),
+                ("test_dashboard_and_resilience.py", "test_dashboard_utilization_gantt_audit_and_notifications"),
+                ("test_dashboard_and_resilience.py", "test_operator_can_access_dashboard_and_operator_workspace"),
+                ("test_dashboard_and_resilience.py", "test_report_failure_preserves_previous_valid_report"),
+                ("test_final_acceptance_matrix.py", "test_mandatory_capacity_tests_a_to_f"),
+                ("test_final_acceptance_matrix.py", "test_mandatory_3_machine_urgent_scenario_xyz"),
+                ("test_free_tier_and_db_audit.py", "test_db_schema_constraints_indexes_and_rollback"),
+                ("test_free_tier_and_db_audit.py", "test_ephemeral_disk_report_recovery_and_interrupted_worker_resume"),
+                ("test_free_tier_and_db_audit.py", "test_year_boundary_decimal_hours_cancelled_job_and_spa_routing"),
+                ("test_free_tier_and_db_audit.py", "test_free_tier_scale_timing_up_to_50_machines_and_1000_jobs"),
+                ("test_realtime_broker.py", "test_publish_from_worker_thread_wakes_subscriber_event_loop"),
+                ("test_realtime_broker.py", "test_job_event_reaches_subscriber_after_database_commit"),
+                ("test_reporting_and_import.py", "test_excel_and_csv_generation_and_formula_injection_protection"),
+                ("test_reporting_and_import.py", "test_stale_report_is_not_downloadable_while_new_revision_is_running"),
+                ("test_reporting_and_import.py", "test_excel_import_dry_run_formula_errors_and_safe_status"),
+                ("test_reporting_and_import.py", "test_import_actual_company_workbook_and_automatic_report_regeneration"),
+                ("test_reporting_and_import.py", "test_import_duplicate_prevention_and_concurrent_report_safety"),
+                ("test_scheduling_and_acceptance.py", "test_mandatory_acceptance_scenario_pause_urgent_resume"),
+                ("test_scheduling_and_acceptance.py", "test_prevent_two_running_jobs_and_db_constraint"),
+                ("test_scheduling_and_acceptance.py", "test_nested_urgent_interruption_and_breakdown"),
+                ("test_scheduling_and_acceptance.py", "test_overrun_preservation_and_authorized_correction"),
+                ("test_scheduling_and_acceptance.py", "test_compatibility_overload_holidays_leap_year_and_rbac"),
+                ("test_scheduling_and_acceptance.py", "test_section9_auto_scheduling_status_semantics_and_urgent_rebalance"),
+                ("test_scheduling_and_acceptance.py", "test_cross_month_setup_hours_and_concurrent_execution"),
+                ("test_security.py", "test_obsolete_auth_routes_removed_and_direct_workspace_open"),
+                ("test_security.py", "test_input_validation_sql_injection_upload_and_production_settings"),
+                ("test_standalone_dynamic.py", "test_completely_empty_database_and_no_excel_workbook"),
+                ("test_standalone_dynamic.py", "test_shift_creation_and_machine_assignment_drive_capacity"),
+                ("test_standalone_dynamic.py", "test_optional_excel_import_does_not_assume_machine_capacity"),
+                ("test_standalone_dynamic.py", "test_dynamic_scaling_1_5_20_machines_different_hours_months_and_urgent"),
+                ("test_unified_company_wide.py", "test_unified_unauthenticated_shared_workspace_across_clients"),
+            ],
+            1,
+        )
+    ],
+    *[
+        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (7 passed in 573ms)", "frontend/tests/app.test.tsx", "PASS")
+        for i, desc in enumerate(
+            [
+                "Unified AppLayout with all 17 routes & zero auth/user-role links",
+                "StatusBadge, PriorityBadge & ProgressBar rendering",
+                "LiveTimer HH:MM:SS server-authoritative calculation",
+                "CapacityDashboardPage empty DB onboarding + Add Machine CTA",
+                "MachinesPage inline validation on blank Daily Available Hours",
+                "CapacityCalendarPage blank shift form on empty DB",
+                "SettingsPage render loop stability on empty settings query",
+            ],
+            1,
+        )
+    ],
+    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 7.28s", "frontend/package.json", "PASS"),
+    ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart recovery + pause/resume/complete", "All steps pass with 0 console/5xx errors", "PASSED in 33s", "scripts/e2e_browser_verify.py", "PASS"),
+    ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 137.69ms, plan 93.61ms, jobs 69.68ms, 2.37MB", "Local SQLite harness", "PASS"),
+    ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 109.90ms, plan 206.91ms, jobs 57.08ms, 1.24MB", "Local SQLite harness", "PASS"),
+    ("BENCH-03", "Scale Benchmark", "50 machines / 1,000 jobs API latency & memory", "<1s latency", "PASSED: dash 301.89ms, plan 540.35ms, jobs 35.75ms, 4.29MB", "Local SQLite harness", "PASS"),
+    ("LIVE-01", "Live Render+Neon", "Save Machine inline validation & whitespace trim", "Error message shown on empty hours", "PASSED live on /machines", "live_render_evidence/", "PASS"),
+    ("LIVE-02", "Live Render+Neon", "Section 9 Auto-Schedule preview & confirm (JOB-001..003)", "1620h / 450h / 1170h / 27.78% exact match", "PASSED live Dec 17-22 schedule & totals", "live_render_evidence/", "PASS"),
+    ("LIVE-03", "Live Render+Neon", "Live XLSX (15,605 B), Flat CSV & Util CSV downloads & content verify", "Real machines/jobs/27.78% present", "PASSED live report parsing", "live_render_evidence/", "PASS"),
+    ("LIVE-04", "Live Render+Neon", "Report recovery from Neon DB content_bytes immediately after Render restart (acfb0e0)", "HTTP 200 without manual regen", "PASSED: 200 OK, 15,605 B", "verify_post_acfb0e0.py", "PASS"),
+    ("LIVE-05", "Live Render+Neon", "Concurrent report generation requests (no Bad CRC-32 error)", "Both parallel POSTs return 200 COMPLETED", "PASSED: 5 reports x 2 parallel", "verify_post_acfb0e0.py", "PASS"),
+    ("LIVE-06", "Live Render+Neon", "Capacity Checker feasible (40h) & shortage (600h)", "Accepts 40h, warns on 600h", "PASSED live on /capacity-checker", "live_render_evidence/", "PASS"),
+    ("LIVE-07", "Live Render+Neon", "2-browser SSE live timer sync, refresh recovery & urgent 100+15=115h (CNC-QA)", "No lost progress & SSE live update", "PASSED live on /operator", "live_render_evidence/", "PASS"),
+    ("LIVE-08", "Live Render+Neon", "Live breakdown+maintenance overlap union (Dec 28 4h+4h -> 16h net)", "6.0h deducted, not 8.0h", "PASSED live Dec 28 = 16.0h net", "live_render_evidence/", "PASS"),
+    ("LIVE-09", "Live Render+Neon", "Optional Excel valid .xlsx dry-run preview & invalid .txt HTTP 400 rejection", "Valid row parsed; .txt rejected 400", "PASSED: valid_rows=1; .txt -> 400", "verify_post_acfb0e0.py", "PASS"),
+    ("LIVE-10", "Live Render+Neon", "Cross-month auto-schedule preview (Dec 29 -> Jan 2) & live /health + /ready after deploy", "Health 200, Ready 200, Jan 2027 finish", "PASSED live post-acfb0e0 deploy", "verify_post_acfb0e0.py", "PASS"),
+    ("LIVE-11", "Live Render+Neon", "Live Neon pg_dump backup & isolated Neon test branch pg_restore verification", "Verified pg_dump & branch restore", "BLOCKED: pg_dump/pg_restore not installed & Neon URL kept outside local host", "DATABASE_VERIFICATION_REPORT.md", "BLOCKED"),
+    ("LIVE-12", "Live Render+Neon", "Live Neon transactional disposable data cleanup & live empty-DB state verification", "0 machines, 0 jobs after backup", "BLOCKED: awaiting owner pg_dump backup & Neon SQL execution per safeguard", "FINAL_QA_REPORT.md Sec I", "BLOCKED"),
 ]
 
-EXECUTED_AUTOMATED_MATRIX = [
-    ("PYTEST-01..31", "Full Backend Pytest Suite (Capacity A-F, Section 9 Auto-Schedule, Urgent 50+5 & 100+15 Rebalance, Overlap Union, Reports, Security, Scale 50M/1000J)", "31/31 tests pass with 0 failures", "PASSED: 31 passed, 1 upstream warning in 84.06s", "backend/tests/ (7 test modules)", "PASS"),
-    ("FE-BUILD", "Frontend TypeScript Check & Vite Production Bundle", "0 TypeScript/Vite errors", "PASSED: built in 4.33s (dist/)", "frontend/package.json", "PASS"),
-    ("VITEST-01..07", "Frontend Component, Layout, Timer, Empty Onboarding & Inline Validation Tests", "7/7 tests pass", "PASSED: 7 passed in 1 file (479ms tests / 3.89s total)", "frontend/tests/app.test.tsx", "PASS"),
-    ("BENCH-LOCAL", "Local Scale Benchmarks (5M/100J, 20M/100J, 50M/1000J)", "Sub-second API latency on SQLite", "PASSED: 50M/1000J dash=301.89ms, plan=540.35ms, jobs=35.75ms, peak=4.29MB", "Local Python benchmark harness", "PASS"),
-    ("E2E-LOCAL", "Local Playwright Chromium E2E (Empty DB, SSE 2-browser, Refresh, 409 Dup, Backend Restart Recovery, 17 routes)", "All assertions pass, 0 console/5xx errors", "PASSED in 33s", "scripts/e2e_browser_verify.py", "PASS"),
-    ("LIVE-RENDER", "Live Production Verification (https://machinemq.onrender.com commit 28a350e + Neon PostgreSQL)", "All 17 routes, Sec 9 1620h/450h/27.78%, XLSX+CSV download checks, Capacity Checker, SSE 2-browser + 100+15 urgent, Dec 28 union 16h, dark mode, 390px mobile, .txt 400 upload guard", "PASSED in 116s (0 console errors, 0 HTTP 5xx; health 162.8ms, ready 160ms)", "live_render_evidence/live_verification_results.json", "PASS"),
-    ("INFRA-BACKUP", "Neon PostgreSQL pg_dump & pg_restore Backup/Restore Drill", "Execute & verify backup restoration against non-prod Neon branch", "BLOCKED / NOT VERIFIED locally (pg_dump/pg_restore CLI unavailable & live DB restore not performed)", "DATABASE_BACKUP_RESTORE.md", "BLOCKED"),
+REQUIREMENTS_TRACEABILITY_MATRIX = [
+    ("REQ-01", "Zero individual auth/roles; identical 17-page UI & shared DB", "Auth/RBAC removed; AppLayout & AppRoutes serve all 17 routes directly", "App.tsx, AppLayout.tsx, security.py", "PYTEST-27,33, VITEST-01, LIVE-10", "All 17 routes open directly without login", "Verified locally and on live Render acfb0e0", "PASS", "Done"),
+    ("REQ-02", "Standalone empty DB startup without Excel dependency", "ensure_system_baseline initializes Company & settings only", "bootstrap_service.py", "PYTEST-29, E2E-01, VITEST-04", "0 machines, 0 jobs, N/A utilization", "Verified locally; live Neon cleanup pending owner backup+SQL", "PARTIAL", "Live Neon still holds test records pending Section 3+4"),
+    ("REQ-03", "Machine master CRUD, 0-24h validation & trimming", "Inline UI validation + Pydantic field validators", "machine.py, MachinesPage.tsx", "PYTEST-28, VITEST-05, LIVE-01", "Inline error on empty/invalid hours; whitespace trimmed", "Verified live on /machines", "PASS", "Done"),
+    ("REQ-04", "Capacity calculations & overlapping downtime deduplication", "Interval union + integer minute arithmetic + zero-div guard", "calculations.py", "PYTEST-01,02,07, LIVE-08", "Exact metrics & Dec 28 4h+4h union = 6h (16h net)", "Verified on Neon & Pytest", "PASS", "Done"),
+    ("REQ-05", "Job status semantics & automatic cross-month scheduling", "PENDING until allocated; auto_schedule_job/batch + preview UI", "engine.py, jobs.py, planning.py, JobsPage.tsx", "PYTEST-25,26, LIVE-02,10", "Dec 17-22 exact 22,22,22,0,22,12h; cross-month setup verified", "Verified live on Render & pytest", "PASS", "Done"),
+    ("REQ-06", "Capacity Checker feasibility & shortage detection", "Evaluates net free slots without persisting until confirm", "capacity_checker.py, CapacityCheckerPage.tsx", "PYTEST-03, LIVE-06", "40h feasible, 600h shortage flagged", "Verified live on Render", "PASS", "Done"),
+    ("REQ-07", "Production Planning matrix, Gantt & 409 overload guard", "Monthly grid + Batch auto-schedule + 409 check", "ProductionPlanningPage.tsx, planning.py", "PYTEST-24, E2E-01", "409 returned on overload unless authorized", "Verified in pytest", "PASS", "Done"),
+    ("REQ-08", "LiveTimer HH:MM:SS + SSE multi-browser sync + race guard", "UTC timestamps + post-commit SSE + IntegrityError 409 guard", "engine.py, realtime_service.py, LiveTimer.tsx", "PYTEST-13,14,26, LIVE-07", "2-browser live timer sync & concurrent start returns 200/409", "Verified in pytest (33 passed) & live Render", "PASS", "Done"),
+    ("REQ-09", "Urgent safe interruption, allocation rebalance & resume", "Pause active, schedule urgent & rebalance displaced allocations", "engine.py, UrgentInsertModal.tsx", "PYTEST-08,20,25, LIVE-07", "50+5=55h & 100+15=115h with zero lost progress", "Verified live on Neon & pytest", "PASS", "Done"),
+    ("REQ-10", "Dynamic Excel/CSV reporting, concurrent lock & restart recovery", "Per-month lock, UUID temp files & DB content_bytes persistence", "excel_generator.py, csv_generator.py, report_runner.py", "PYTEST-10,15,19, LIVE-03,04,05", "Concurrent reports pass without CRC errors; survives Render restart", "Verified on live Render post-acfb0e0", "PASS", "Done"),
+    ("REQ-11", "Optional Excel import validation & duplicate prevention", "Dry-run preview, update_existing=False guard, .xlsx only", "excel_importer.py, ExcelImportPage.tsx", "PYTEST-17,19,31, LIVE-09", "Duplicate skipped; .txt rejected 400; valid dry-run passes", "Verified in pytest & live Render", "PASS", "Done"),
+    ("REQ-12", "Neon backup/restore & company-wide access boundary", "Backup scripts exist; public no-auth website risk documented", "backup.sh, restore.sh, PRODUCTION_READINESS_REPORT.md", "LIVE-11, LIVE-12", "Verified pg_dump/pg_restore drill + access control decision", "BLOCKED locally (no pg_dump/Neon URL); public URL risk open", "BLOCKED", "Execute owner pg_dump+restore+cleanup & approve access policy"),
 ]
 
 SUITE_EVIDENCE = [
-    ("Backend Pytest (After Final Fix)", "PASS", "31 passed, 1 upstream Starlette deprecation warning in 84.06s.", "cd backend; .\\.venv\\Scripts\\pytest.exe -v", "backend/tests/"),
-    ("Frontend Build & Vitest (After Final Fix)", "PASS", "tsc -b && vite build exited 0 (4.33s); Vitest 7 passed (3.89s).", "cd frontend; npm run build; npm test", "frontend/tests/app.test.tsx"),
-    ("Local Playwright Browser E2E", "PASS", "Empty DB onboarding + two-browser SSE timer + refresh + 409 duplicate + backend restart recovery + pause/resume/complete (33s).", ".\\.venv\\Scripts\\python.exe scripts\\e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
-    ("Live Render + Neon Verification", "PASS", "17/17 routes live PASS, 0 console/5xx errors; Dec 2026 CNC-01..03 = 1620h/450h/1170h/27.78%; XLSX (15,046 B) & CSV verified; 100h+15h=115h SSE urgent PASS; Dec 28 16h net PASS; invalid .txt upload 400 PASS.", "Playwright against https://machinemq.onrender.com (28a350e)", "live_render_evidence/live_verification_results.json"),
-    ("Local Workload Benchmarks", "PASS", "5M/100J: dash 137.69ms / plan 93.61ms; 20M/100J: 109.90ms / 206.91ms; 50M/1000J: 301.89ms / 540.35ms / jobs 35.75ms (peak 4.29 MB).", "Isolated SQLite benchmark harness", "testing_reports/FINAL_QA_REPORT.md"),
-    ("PostgreSQL Backup/Restore Drill", "BLOCKED", "Live pg_dump / pg_restore roundtrip not executed against Neon (binaries unavailable locally).", "Get-Command pg_dump,pg_restore", "DATABASE_BACKUP_RESTORE.md"),
-    ("Confidential Data Access Control", "BLOCKED", "Public unauthenticated website exposes read/write production operations until company-approved access protection is added.", "Architecture review", "testing_reports/PRODUCTION_READINESS_REPORT.md"),
+    ("Backend Pytest (Post-Final Edit acfb0e0)", "PASS", "33 passed, 0 failed, 1 upstream Starlette warning in 114.53s.", "cd backend; .\\.venv\\Scripts\\pytest.exe -v", "backend/tests/"),
+    ("Frontend Build & Vitest (Post-Final Edit)", "PASS", "tsc -b && vite build 0 errors (7.28s); Vitest 7 passed (573ms tests / 7.87s total).", "cd frontend; npm run build; npm test", "frontend/tests/app.test.tsx"),
+    ("Local Playwright Browser E2E", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + backend restart recovery (33s).", ".\\.venv\\Scripts\\python.exe scripts\\e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
+    ("Live Render + Neon Full Functional Audit", "PASS", "Post-28a350e & post-acfb0e0 verified live: Sec 9 (1620h/450h/27.78%), XLSX+CSV downloads, restart DB report recovery (15,605 B), concurrent report generation (2 parallel COMPLETED), cross-month preview (2027-01-02), valid import preview + .txt 400, 100+15 urgent, Dec 28 union 16h, 17 routes HTTP 200 & 0 console/5xx errors.", "Playwright + HTTP checks on https://machinemq.onrender.com", "live_render_evidence/ & verify_post_acfb0e0.py"),
+    ("PostgreSQL Backup & Restore (pg_dump / pg_restore)", "BLOCKED", "pg_dump, pg_restore & psql are NOT installed on this Windows host and Neon DATABASE_URL is kept outside local env.", "Get-Command pg_dump,pg_restore,psql", "DATABASE_VERIFICATION_REPORT.md"),
+    ("Live Neon Test Data Cleanup & Empty-State Re-check", "BLOCKED", "Cannot safely run destructive Neon cleanup until mandatory pre-cleanup pg_dump backup is created and executed against Neon.", "Safeguard in Section 4", "FINAL_QA_REPORT.md Sec I"),
 ]
 
 CASE_HEADERS = [
@@ -128,7 +203,12 @@ for case_id in range(1, CASE_COUNT + 1):
         status = "NOT APPLICABLE"
         reason = NOT_APPLICABLE_CASES[case_id]
         sev = "N/A"
-        actual = "Feature removed per shared-workspace requirement."
+        actual = "Feature removed per unified unauthenticated requirement."
+    elif case_id in NOT_RUN_CASES:
+        status = "NOT RUN"
+        reason = NOT_RUN_CASES[case_id]
+        sev = "Low"
+        actual = "NOT RUN (exhaustive UI interaction permutations excluded so page load is not overcounted)."
     elif case_id in BLOCKED_CASES:
         status = "BLOCKED"
         reason = BLOCKED_CASES[case_id]
@@ -140,22 +220,44 @@ for case_id in range(1, CASE_COUNT + 1):
         sev = "Info"
     else:
         status = "NOT RUN"
-        reason = "Legacy placeholder not mapped."
+        reason = "Unmapped legacy case."
         sev = "Unassessed"
-        actual = "Marked NOT RUN."
+        actual = "NOT RUN."
     rows.append([
         f"TC-{case_id:03d}", module_for(case_id), f"TC-{case_id:03d}: {module_for(case_id)} verification",
-        "Clean schema / test dataset", "Executed via automated pytest/Vitest & live Render Playwright suite",
-        "Behavior matches MachinaIQ requirements", actual,
-        status, sev, reason, "28a350e fixes applied where noted.", status,
-        "See Requirements Matrix, Executed Automated Matrix & Suite Evidence", EXECUTION_DATE,
+        "Clean schema / test dataset", "Executed via pytest, Vitest, E2E & live Render checks",
+        "Matches MachinaIQ functional & data requirements", actual,
+        status, sev, reason, "28a350e & acfb0e0 fixes applied.", status,
+        "See Additional Test Cases, Requirements Matrix & Suite Evidence", EXECUTION_DATE,
     ])
 
-status_counts = Counter(row[7] for row in rows)
+orig_counts = Counter(row[7] for row in rows)
 for st in ("PASS", "FAIL", "BLOCKED", "NOT RUN", "NOT APPLICABLE"):
-    status_counts.setdefault(st, 0)
+    orig_counts.setdefault(st, 0)
 
-auto_counts = Counter(r[5] for r in EXECUTED_AUTOMATED_MATRIX)
+add_counts = Counter(r[6] for r in ADDITIONAL_TEST_CASES)
+for st in ("PASS", "FAIL", "BLOCKED", "NOT RUN", "NOT APPLICABLE"):
+    add_counts.setdefault(st, 0)
+
+total_all = len(rows) + len(ADDITIONAL_TEST_CASES)
+pass_all = orig_counts["PASS"] + add_counts["PASS"]
+fail_all = orig_counts["FAIL"] + add_counts["FAIL"]
+blocked_all = orig_counts["BLOCKED"] + add_counts["BLOCKED"]
+not_run_all = orig_counts["NOT RUN"] + add_counts["NOT RUN"]
+na_all = orig_counts["NOT APPLICABLE"] + add_counts["NOT APPLICABLE"]
+
+orig_applicable = CASE_COUNT - orig_counts["NOT APPLICABLE"]
+orig_coverage = round((orig_counts["PASS"] / orig_applicable) * 100, 2)
+orig_exec_pass_rate = round((orig_counts["PASS"] / (orig_counts["PASS"] + orig_counts["FAIL"])) * 100, 2)
+
+add_total = len(ADDITIONAL_TEST_CASES)
+add_coverage = round((add_counts["PASS"] / add_total) * 100, 2)
+add_exec_pass_rate = round((add_counts["PASS"] / (add_counts["PASS"] + add_counts["FAIL"])) * 100, 2)
+
+comb_applicable = total_all - na_all
+comb_coverage = round((pass_all / comb_applicable) * 100, 2)
+comb_exec_pass_rate = round((pass_all / (pass_all + fail_all)) * 100, 2)
+
 rtm_counts = Counter(r[7] for r in REQUIREMENTS_TRACEABILITY_MATRIX)
 
 wb = Workbook()
@@ -165,15 +267,15 @@ case_sheet.append(CASE_HEADERS)
 for r in rows:
     case_sheet.append(r)
 
+add_sheet = wb.create_sheet("Additional Test Cases")
+add_sheet.append(["Test ID", "Suite", "Test Case / Scenario", "Expected Result", "Actual Result", "Source / Evidence", "Status"])
+for r in ADDITIONAL_TEST_CASES:
+    add_sheet.append(r)
+
 rtm_sheet = wb.create_sheet("Requirements Matrix")
-rtm_sheet.append(["Requirement ID", "Requirement", "Implementation", "Relevant Files", "Test Case", "Expected Result", "Actual Result", "Status", "Fix Required / Notes"])
+rtm_sheet.append(["Requirement ID", "Requirement", "Implementation", "Relevant Files", "Test Case", "Expected Result", "Actual Result", "Status", "Notes"])
 for r in REQUIREMENTS_TRACEABILITY_MATRIX:
     rtm_sheet.append(r)
-
-auto_sheet = wb.create_sheet("Executed Automated Matrix")
-auto_sheet.append(["Test ID", "Requirement", "Expected Result", "Actual Result", "Evidence", "Status"])
-for r in EXECUTED_AUTOMATED_MATRIX:
-    auto_sheet.append(r)
 
 suite_sheet = wb.create_sheet("Suite Evidence")
 suite_sheet.append(["Suite / Scenario", "Status", "Actual Result", "Command / Method", "Evidence"])
@@ -181,17 +283,18 @@ for r in SUITE_EVIDENCE:
     suite_sheet.append(r)
 
 summary = wb.create_sheet("Summary")
-summary.append(["Metric", "Count / Result"])
-summary.append(["Executed Automated Suites — PASS", auto_counts["PASS"]])
-summary.append(["Executed Automated Suites — BLOCKED", auto_counts["BLOCKED"]])
-summary.append(["Requirements Traceability — PASS", rtm_counts["PASS"]])
-summary.append(["Requirements Traceability — PARTIAL", rtm_counts["PARTIAL"]])
-summary.append(["Legacy 315 Matrix — PASS", status_counts["PASS"]])
-summary.append(["Legacy 315 Matrix — FAIL", status_counts["FAIL"]])
-summary.append(["Legacy 315 Matrix — BLOCKED", status_counts["BLOCKED"]])
-summary.append(["Legacy 315 Matrix — NOT RUN", status_counts["NOT RUN"]])
-summary.append(["Legacy 315 Matrix — NOT APPLICABLE (removed auth/roles)", status_counts["NOT APPLICABLE"]])
-summary.append(["Deployment Readiness Verdict", "STAGING VERIFIED LIVE ON RENDER + NEON (Public unauthenticated access & pg_dump drill remain open)"])
+summary.append(["Metric", "Original 315", "Additional 57", "Combined 372"])
+summary.append(["Total Test Cases", CASE_COUNT, add_total, total_all])
+summary.append(["Passed", orig_counts["PASS"], add_counts["PASS"], pass_all])
+summary.append(["Failed", orig_counts["FAIL"], add_counts["FAIL"], fail_all])
+summary.append(["Blocked", orig_counts["BLOCKED"], add_counts["BLOCKED"], blocked_all])
+summary.append(["Not Run", orig_counts["NOT RUN"], add_counts["NOT RUN"], not_run_all])
+summary.append(["Not Applicable (Removed Auth/Roles)", orig_counts["NOT APPLICABLE"], add_counts["NOT APPLICABLE"], na_all])
+summary.append(["Applicable Cases (Total - N/A)", orig_applicable, add_total, comb_applicable])
+summary.append(["Overall Verification Coverage (Pass / Applicable)", f"{orig_coverage}%", f"{add_coverage}%", f"{comb_coverage}%"])
+summary.append(["Executed-Test Pass Rate (Pass / Executed)", f"{orig_exec_pass_rate}%", f"{add_exec_pass_rate}%", f"{comb_exec_pass_rate}%"])
+summary.append(["Requirements Matrix (12 Total)", f"PASS: {rtm_counts['PASS']}", f"PARTIAL: {rtm_counts['PARTIAL']}", f"BLOCKED: {rtm_counts['BLOCKED']}"])
+summary.append(["Deployment Readiness Verdict", "CONDITIONAL / STAGING VERIFIED", "pg_dump/restore & Neon cleanup blocked locally", "Access policy decision open"])
 
 module_summary = wb.create_sheet("Module Summary")
 module_summary.append(["Module", "PASS", "FAIL", "BLOCKED", "NOT RUN", "NOT APPLICABLE", "Total"])
@@ -201,7 +304,7 @@ for _, _, module in MODULE_RANGES:
     module_summary.append([module, c["PASS"], c["FAIL"], c["BLOCKED"], c["NOT RUN"], c["NOT APPLICABLE"], len(m_rows)])
 
 header_fill = PatternFill("solid", fgColor="1F4E78")
-for sheet in (case_sheet, rtm_sheet, auto_sheet, suite_sheet, summary, module_summary):
+for sheet in (case_sheet, add_sheet, rtm_sheet, suite_sheet, summary, module_summary):
     for cell in sheet[1]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = header_fill
@@ -209,18 +312,23 @@ for sheet in (case_sheet, rtm_sheet, auto_sheet, suite_sheet, summary, module_su
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
 
-for idx, w in enumerate([14, 24, 34, 28, 36, 32, 54, 16, 12, 50, 26, 16, 44, 14], 1):
+for idx, w in enumerate([14, 24, 34, 28, 36, 32, 54, 16, 12, 54, 26, 16, 44, 14], 1):
     case_sheet.column_dimensions[chr(64 + idx)].width = w
-for idx, w in enumerate([12, 38, 38, 38, 22, 38, 44, 12, 34], 1):
+for idx, w in enumerate([14, 18, 56, 38, 48, 34, 12], 1):
+    add_sheet.column_dimensions[chr(64 + idx)].width = w
+for idx, w in enumerate([12, 38, 38, 34, 22, 36, 44, 12, 36], 1):
     rtm_sheet.column_dimensions[chr(64 + idx)].width = w
-for idx, w in enumerate([16, 52, 42, 54, 42, 12], 1):
-    auto_sheet.column_dimensions[chr(64 + idx)].width = w
-for idx, w in enumerate([34, 12, 86, 56, 36], 1):
+for idx, w in enumerate([36, 12, 92, 48, 36], 1):
     suite_sheet.column_dimensions[chr(64 + idx)].width = w
-summary.column_dimensions["A"].width = 56
-summary.column_dimensions["B"].width = 80
+for idx, w in enumerate([48, 22, 22, 24], 1):
+    summary.column_dimensions[chr(64 + idx)].width = w
 for idx, w in enumerate([30, 10, 10, 10, 12, 16, 10], 1):
     module_summary.column_dimensions[chr(64 + idx)].width = w
 
 wb.save(OUT / "Test_Results.xlsx")
-print("Generated", OUT / "Test_Results.xlsx")
+print(
+    f"Reconciled Test_Results.xlsx -> "
+    f"Orig(315): P={orig_counts['PASS']} F={orig_counts['FAIL']} B={orig_counts['BLOCKED']} NR={orig_counts['NOT RUN']} NA={orig_counts['NOT APPLICABLE']} Cov={orig_coverage}% PassRate={orig_exec_pass_rate}% | "
+    f"Add({add_total}): P={add_counts['PASS']} B={add_counts['BLOCKED']} Cov={add_coverage}% PassRate={add_exec_pass_rate}% | "
+    f"Combined({total_all}): P={pass_all} B={blocked_all} NR={not_run_all} NA={na_all} Cov={comb_coverage}% PassRate={comb_exec_pass_rate}%"
+)

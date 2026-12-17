@@ -1,28 +1,28 @@
 # MachinaIQ Development Progress
 
 ## Current Status
-- **Active Phase**: Live Cloud Staging Verified (`https://machinemq.onrender.com` + Neon PostgreSQL Singapore)
+- **Active Phase**: Final Verification, Handover & Cleanup Documentation Complete (`https://machinemq.onrender.com` running `acfb0e0`)
 - **Reference Workbook Status**: `reference/Master schedule for machine shop 20261118.xlsx` is preserved read-only (`SHA-256: CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`) as reference architecture only; application runs standalone without sample data or workbook dependency.
 
 ## Completed Phases
 - [x] Phase 1 — Analysis and architecture
 - [x] Phase 2 — Backend foundation
 - [x] Phase 3 — Master data & Capacity engine
-- [x] Phase 4 — Automatic & manual scheduling engine (`auto_schedule_job`, `auto_schedule_batch`, urgent rebalancing)
+- [x] Phase 4 — Automatic & manual scheduling engine (`auto_schedule_job`, `auto_schedule_batch`, cross-month setup, urgent rebalance)
 - [x] Phase 5 — Unified 17-page shared frontend (`MachinaIQ`)
-- [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + worker recovery)
+- [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + concurrent lock + UUID temp files)
 - [x] Phase 7 — Analytics, Capacity Checker, and SSE live synchronization
-- [x] Phase 8 — Automated test suites (31 backend Pytest, 7 frontend Vitest, E2E) & live Render + Neon Playwright verification
+- [x] Phase 8 — Automated suites (`33/33` backend Pytest, `7/7` frontend Vitest, E2E) & live Render + Neon Playwright verification (`316/344` applicable verified, `0` failures)
 - [x] Phase 9 — Render Free Docker + Neon PostgreSQL staging deployment
 
 ## Verified Live Production Evidence
-- Live URL: `https://machinemq.onrender.com` (`/api/health` 200, `/api/ready` 200 `database: connected`)
-- Latest QA Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md) and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
+- Live URL: `https://machinemq.onrender.com` (`acfb0e0`; `/api/health` 200, `/api/ready` 200 `database: connected`)
+- Latest QA & Handover Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md) and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
 
-## Remaining Steps for Full Production Sign-Off
-1. Perform live Neon `pg_dump` / `pg_restore` backup & restore drill on a non-production Neon branch.
-2. Decide and implement company-approved access protection before storing confidential schedules on the public Render URL.
-3. Clean disposable QA test records per Section I of `FINAL_QA_REPORT.md` and complete formal company UAT.
+## Remaining Owner Actions Before Full Confidential Production Cutover
+1. Run `pg_dump` backup + isolated Neon test-branch `pg_restore` drill (Section 3 of `FINAL_QA_REPORT.md`).
+2. Run transactional Neon cleanup SQL after backup and verify empty state live (Section 4 & 5 of `FINAL_QA_REPORT.md`).
+3. Put company-wide access protection (Cloudflare Zero Trust Access / Render IP allowlist / proxy Basic Auth) in front of `https://machinemq.onrender.com` before uploading confidential schedules.
 
 ## Phase 1 — Inspect and Recover (2026-12-06)
 - [x] Inspected the master implementation prompt and existing project structure.
