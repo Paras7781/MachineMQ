@@ -2,6 +2,7 @@ import calendar
 from datetime import date, datetime
 from pathlib import Path
 from typing import Dict, List, Optional
+import uuid
 
 import openpyxl
 from openpyxl.formatting.rule import FormulaRule
@@ -513,14 +514,22 @@ def generate_master_schedule_excel(
     ws_util.page_setup.fitToHeight = 0
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_suffix(".tmp.xlsx")
-    wb.save(tmp_path)
+    tmp_path = output_path.with_name(f"{output_path.stem}.{uuid.uuid4().hex}.tmp.xlsx")
+    try:
+        wb.save(tmp_path)
 
-    verify_wb = openpyxl.load_workbook(tmp_path, read_only=True)
-    if "Monthly Planning" not in verify_wb.sheetnames or "UTILIZATION " not in verify_wb.sheetnames:
-        verify_wb.close()
-        raise ValueError("Generated Excel workbook failed sheet validation")
-    verify_wb.close()
+        verify_wb = openpyxl.load_workbook(tmp_path, read_only=True)
+        try:
+            if "Monthly Planning" not in verify_wb.sheetnames or "UTILIZATION " not in verify_wb.sheetnames:
+                raise ValueError("Generated Excel workbook failed sheet validation")
+        finally:
+            verify_wb.close()
 
-    tmp_path.replace(output_path)
+        tmp_path.replace(output_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
     return output_path

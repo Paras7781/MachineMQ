@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -271,7 +272,14 @@ def start_job(
         notes=notes,
     )
     db.add(session)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Machine {machine.machine_code} already has an active running session. Pause or complete it first.",
+        )
 
     _ensure_in_queue(db, machine.id, job.id, front=True)
     _record_status_change(db, job, prev_status, "RUNNING", actor.id, notes or "Job started")
@@ -317,7 +325,14 @@ def start_job(
         payload={"job_id": job.id, "machine_id": machine.id, "status": "RUNNING"},
     )
     _enqueue_for_date(db, _local_today(get_settings().COMPANY_TIMEZONE), "job_started", actor.id)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Machine {machine.machine_code} already has an active running session. Pause or complete it first.",
+        )
     db.refresh(session)
     return session
 
@@ -582,7 +597,14 @@ def resume_job(
         notes=notes or "Resumed paused job",
     )
     db.add(session)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Machine {machine.machine_code} already has an active session.",
+        )
 
     open_interruption = db.scalar(
         select(JobInterruption)

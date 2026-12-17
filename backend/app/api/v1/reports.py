@@ -25,6 +25,14 @@ def trigger_report_generation(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    latest_rev = db.scalar(
+        select(ReportGenerationJob.data_revision)
+        .where(
+            ReportGenerationJob.planning_year == payload.planning_year,
+            ReportGenerationJob.planning_month == payload.planning_month,
+        )
+        .order_by(ReportGenerationJob.data_revision.desc())
+    )
     job = ReportGenerationJob(
         planning_year=payload.planning_year,
         planning_month=payload.planning_month,
@@ -32,7 +40,7 @@ def trigger_report_generation(
         triggered_by_id=current_user.id,
         status="RUNNING",
         attempts=1,
-        data_revision=1,
+        data_revision=(latest_rev or 0) + 1,
     )
     db.add(job)
     db.flush()

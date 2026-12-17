@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -45,12 +46,19 @@ def sanitize_csv_cell(value: Any) -> Any:
 
 def _write_csv_atomic(output_path: Path, rows: List[List[Any]]) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_suffix(".tmp.csv")
-    with open(tmp_path, "w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
-        for row in rows:
-            writer.writerow([sanitize_csv_cell(v) for v in row])
-    tmp_path.replace(output_path)
+    tmp_path = output_path.with_name(f"{output_path.stem}.{uuid.uuid4().hex}.tmp.csv")
+    try:
+        with open(tmp_path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
+            for row in rows:
+                writer.writerow([sanitize_csv_cell(v) for v in row])
+        tmp_path.replace(output_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
     return output_path
 
 

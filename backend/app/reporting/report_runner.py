@@ -1,4 +1,5 @@
 import shutil
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
@@ -19,7 +20,41 @@ from app.services.notification_service import create_notification
 from app.services.realtime_service import emit_realtime_event
 
 
+_REPORT_LOCKS_GUARD = threading.Lock()
+_REPORT_LOCKS: Dict[tuple[int, int], threading.Lock] = {}
+
+
+def _get_month_lock(year: int, month: int) -> threading.Lock:
+    key = (year, month)
+    with _REPORT_LOCKS_GUARD:
+        lock = _REPORT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _REPORT_LOCKS[key] = lock
+        return lock
+
+
 def run_report_generation(
+    db: Session,
+    *,
+    planning_year: int,
+    planning_month: int,
+    trigger_reason: str,
+    triggered_by_id: Optional[int] = None,
+    generation_job: Optional[ReportGenerationJob] = None,
+) -> Dict[str, GeneratedReport]:
+    with _get_month_lock(planning_year, planning_month):
+        return _run_report_generation_locked(
+            db,
+            planning_year=planning_year,
+            planning_month=planning_month,
+            trigger_reason=trigger_reason,
+            triggered_by_id=triggered_by_id,
+            generation_job=generation_job,
+        )
+
+
+def _run_report_generation_locked(
     db: Session,
     *,
     planning_year: int,

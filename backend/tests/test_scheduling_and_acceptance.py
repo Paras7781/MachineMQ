@@ -404,3 +404,48 @@ def test_section9_auto_scheduling_status_semantics_and_urgent_rebalance(client):
     assert client.get(f"/api/v1/jobs/{urg_id}").json()["completed_hours"] == 15.0
 
 
+def test_cross_month_setup_hours_and_concurrent_execution(client):
+    """Verify setup-hour scheduling across Dec 30 -> Jan 1 boundary and concurrent start race rejection."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    m1_id = _get_machine_id(client, {}, "M1")  # 22h/day
+    j_cross = client.post(
+        "/api/v1/jobs",
+        json={
+            "job_number": "CROSS-SETUP-1",
+            "serial_number": "CS1",
+            "tool_name": "Year-End Die",
+            "required_hours": 40.0,
+            "setup_hours": 5.0,
+            "assigned_machine_id": m1_id,
+            "auto_schedule": True,
+            "schedule_start_date": "2026-12-30",
+        },
+    )
+    assert j_cross.status_code == 201, j_cross.text
+    j_data = j_cross.json()
+    assert j_data["status"] == "SCHEDULED"
+    # 40h required + 5h setup = 45h distributed: Dec 30 (22h) + Dec 31 (22h) + Jan 1 (1h)
+    assert j_data["allocated_hours"] == 45.0
+    assert j_data["planned_completion_at"].startswith("2027-01-01")
+
+    dec_m = client.get("/api/v1/capacity/dashboard?period=monthly&year=2026&month=12").json()["summary"]
+    jan_m = client.get("/api/v1/capacity/dashboard?period=monthly&year=2027&month=1").json()["summary"]
+    assert dec_m["allocated_machining_hours"] == 44.0
+    assert jan_m["allocated_machining_hours"] == 1.0
+
+    j_race = client.post(
+        "/api/v1/jobs",
+        json={"job_number": "RACE-2", "serial_number": "R2", "tool_name": "Race Die", "required_hours": 10.0, "assigned_machine_id": m1_id},
+    ).json()
+
+    def _start(jid):
+        return client.post(f"/api/v1/jobs/{jid}/start", json={"machine_id": m1_id})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        r1, r2 = [f.result() for f in (pool.submit(_start, j_data["id"]), pool.submit(_start, j_race["id"]))]
+    statuses = sorted([r1.status_code, r2.status_code])
+    assert statuses == [200, 409], f"Expected one 200 and one 409, got {statuses}"
+
+
+

@@ -273,3 +273,55 @@ def test_import_actual_company_workbook_and_automatic_report_regeneration(client
     u_rows = list(csv.reader(util_csv.content.decode("utf-8-sig").splitlines()))
     m5_row = next(r for r in u_rows if r[0] == "M5")
     assert m5_row[5] == "8.00"  # Planned Hours for M5 == 8.00h
+
+
+def test_import_duplicate_prevention_and_concurrent_report_safety(client):
+    """Verify update_existing=False skips existing jobs safely and concurrent report generation never corrupts ZIP XML."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Monthly Planning"
+    ws.append(["S.No", "Job No.", "Tool Name", "Req. Hrs", "Comp. Hrs", "Required Machine", "2026-12-18_M1"])
+    ws.append(["1", "DUP-01", "Original Die", 30.0, 10.0, "M1", 8.0])
+    buf = BytesIO()
+    wb.save(buf)
+    raw = buf.getvalue()
+
+    c1 = client.post(
+        "/api/v1/imports/commit",
+        data={"update_existing": "false"},
+        files={"file": ("dup.xlsx", raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert c1.status_code == 200 and c1.json()["created_jobs_count"] == 1
+
+    # Re-commit with higher required_hours and update_existing=false -> must not duplicate or mutate existing job
+    wb2 = openpyxl.Workbook()
+    ws2 = wb2.active
+    ws2.title = "Monthly Planning"
+    ws2.append(["S.No", "Job No.", "Tool Name", "Req. Hrs", "Comp. Hrs", "Required Machine", "2026-12-18_M1"])
+    ws2.append(["1", "DUP-01", "Changed Die", 99.0, 0.0, "M1", 12.0])
+    buf2 = BytesIO()
+    wb2.save(buf2)
+    c2 = client.post(
+        "/api/v1/imports/commit",
+        data={"update_existing": "false"},
+        files={"file": ("dup2.xlsx", buf2.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert c2.status_code == 200
+    assert c2.json()["created_jobs_count"] == 0
+    jobs = client.get("/api/v1/jobs?search=DUP-01").json()["items"]
+    assert len(jobs) == 1
+    assert jobs[0]["required_hours"] == 30.0
+    assert jobs[0]["completed_hours"] == 10.0
+
+    # Concurrent report generation triggers for same month must never hit Bad CRC-32 zip errors
+    def _gen():
+        return client.post("/api/v1/reports/generate", json={"planning_year": 2026, "planning_month": 12, "trigger_reason": "concurrent_test"})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        res_list = [f.result() for f in (pool.submit(_gen), pool.submit(_gen))]
+    for r in res_list:
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "COMPLETED"
+
