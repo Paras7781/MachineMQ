@@ -1,6 +1,6 @@
 import json
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
@@ -86,7 +86,98 @@ def _active_session_for_machine(db: Session, machine_id: int) -> Optional[JobExe
     )
 
 
-def _ensure_in_queue(db: Session, machine_id: int, job_id: int, front: bool = False) -> None:
+def _active_session_for_job(db: Session, job_id: int) -> Optional[JobExecutionSession]:
+    return db.scalar(
+        select(JobExecutionSession).where(
+            JobExecutionSession.job_id == job_id,
+            JobExecutionSession.session_status.in_(["ACTIVE", "SETUP"]),
+        )
+    )
+
+
+def _blocking_urgent_job_on_machine(
+    db: Session, machine_id: int, paused_job: ToolJob
+) -> Optional[ToolJob]:
+    """Return an active/pending URGENT job that prevents prematurely resuming a non-urgent paused job."""
+    if paused_job.priority == "URGENT" or paused_job.is_urgent:
+        return None
+    open_ints = db.scalars(
+        select(JobInterruption)
+        .where(
+            JobInterruption.interrupted_job_id == paused_job.id,
+            JobInterruption.resumed_at.is_(None),
+            JobInterruption.interrupting_job_id.is_not(None),
+        )
+        .order_by(JobInterruption.id.desc())
+    ).all()
+    for intr in open_ints:
+        ijob = db.get(ToolJob, intr.interrupting_job_id)
+        if ijob and ijob.assigned_machine_id == machine_id and ijob.status not in ("COMPLETED", "CANCELLED"):
+            return ijob
+    return db.scalar(
+        select(ToolJob)
+        .where(
+            ToolJob.assigned_machine_id == machine_id,
+            ToolJob.id != paused_job.id,
+            (ToolJob.priority == "URGENT") | (ToolJob.is_urgent.is_(True)),
+            ToolJob.status.in_(["PENDING", "SCHEDULED", "RUNNING"]),
+        )
+        .order_by(ToolJob.id.asc())
+        .limit(1)
+    )
+
+
+def _normalize_machine_queue_positions(db: Session, machine_id: int) -> None:
+    """Keep active queue positions unique and ordered: RUNNING -> URGENT pending/scheduled -> PAUSED -> queued priority."""
+    q_rows = db.scalars(
+        select(MachineJobQueue)
+        .join(ToolJob, ToolJob.id == MachineJobQueue.job_id)
+        .where(MachineJobQueue.machine_id == machine_id)
+        .order_by(MachineJobQueue.queue_position.asc(), MachineJobQueue.id.asc())
+    ).all()
+    prio_rank = {"URGENT": 0, "HIGH": 1, "NORMAL": 2, "LOW": 3}
+
+    valid_rows: List[MachineJobQueue] = []
+    for q in q_rows:
+        job = db.get(ToolJob, q.job_id)
+        if not job or job.status in ("COMPLETED", "CANCELLED") or job.assigned_machine_id != machine_id:
+            db.delete(q)
+            continue
+        valid_rows.append(q)
+
+    def _sort_key(q: MachineJobQueue):
+        j = db.get(ToolJob, q.job_id)
+        if not j:
+            return (9, 9, q.queue_position, q.id)
+        is_urg = j.priority == "URGENT" or j.is_urgent
+        if j.status == "RUNNING":
+            tier = 0
+        elif is_urg and j.status in ("PENDING", "SCHEDULED"):
+            tier = 1
+        elif is_urg and j.status == "PAUSED":
+            tier = 2
+        elif j.status == "PAUSED":
+            tier = 3
+        else:
+            tier = 4
+        return (tier, prio_rank.get(j.priority, 2), q.queue_position, j.id)
+
+    valid_rows.sort(key=_sort_key)
+    for idx, q in enumerate(valid_rows, start=1):
+        q.queue_position = idx
+
+
+def _ensure_in_queue(db: Session, machine_id: Optional[int], job_id: int, front: bool = False) -> None:
+    """Ensure job_id belongs to AT MOST one queue (machine_id) and maintain priority ordering."""
+    stale_stmt = select(MachineJobQueue).where(MachineJobQueue.job_id == job_id)
+    if machine_id is not None:
+        stale_stmt = stale_stmt.where(MachineJobQueue.machine_id != machine_id)
+    for stale in db.scalars(stale_stmt).all():
+        db.delete(stale)
+
+    if machine_id is None:
+        return
+
     existing = db.scalar(
         select(MachineJobQueue).where(
             MachineJobQueue.machine_id == machine_id,
@@ -103,9 +194,7 @@ def _ensure_in_queue(db: Session, machine_id: int, job_id: int, front: bool = Fa
             existing.queue_position = 1
             for idx, item in enumerate(others, start=2):
                 item.queue_position = idx
-        return
-
-    if front:
+    elif front:
         others = db.scalars(
             select(MachineJobQueue)
             .where(MachineJobQueue.machine_id == machine_id)
@@ -121,6 +210,9 @@ def _ensure_in_queue(db: Session, machine_id: int, job_id: int, front: bool = Fa
             )
         )
         db.add(MachineJobQueue(machine_id=machine_id, job_id=job_id, queue_position=(max_pos or 0) + 1))
+
+    db.flush()
+    _normalize_machine_queue_positions(db, machine_id)
 
 
 def _record_status_change(
@@ -145,6 +237,155 @@ def _enqueue_for_date(db: Session, target_date: date, trigger_reason: str, actor
         trigger_reason=trigger_reason,
         triggered_by_id=actor_id,
     )
+
+
+def _distribute_progress_over_dates(
+    db: Session,
+    *,
+    job: ToolJob,
+    minutes_delta: int,
+    actor: WorkspaceActor,
+    session: Optional[JobExecutionSession],
+    work_date: Optional[date] = None,
+    work_date_start: Optional[date] = None,
+    work_date_end: Optional[date] = None,
+    entry_type: str = "PROGRESS",
+    reason: Optional[str] = None,
+    approved_by_id: Optional[int] = None,
+) -> List[date]:
+    """Attribute progress minutes across explicit date range, single date, or multi-day session dates without double counting."""
+    tz_name = get_settings().COMPANY_TIMEZONE
+    tz = ZoneInfo(tz_name)
+    today = _local_today(tz_name)
+
+    if work_date_start and work_date_end:
+        if work_date_end < work_date_start:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="End date cannot be earlier than start date.")
+        total_days = (work_date_end - work_date_start).days + 1
+        if total_days > 90:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Historical date range attribution is limited to 90 days.")
+        dates_in_range = [work_date_start + timedelta(days=i) for i in range(total_days)]
+        weights: List[int] = []
+        machine = db.get(Machine, job.assigned_machine_id) if job.assigned_machine_id else None
+        if machine:
+            for d in dates_in_range:
+                avail, _, _ = get_machine_daily_capacity_info(db, machine, d, tz_name)
+                weights.append(max(0, avail))
+        if sum(weights) <= 0:
+            weights = [1 for _ in dates_in_range]
+        total_w = sum(weights)
+        sign = 1 if minutes_delta >= 0 else -1
+        abs_total = abs(minutes_delta)
+        allocs: List[Tuple[date, int]] = []
+        allocated_sum = 0
+        for d, w in zip(dates_in_range, weights):
+            share = int((abs_total * w) // total_w) if w > 0 else 0
+            allocs.append((d, share))
+            allocated_sum += share
+        rem = abs_total - allocated_sum
+        for idx, (d, w) in enumerate(zip(dates_in_range, weights)):
+            if rem <= 0:
+                break
+            if w > 0:
+                allocs[idx] = (d, allocs[idx][1] + 1)
+                rem -= 1
+        touched: List[date] = []
+        range_label = f"{reason + ' — ' if reason else ''}Attributed across {work_date_start.isoformat()}..{work_date_end.isoformat()}"
+        for d, part in allocs:
+            if part <= 0:
+                continue
+            _apply_progress_minutes(
+                db,
+                job=job,
+                minutes_delta=sign * part,
+                actor=actor,
+                session=session,
+                work_date=d,
+                entry_type=entry_type,
+                reason=range_label,
+                approved_by_id=approved_by_id,
+            )
+            touched.append(d)
+        return touched or [work_date_end]
+
+    # Single explicit work_date or midnight-crossing session auto-split (when positive duration matches multi-day wall time)
+    is_corr = entry_type == "CORRECTION"
+    if work_date is not None:
+        eff_reason = reason
+        if minutes_delta > 1440 and not is_corr:
+            eff_reason = f"{reason + ' — ' if reason else ''}Single-date entry >24h logged on {work_date.isoformat()} (split via Edit Date Attribution if multi-day)"
+        _apply_progress_minutes(
+            db,
+            job=job,
+            minutes_delta=minutes_delta,
+            actor=actor,
+            session=session,
+            work_date=work_date,
+            entry_type=entry_type,
+            reason=eff_reason,
+            approved_by_id=approved_by_id,
+        )
+        return [work_date]
+
+    if session and minutes_delta > 0 and not is_corr:
+        st = (session.started_at if session.started_at.tzinfo else session.started_at.replace(tzinfo=timezone.utc)).astimezone(tz)
+        en = _now().astimezone(tz)
+        if st.date() < en.date():
+            # Split across local calendar days spanned by the active execution session
+            day_secs: List[Tuple[date, float]] = []
+            cursor = st
+            while cursor.date() <= en.date():
+                next_mid = datetime.combine(cursor.date() + timedelta(days=1), datetime.min.time(), tzinfo=tz)
+                seg_end = min(en, next_mid)
+                secs = max(0.0, (seg_end - cursor).total_seconds())
+                if secs > 0:
+                    day_secs.append((cursor.date(), secs))
+                cursor = next_mid
+            tot_secs = sum(s for _, s in day_secs)
+            if tot_secs > 0 and len(day_secs) > 1:
+                allocated_m = 0
+                per_day: List[Tuple[date, int]] = []
+                for idx, (d, secs) in enumerate(day_secs):
+                    part = (minutes_delta - allocated_m) if idx == len(day_secs) - 1 else int(round(minutes_delta * (secs / tot_secs)))
+                    allocated_m += part
+                    if part > 0:
+                        per_day.append((d, part))
+                split_note = f"{reason + ' — ' if reason else ''}Split across overnight session dates ({st.date().isoformat()}..{en.date().isoformat()})"
+                touched: List[date] = []
+                for d, part in per_day:
+                    _apply_progress_minutes(
+                        db,
+                        job=job,
+                        minutes_delta=part,
+                        actor=actor,
+                        session=session,
+                        work_date=d,
+                        entry_type=entry_type,
+                        reason=split_note,
+                        approved_by_id=approved_by_id,
+                    )
+                    touched.append(d)
+                return touched
+
+    eff_date = today
+    eff_reason = reason
+    if minutes_delta > 1440 and not is_corr:
+        eff_reason = (
+            f"{reason + ' — ' if reason else ''}"
+            f"Multi-day manual hours attributed to {eff_date.isoformat()} without date range (adjust in Execution History if worked across multiple days)"
+        )
+    _apply_progress_minutes(
+        db,
+        job=job,
+        minutes_delta=minutes_delta,
+        actor=actor,
+        session=session,
+        work_date=eff_date,
+        entry_type=entry_type,
+        reason=eff_reason,
+        approved_by_id=approved_by_id,
+    )
+    return [eff_date]
 
 
 def _apply_progress_minutes(
@@ -244,6 +485,14 @@ def start_job(
             detail=f"Machine {machine.machine_code} is currently {machine.operational_status} and cannot start work.",
         )
     _validate_machine_compatibility(db, job, machine)
+
+    existing_job_session = _active_session_for_job(db, job.id)
+    if existing_job_session:
+        other_m = db.get(Machine, existing_job_session.machine_id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Job {job.job_number} already has an active running session on {other_m.machine_code if other_m else existing_job_session.machine_id}.",
+        )
 
     existing_session = _active_session_for_machine(db, machine.id)
     if existing_session:
@@ -347,6 +596,8 @@ def update_job_progress(
     hours_delta: float,
     actor: WorkspaceActor,
     work_date: Optional[date] = None,
+    work_date_start: Optional[date] = None,
+    work_date_end: Optional[date] = None,
     is_correction: bool = False,
     reason: Optional[str] = None,
 ) -> ToolJob:
@@ -376,15 +627,17 @@ def update_job_progress(
     prev_completed = job.completed_minutes
     prev_remaining = job.remaining_minutes
     minutes_delta = hours_to_minutes(hours_delta)
-    eff_date = work_date or _local_today(get_settings().COMPANY_TIMEZONE)
+    eff_date = _local_today(get_settings().COMPANY_TIMEZONE)
 
-    _apply_progress_minutes(
+    touched_work_dates = _distribute_progress_over_dates(
         db,
         job=job,
         minutes_delta=minutes_delta,
         actor=actor,
         session=active_session,
-        work_date=eff_date,
+        work_date=work_date,
+        work_date_start=work_date_start,
+        work_date_end=work_date_end,
         entry_type="CORRECTION" if is_correction else "PROGRESS",
         reason=reason,
         approved_by_id=actor.id if is_correction else None,
@@ -398,7 +651,11 @@ def update_job_progress(
         entity_type="tool_job",
         entity_id=job.id,
         previous_values={"completed_minutes": prev_completed, "remaining_minutes": prev_remaining},
-        updated_values={"completed_minutes": job.completed_minutes, "remaining_minutes": job.remaining_minutes},
+        updated_values={
+            "completed_minutes": job.completed_minutes,
+            "remaining_minutes": job.remaining_minutes,
+            "work_dates": [d.isoformat() for d in touched_work_dates],
+        },
         reason=reason,
     )
     emit_realtime_event(
@@ -413,7 +670,8 @@ def update_job_progress(
             "remaining_hours": minutes_to_hours(job.remaining_minutes),
         },
     )
-    _enqueue_for_date(db, eff_date, "job_progress_updated", actor.id)
+    for wd in sorted(set(touched_work_dates)):
+        _enqueue_for_date(db, wd, "job_progress_updated", actor.id)
     if job.assigned_machine_id:
         rebalance_machine_schedule(
             db,
@@ -421,6 +679,186 @@ def update_job_progress(
             actor=actor,
             anchor_date=eff_date,
             trigger_reason="job_progress_updated",
+            commit=False,
+        )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def reattribute_progress_entry(
+    db: Session,
+    *,
+    job_id: int,
+    entry_id: int,
+    actor: WorkspaceActor,
+    work_date: Optional[date] = None,
+    work_date_start: Optional[date] = None,
+    work_date_end: Optional[date] = None,
+    reason: Optional[str] = None,
+) -> ToolJob:
+    """Re-attribute an existing progress entry's work_date or split it across historical dates without altering total hours."""
+    job = db.get(ToolJob, job_id)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    entry = db.get(JobProgressEntry, entry_id)
+    if not entry or entry.job_id != job.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Progress entry not found")
+    if entry.minutes_delta == 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot reattribute a zero-minute entry")
+
+    tz_name = get_settings().COMPANY_TIMEZONE
+    old_date = entry.work_date
+    total_mins = entry.minutes_delta
+    if work_date_start and work_date_end:
+        if work_date_end < work_date_start:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="End date cannot be earlier than start date.")
+        total_days = (work_date_end - work_date_start).days + 1
+        if total_days > 90:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Date range limited to 90 days.")
+        dates_in_range = [work_date_start + timedelta(days=i) for i in range(total_days)]
+        weights: List[int] = []
+        machine = db.get(Machine, entry.machine_id or job.assigned_machine_id)
+        if machine:
+            for d in dates_in_range:
+                avail, _, _ = get_machine_daily_capacity_info(db, machine, d, tz_name)
+                weights.append(max(0, avail))
+        if sum(weights) <= 0:
+            weights = [1 for _ in dates_in_range]
+        total_w = sum(weights)
+        sign = 1 if total_mins >= 0 else -1
+        abs_total = abs(total_mins)
+        splits: List[Tuple[date, int]] = []
+        acc = 0
+        for d, w in zip(dates_in_range, weights):
+            part = int((abs_total * w) // total_w) if w > 0 else 0
+            splits.append((d, part))
+            acc += part
+        rem = abs_total - acc
+        for idx, (d, w) in enumerate(zip(dates_in_range, weights)):
+            if rem <= 0:
+                break
+            if w > 0:
+                splits[idx] = (d, splits[idx][1] + 1)
+                rem -= 1
+        splits = [(d, sign * p) for d, p in splits if p > 0]
+    elif work_date is not None:
+        splits = [(work_date, total_mins)]
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide work_date or work_date_start and work_date_end.")
+
+    if not splits:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid dates found to attribute hours.")
+
+    base_cumul = entry.cumulative_completed_minutes - entry.minutes_delta
+    first_d, first_m = splits[0]
+    note_txt = reason.strip() if reason and reason.strip() else f"Date attribution updated from {old_date.isoformat()}"
+    entry.work_date = first_d
+    entry.minutes_delta = first_m
+    entry.cumulative_completed_minutes = base_cumul + first_m
+    entry.reason = f"{note_txt} ({first_d.isoformat()})"
+    cur_cumul = entry.cumulative_completed_minutes
+
+    for extra_d, extra_m in splits[1:]:
+        cur_cumul += extra_m
+        db.add(
+            JobProgressEntry(
+                job_id=entry.job_id,
+                session_id=entry.session_id,
+                machine_id=entry.machine_id,
+                recorded_by_id=actor.id,
+                approved_by_id=actor.id,
+                entry_type=entry.entry_type,
+                minutes_delta=extra_m,
+                cumulative_completed_minutes=cur_cumul,
+                work_date=extra_d,
+                reason=f"{note_txt} ({work_date_start.isoformat() if work_date_start else extra_d.isoformat()}..{work_date_end.isoformat() if work_date_end else extra_d.isoformat()})",
+            )
+        )
+
+    record_audit(
+        db,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="JOB_PROGRESS_REATTRIBUTE",
+        entity_type="tool_job",
+        entity_id=job.id,
+        previous_values={"entry_id": entry_id, "work_date": old_date.isoformat()},
+        updated_values={"splits": [{"date": d.isoformat(), "minutes": m} for d, m in splits]},
+        reason=note_txt,
+    )
+    emit_realtime_event(db, event_type="job.progress_updated", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    for d, _ in [(old_date, 0)] + splits:
+        _enqueue_for_date(db, d, "progress_date_reattributed", actor.id)
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def revise_job_estimate(
+    db: Session,
+    *,
+    job_id: int,
+    actor: WorkspaceActor,
+    additional_remaining_hours: Optional[float] = None,
+    revised_required_hours: Optional[float] = None,
+    reason: str,
+) -> ToolJob:
+    """Revise estimated work on a job without erasing completed actual hours or losing audit trail of original estimate."""
+    job = db.get(ToolJob, job_id)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    if job.status in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot revise estimate for {job.status} job.")
+
+    prev_req = job.required_minutes
+    prev_rem = job.remaining_minutes
+    if additional_remaining_hours is not None:
+        add_mins = hours_to_minutes(additional_remaining_hours)
+        new_req = max(prev_req, job.completed_minutes) + add_mins
+    elif revised_required_hours is not None:
+        new_req = hours_to_minutes(revised_required_hours)
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide additional_remaining_hours or revised_required_hours.")
+
+    if new_req <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Revised estimate must be positive.")
+
+    job.required_minutes = new_req
+    job.remaining_minutes = compute_remaining_minutes(new_req, job.completed_minutes)
+    overrun = compute_overrun_minutes(new_req, job.completed_minutes)
+    job.overrun_minutes = overrun
+    job.is_overrun = overrun > 0
+
+    _record_status_change(
+        db,
+        job,
+        job.status,
+        job.status,
+        actor.id,
+        f"Estimate revised: {minutes_to_hours(prev_req)}h -> {minutes_to_hours(new_req)}h ({reason.strip()})",
+    )
+    record_audit(
+        db,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="JOB_ESTIMATE_REVISE",
+        entity_type="tool_job",
+        entity_id=job.id,
+        previous_values={"required_minutes": prev_req, "remaining_minutes": prev_rem},
+        updated_values={"required_minutes": job.required_minutes, "remaining_minutes": job.remaining_minutes},
+        reason=reason.strip(),
+    )
+    today = _local_today(get_settings().COMPANY_TIMEZONE)
+    _enqueue_for_date(db, today, "job_estimate_revised", actor.id)
+    emit_realtime_event(db, event_type="job.updated", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    if job.assigned_machine_id:
+        rebalance_machine_schedule(
+            db,
+            machine_id=job.assigned_machine_id,
+            actor=actor,
+            anchor_date=today,
+            trigger_reason="job_estimate_revised",
             commit=False,
         )
     db.commit()
@@ -436,6 +874,9 @@ def pause_job(
     pause_reason: str,
     safe_stop_confirmed: bool,
     hours_completed_delta: float = 0.0,
+    work_date: Optional[date] = None,
+    work_date_start: Optional[date] = None,
+    work_date_end: Optional[date] = None,
     interruption_type: str = "MANUAL_PAUSE",
 ) -> JobInterruption:
     if not safe_stop_confirmed:
@@ -464,15 +905,18 @@ def pause_job(
     )
     now = _now()
     eff_date = _local_today(get_settings().COMPANY_TIMEZONE)
+    touched_dates = [eff_date]
 
     if hours_completed_delta > 0:
-        _apply_progress_minutes(
+        touched_dates = _distribute_progress_over_dates(
             db,
             job=job,
             minutes_delta=hours_to_minutes(hours_completed_delta),
             actor=actor,
             session=active_session,
-            work_date=eff_date,
+            work_date=work_date,
+            work_date_start=work_date_start,
+            work_date_end=work_date_end,
             reason=f"Progress recorded on pause: {pause_reason}",
         )
 
@@ -551,7 +995,9 @@ def pause_job(
         entity_id=job.id,
         payload={"job_id": job.id, "machine_id": machine.id, "status": "PAUSED"},
     )
-    _enqueue_for_date(db, eff_date, "job_paused", actor.id)
+    _normalize_machine_queue_positions(db, machine.id)
+    for wd in sorted(set(touched_dates) | {eff_date}):
+        _enqueue_for_date(db, wd, "job_paused", actor.id)
     rebalance_machine_schedule(
         db,
         machine_id=machine.id,
@@ -592,6 +1038,25 @@ def resume_job(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Machine {machine.machine_code} is {machine.operational_status} and cannot resume work.",
+        )
+
+    existing_job_session = _active_session_for_job(db, job.id)
+    if existing_job_session:
+        other_m = db.get(Machine, existing_job_session.machine_id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Job {job.job_number} already has an active session on {other_m.machine_code if other_m else existing_job_session.machine_id}.",
+        )
+
+    blocking_urgent = _blocking_urgent_job_on_machine(db, machine.id, job)
+    if blocking_urgent:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot resume paused job {job.job_number} while urgent job {blocking_urgent.job_number} "
+                f"({blocking_urgent.tool_name}) is {blocking_urgent.status} on {machine.machine_code}. "
+                "Complete or cancel the urgent job first."
+            ),
         )
 
     existing_session = _active_session_for_machine(db, machine.id)
@@ -683,6 +1148,7 @@ def resume_job(
         entity_id=job.id,
         payload={"job_id": job.id, "machine_id": machine.id, "status": "RUNNING"},
     )
+    _ensure_in_queue(db, machine.id, job.id, front=True)
     _enqueue_for_date(db, _local_today(get_settings().COMPANY_TIMEZONE), "job_resumed", actor.id)
     rebalance_machine_schedule(db, machine_id=machine.id, actor=actor, trigger_reason="job_resumed", commit=False)
     db.commit()
@@ -696,6 +1162,9 @@ def complete_job(
     job_id: int,
     actor: WorkspaceActor,
     final_hours_delta: float = 0.0,
+    work_date: Optional[date] = None,
+    work_date_start: Optional[date] = None,
+    work_date_end: Optional[date] = None,
     notes: Optional[str] = None,
 ) -> Dict[str, Any]:
     job = db.get(ToolJob, job_id)
@@ -710,6 +1179,7 @@ def complete_job(
     machine = _lock_machine(db, job.assigned_machine_id) if job.assigned_machine_id else None
     now = _now()
     eff_date = _local_today(get_settings().COMPANY_TIMEZONE)
+    touched_dates = [eff_date]
 
     active_session = db.scalar(
         select(JobExecutionSession).where(
@@ -718,13 +1188,15 @@ def complete_job(
         )
     )
     if final_hours_delta > 0:
-        _apply_progress_minutes(
+        touched_dates = _distribute_progress_over_dates(
             db,
             job=job,
             minutes_delta=hours_to_minutes(final_hours_delta),
             actor=actor,
             session=active_session,
-            work_date=eff_date,
+            work_date=work_date,
+            work_date_start=work_date_start,
+            work_date_end=work_date_end,
             reason=notes or "Completion progress",
         )
 
@@ -739,12 +1211,11 @@ def complete_job(
     job.awaiting_resume = False
 
     if machine:
-        # Remove from active queue
-        q_item = db.scalar(
-            select(MachineJobQueue).where(MachineJobQueue.machine_id == machine.id, MachineJobQueue.job_id == job.id)
-        )
-        if q_item:
+        # Remove completed job from ALL machine queues and renormalize
+        for q_item in db.scalars(select(MachineJobQueue).where(MachineJobQueue.job_id == job.id)).all():
             db.delete(q_item)
+        db.flush()
+        _normalize_machine_queue_positions(db, machine.id)
         if not _active_session_for_machine(db, machine.id):
             machine.operational_status = "IDLE"
 
@@ -801,7 +1272,8 @@ def complete_job(
             "offered_resume_job_id": offered_resume_job.id if offered_resume_job else None,
         },
     )
-    _enqueue_for_date(db, eff_date, "job_completed", actor.id)
+    for wd in sorted(set(touched_dates) | {eff_date}):
+        _enqueue_for_date(db, wd, "job_completed", actor.id)
     if machine:
         rebalance_machine_schedule(
             db,

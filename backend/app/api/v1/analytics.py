@@ -141,16 +141,52 @@ def get_dashboard_overview(
             .where(MachineJobQueue.machine_id == m.id)
             .order_by(MachineJobQueue.queue_position)
         ).unique().all()
+        prio_rank = {"URGENT": 0, "HIGH": 1, "NORMAL": 2, "LOW": 3}
+        active_queue_jobs = [
+            q.job
+            for q in q_rows
+            if q.job.status not in ("COMPLETED", "CANCELLED") and q.job.assigned_machine_id == m.id
+        ]
+        # Also include any assigned active jobs not yet in MachineJobQueue safely
+        seen_q_ids = {j.id for j in active_queue_jobs}
+        for j in jobs:
+            if j.assigned_machine_id == m.id and j.id not in seen_q_ids and j.status not in ("COMPLETED", "CANCELLED"):
+                active_queue_jobs.append(j)
+                seen_q_ids.add(j.id)
+
+        pos_map = {q.job_id: q.queue_position for q in q_rows}
+        active_queue_jobs.sort(
+            key=lambda j: (
+                0 if j.status == "RUNNING"
+                else 1 if ((j.priority == "URGENT" or j.is_urgent) and j.status in ("PENDING", "SCHEDULED"))
+                else 2 if (j.priority == "URGENT" or j.is_urgent)
+                else 3 if j.status == "PAUSED"
+                else 4,
+                prio_rank.get(j.priority, 2),
+                pos_map.get(j.id, 999999),
+                j.id,
+            )
+        )
+
+        # Next scheduled job should point to highest-priority runnable PENDING/SCHEDULED job (not PAUSED/RUNNING)
         next_job = next(
             (
-                q.job
-                for q in q_rows
-                if q.job.status not in ("COMPLETED", "CANCELLED") and (not current_job or q.job_id != current_job.id)
+                j
+                for j in active_queue_jobs
+                if j.status in ("PENDING", "SCHEDULED") and (not current_job or j.id != current_job.id)
+            ),
+            None,
+        )
+        pending_urgent_job = next(
+            (
+                j
+                for j in active_queue_jobs
+                if (j.is_urgent or j.priority == "URGENT") and j.status in ("PENDING", "SCHEDULED") and (not current_job or j.id != current_job.id)
             ),
             None,
         )
 
-        # Also check paused awaiting resume job on this machine
+        # Paused job awaiting action on this machine
         awaiting_resume_job = next(
             (j for j in jobs if j.assigned_machine_id == m.id and j.status == "PAUSED" and j.awaiting_resume),
             None,
@@ -159,6 +195,14 @@ def get_dashboard_overview(
             (j for j in jobs if j.assigned_machine_id == m.id and j.status == "PAUSED"),
             None,
         )
+        blocking_urgent_for_paused = next(
+            (
+                j
+                for j in active_queue_jobs
+                if (j.is_urgent or j.priority == "URGENT") and j.status in ("PENDING", "SCHEDULED", "RUNNING")
+            ),
+            None,
+        ) if (latest_paused_job and not (latest_paused_job.is_urgent or latest_paused_job.priority == "URGENT")) else None
 
         if day_sum.capacity_status == "OVERLOAD":
             overloaded_machines.append(
@@ -194,11 +238,14 @@ def get_dashboard_overview(
                 "required_hours": minutes_to_hours(current_job.required_minutes),
                 "completed_hours": minutes_to_hours(current_job.completed_minutes),
                 "remaining_hours": minutes_to_hours(current_job.remaining_minutes),
+                "is_overrun": current_job.is_overrun,
+                "overrun_hours": minutes_to_hours(current_job.overrun_minutes),
+                "is_unplanned_execution": day_sum.planned_minutes == 0,
                 "progress_pct": round((current_job.completed_minutes / current_job.required_minutes) * 100, 1)
                 if current_job.required_minutes > 0
                 else 0.0,
                 "assigned_operator_name": active_sess.operator.full_name if active_sess.operator else None,
-                "estimated_completion": est_comp.isoformat() if est_comp else None,
+                "estimated_completion": _as_utc(est_comp).isoformat() if est_comp else None,
                 "session_id": active_sess.id,
                 "started_at": sess_started.isoformat(),
                 "current_session_elapsed_seconds": curr_elapsed_secs,
@@ -230,6 +277,7 @@ def get_dashboard_overview(
                 "capacity_status": day_sum.capacity_status,
                 "today_allocated_hours": minutes_to_hours(day_sum.planned_minutes),
                 "today_available_hours": minutes_to_hours(day_sum.available_minutes),
+                "today_actual_hours": minutes_to_hours(day_sum.actual_minutes),
                 "last_updated_at": last_updated_ts,
                 "current_job": current_job_payload,
                 "paused_job": (
@@ -240,6 +288,8 @@ def get_dashboard_overview(
                         "required_hours": minutes_to_hours(latest_paused_job.required_minutes),
                         "completed_hours": minutes_to_hours(latest_paused_job.completed_minutes),
                         "remaining_hours": minutes_to_hours(latest_paused_job.remaining_minutes),
+                        "is_overrun": latest_paused_job.is_overrun,
+                        "overrun_hours": minutes_to_hours(latest_paused_job.overrun_minutes),
                         "prior_elapsed_seconds": prior_elapsed_by_job.get(latest_paused_job.id, 0),
                     }
                     if not current_job_payload and latest_paused_job
@@ -252,9 +302,33 @@ def get_dashboard_overview(
                         "tool_name": next_job.tool_name,
                         "status": next_job.status,
                         "priority": next_job.priority,
+                        "is_urgent": next_job.is_urgent or next_job.priority == "URGENT",
                         "remaining_hours": minutes_to_hours(next_job.remaining_minutes),
                     }
                     if next_job
+                    else None
+                ),
+                "pending_urgent_job": (
+                    {
+                        "id": pending_urgent_job.id,
+                        "job_number": pending_urgent_job.job_number,
+                        "tool_name": pending_urgent_job.tool_name,
+                        "status": pending_urgent_job.status,
+                        "priority": pending_urgent_job.priority,
+                        "remaining_hours": minutes_to_hours(pending_urgent_job.remaining_minutes),
+                    }
+                    if pending_urgent_job
+                    else None
+                ),
+                "resume_blocked_by_urgent": (
+                    {
+                        "job_id": blocking_urgent_for_paused.id,
+                        "job_number": blocking_urgent_for_paused.job_number,
+                        "tool_name": blocking_urgent_for_paused.tool_name,
+                        "status": blocking_urgent_for_paused.status,
+                        "remaining_hours": minutes_to_hours(blocking_urgent_for_paused.remaining_minutes),
+                    }
+                    if blocking_urgent_for_paused
                     else None
                 ),
                 "awaiting_resume_job": (
@@ -264,6 +338,8 @@ def get_dashboard_overview(
                         "tool_name": awaiting_resume_job.tool_name,
                         "completed_hours": minutes_to_hours(awaiting_resume_job.completed_minutes),
                         "remaining_hours": minutes_to_hours(awaiting_resume_job.remaining_minutes),
+                        "is_overrun": awaiting_resume_job.is_overrun,
+                        "overrun_hours": minutes_to_hours(awaiting_resume_job.overrun_minutes),
                         "prior_elapsed_seconds": prior_elapsed_by_job.get(awaiting_resume_job.id, 0),
                     }
                     if awaiting_resume_job

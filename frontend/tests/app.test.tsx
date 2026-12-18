@@ -9,7 +9,9 @@ import { CapacityCalendarPage } from "../src/pages/CapacityCalendarPage";
 import { MachinesPage } from "../src/pages/MachinesPage";
 import { ProductionPlanningPage } from "../src/pages/ProductionPlanningPage";
 import { JobsPage } from "../src/pages/JobsPage";
+import { OperatorWorkspacePage } from "../src/pages/OperatorWorkspacePage";
 import { SettingsPage } from "../src/pages/SettingsPage";
+import { formatIstDateTime, formatIstTime } from "../src/utils/time";
 import * as apiModule from "../src/services/api";
 import { StatusBadge, PriorityBadge, ProgressBar } from "../src/components/ui/Badges";
 import { LiveTimer, formatHms } from "../src/components/ui/LiveTimer";
@@ -363,6 +365,147 @@ describe("MachinaIQ UI components", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete shift S1" }));
     expect(await screen.findByText(/Delete Shift — Day Shift/i)).toBeInTheDocument();
     expect(screen.getByText(/assigned to 1 machine working-day slot/i)).toBeInTheDocument();
+    spy.mockRestore();
+  });
+
+  it("formats naive UTC and zone-aware server timestamps consistently in Asia/Kolkata IST", () => {
+    // 10:00:00 UTC == 03:30:00 pm IST
+    expect(formatIstTime("2026-12-17T10:00:00")).toContain("03:30:00");
+    expect(formatIstTime("2026-12-17T10:00:00")).toContain("IST");
+    expect(formatIstDateTime("2026-12-17T10:00:00Z")).toContain("17 Dec 2026");
+    expect(formatIstDateTime("2026-12-17T10:00:00Z")).toContain("IST");
+  });
+
+  it("renders OperatorWorkspacePage with Start Urgent Job, Resume blocked notice, Overrun and Unplanned indicators", async () => {
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string) => {
+      if (path.startsWith("/dashboard/overview")) {
+        return Promise.resolve({
+          planning_year: 2026,
+          planning_month: 12,
+          server_utc_now: "2026-12-17T10:00:00Z",
+          machine_cards: [
+            {
+              machine_id: 5,
+              machine_code: "M1",
+              machine_name: "Okuma 1",
+              category_name: "Finish machining",
+              operational_status: "IDLE",
+              daily_available_hours: 22,
+              today_available_hours: 22,
+              today_allocated_hours: 0,
+              today_actual_hours: 0,
+              today_utilization_pct: 0,
+              today_capacity_status: "AVAILABLE",
+              last_updated_at: "2026-12-17T10:00:00Z",
+              current_job: null,
+              paused_job: {
+                id: 8,
+                job_number: "D321",
+                tool_name: "Upper Die",
+                completed_hours: 30,
+                remaining_hours: 70,
+                is_overrun: false,
+                overrun_hours: 0,
+                prior_elapsed_seconds: 0,
+              },
+              pending_urgent_job: {
+                id: 10,
+                job_number: "777",
+                tool_name: "Urgent Block",
+                status: "SCHEDULED",
+                priority: "URGENT",
+                remaining_hours: 20,
+              },
+              resume_blocked_by_urgent: {
+                job_id: 10,
+                job_number: "777",
+                tool_name: "Urgent Block",
+                status: "SCHEDULED",
+                remaining_hours: 20,
+              },
+              next_scheduled_job: {
+                id: 10,
+                job_number: "777",
+                tool_name: "Urgent Block",
+                status: "SCHEDULED",
+                priority: "URGENT",
+                is_urgent: true,
+                remaining_hours: 20,
+              },
+              awaiting_resume_job: null,
+            },
+            {
+              machine_id: 6,
+              machine_code: "M2",
+              machine_name: "Okuma 2",
+              category_name: "Finish machining",
+              operational_status: "RUNNING",
+              daily_available_hours: 22,
+              today_available_hours: 22,
+              today_allocated_hours: 0,
+              today_actual_hours: 66,
+              today_utilization_pct: 0,
+              today_capacity_status: "AVAILABLE",
+              last_updated_at: "2026-12-17T10:00:00Z",
+              current_job: {
+                id: 9,
+                job_number: "D322",
+                tool_name: "Lower Die",
+                priority: "NORMAL",
+                required_hours: 50,
+                completed_hours: 66,
+                remaining_hours: 0,
+                is_overrun: true,
+                overrun_hours: 16,
+                is_unplanned_execution: true,
+                progress_pct: 132,
+                started_at: "2026-12-17T08:00:00Z",
+                prior_elapsed_seconds: 0,
+                current_session_elapsed_seconds: 7200,
+                total_elapsed_seconds: 7200,
+                estimated_completion_at: "2026-12-17T10:00:00Z",
+                last_updated_at: "2026-12-17T10:00:00Z",
+                operator_name: "Workspace Team",
+              },
+              paused_job: null,
+              pending_urgent_job: null,
+              resume_blocked_by_urgent: null,
+              next_scheduled_job: null,
+              awaiting_resume_job: null,
+            },
+          ],
+        });
+      }
+      if (path === "/machines/5/queue") {
+        return Promise.resolve({
+          queue: [
+            { queue_id: 11, position: 1, job_id: 10, job_number: "777", tool_name: "Urgent Block", priority: "URGENT", is_urgent: true, status: "SCHEDULED", required_hours: 20, completed_hours: 0, remaining_hours: 20 },
+            { queue_id: 8, position: 2, job_id: 8, job_number: "D321", tool_name: "Upper Die", priority: "NORMAL", is_urgent: false, status: "PAUSED", required_hours: 100, completed_hours: 30, remaining_hours: 70 },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <OperatorWorkspacePage planningYear={2026} planningMonth={12} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // M2 runs active overrun unplanned job first
+    expect(await screen.findByText(/Unplanned \/ Extra Machining/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/132%/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/\+16h overrun/i)).toBeInTheDocument();
+
+    // Switch to M1 to verify Urgent Ready CTA & locked Resume
+    fireEvent.click(screen.getByRole("button", { name: /M1/i }));
+    expect(await screen.findByRole("button", { name: /Start Urgent Job/i })).toBeInTheDocument();
+    expect(screen.getByText(/Resume is locked until urgent job/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Resume Job/i })).toBeDisabled();
     spy.mockRestore();
   });
 });

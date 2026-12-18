@@ -23,14 +23,17 @@ from app.models.machine import Machine
 from app.scheduling.calculations import compute_remaining_minutes, hours_to_minutes, minutes_to_hours
 from app.scheduling.engine import (
     _clear_future_job_allocations,
+    _ensure_in_queue,
     _job_outstanding_setup_minutes,
     auto_schedule_job,
     complete_job,
     insert_urgent_job,
     pause_job,
+    reattribute_progress_entry,
     rebalance_machine_schedule,
     report_breakdown,
     resume_job,
+    revise_job_estimate,
     start_job,
     update_job_progress,
 )
@@ -41,8 +44,10 @@ from app.schemas.job import (
     JobCreate,
     JobOut,
     JobPauseRequest,
+    JobProgressReattributeRequest,
     JobProgressRequest,
     JobResumeRequest,
+    JobReviseEstimateRequest,
     JobStartRequest,
     JobUpdate,
     UrgentJobInsertRequest,
@@ -273,12 +278,7 @@ def create_job(
         db.add(JobMachineCompatibility(job_id=job.id, machine_id=m_id))
 
     if payload.assigned_machine_id:
-        max_pos = db.scalar(
-            select(func.coalesce(func.max(MachineJobQueue.queue_position), 0)).where(
-                MachineJobQueue.machine_id == payload.assigned_machine_id
-            )
-        )
-        db.add(MachineJobQueue(machine_id=payload.assigned_machine_id, job_id=job.id, queue_position=(max_pos or 0) + 1))
+        _ensure_in_queue(db, payload.assigned_machine_id, job.id, front=(job.priority == "URGENT" or job.is_urgent))
 
     db.add(JobStatusHistory(job_id=job.id, from_status=None, to_status=initial_status, changed_by_id=current_user.id, reason="Job created"))
     record_audit(
@@ -378,6 +378,8 @@ def update_job(
             needs_rebalance = True
         job.priority = payload.priority
         job.is_urgent = payload.priority == "URGENT"
+        if job.assigned_machine_id:
+            _ensure_in_queue(db, job.assigned_machine_id, job.id, front=job.is_urgent)
     if payload.planned_start_at is not None:
         job.planned_start_at = payload.planned_start_at
     if payload.planned_completion_at is not None:
@@ -398,6 +400,7 @@ def update_job(
         needs_rebalance = True
         if payload.assigned_machine_id is None:
             job.assigned_machine_id = None
+            _ensure_in_queue(db, None, job.id)
             has_allocs = db.scalar(
                 select(func.count(DailyMachineAllocation.id)).where(
                     DailyMachineAllocation.job_id == job.id, DailyMachineAllocation.planned_minutes > 0
@@ -413,19 +416,7 @@ def update_job(
             if compat_ids and payload.assigned_machine_id not in compat_ids:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Assigned machine is not compatible with job")
             job.assigned_machine_id = payload.assigned_machine_id
-            existing_q = db.scalar(
-                select(MachineJobQueue).where(
-                    MachineJobQueue.machine_id == payload.assigned_machine_id,
-                    MachineJobQueue.job_id == job.id,
-                )
-            )
-            if not existing_q:
-                max_q = db.scalar(
-                    select(func.coalesce(func.max(MachineJobQueue.queue_position), 0)).where(
-                        MachineJobQueue.machine_id == payload.assigned_machine_id
-                    )
-                )
-                db.add(MachineJobQueue(machine_id=payload.assigned_machine_id, job_id=job.id, queue_position=(max_q or 0) + 1))
+            _ensure_in_queue(db, payload.assigned_machine_id, job.id, front=(job.priority == "URGENT" or job.is_urgent))
 
     record_audit(
         db,
@@ -510,11 +501,63 @@ def api_update_progress(
         hours_delta=payload.hours_delta,
         actor=current_user,
         work_date=payload.work_date,
+        work_date_start=payload.work_date_start,
+        work_date_end=payload.work_date_end,
         is_correction=payload.is_correction,
         reason=payload.reason,
     )
     return {
         "job_id": job.id,
+        "completed_hours": minutes_to_hours(job.completed_minutes),
+        "remaining_hours": minutes_to_hours(job.remaining_minutes),
+        "is_overrun": job.is_overrun,
+        "overrun_hours": minutes_to_hours(job.overrun_minutes),
+    }
+
+
+@router.patch("/{job_id}/progress/{entry_id}/reattribute")
+def api_reattribute_progress_entry(
+    job_id: int,
+    entry_id: int,
+    payload: JobProgressReattributeRequest,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    job = reattribute_progress_entry(
+        db,
+        job_id=job_id,
+        entry_id=entry_id,
+        actor=current_user,
+        work_date=payload.work_date,
+        work_date_start=payload.work_date_start,
+        work_date_end=payload.work_date_end,
+        reason=payload.reason,
+    )
+    return {
+        "job_id": job.id,
+        "completed_hours": minutes_to_hours(job.completed_minutes),
+        "remaining_hours": minutes_to_hours(job.remaining_minutes),
+    }
+
+
+@router.post("/{job_id}/revise-estimate")
+def api_revise_job_estimate(
+    job_id: int,
+    payload: JobReviseEstimateRequest,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    job = revise_job_estimate(
+        db,
+        job_id=job_id,
+        actor=current_user,
+        additional_remaining_hours=payload.additional_remaining_hours,
+        revised_required_hours=payload.revised_required_hours,
+        reason=payload.reason,
+    )
+    return {
+        "job_id": job.id,
+        "required_hours": minutes_to_hours(job.required_minutes),
         "completed_hours": minutes_to_hours(job.completed_minutes),
         "remaining_hours": minutes_to_hours(job.remaining_minutes),
         "is_overrun": job.is_overrun,
@@ -536,6 +579,9 @@ def api_pause_job(
         pause_reason=payload.pause_reason,
         safe_stop_confirmed=payload.safe_stop_confirmed,
         hours_completed_delta=payload.hours_completed_delta,
+        work_date=payload.work_date,
+        work_date_start=payload.work_date_start,
+        work_date_end=payload.work_date_end,
     )
     return {
         "interruption_id": interruption.id,
@@ -583,6 +629,9 @@ def api_complete_job(
         job_id=job_id,
         actor=current_user,
         final_hours_delta=payload.final_hours_delta,
+        work_date=payload.work_date,
+        work_date_start=payload.work_date_start,
+        work_date_end=payload.work_date_end,
         notes=payload.notes,
     )
     offered = res["offered_resume_job"]

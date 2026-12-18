@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileArchive, FileSpreadsheet, RefreshCw } from "lucide-react";
 import { apiDownload, apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
+import { formatIstDateTime } from "../utils/time";
 
 const ANALYTICAL_TYPES = [
   { id: "planned_vs_actual", label: "Planned vs Actual" },
@@ -146,7 +147,7 @@ export function ReportsPage({
             Queue Status: <strong>{statusData.queue_status}</strong>
             {statusData.latest_reports?.XLSX && (
               <span className="ml-3 text-slate-500">
-                Last Generated: {statusData.latest_reports.XLSX.generated_at?.slice(0, 19).replace("T", " ")} (Rev{" "}
+                Last Generated: {formatIstDateTime(statusData.latest_reports.XLSX.generated_at)} (Rev{" "}
                 {statusData.latest_reports.XLSX.data_revision})
               </span>
             )}
@@ -229,7 +230,7 @@ export function ReportsPage({
                   <td className="px-2.5 py-1.5">{h.generation_trigger}</td>
                   <td className="px-2.5 py-1.5 tabular-nums">{(h.file_size_bytes / 1024).toFixed(1)} KB</td>
                   <td className="px-2.5 py-1.5"><StatusBadge status={h.status} /></td>
-                  <td className="px-2.5 py-1.5 tabular-nums">{h.generated_at?.slice(0, 19).replace("T", " ")}</td>
+                  <td className="px-2.5 py-1.5 tabular-nums">{formatIstDateTime(h.generated_at)}</td>
                   <td className="px-2.5 py-1.5 text-right">
                     <button
                       type="button"

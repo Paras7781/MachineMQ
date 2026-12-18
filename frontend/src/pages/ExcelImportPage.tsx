@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Upload } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
+import { formatIstDateTime } from "../utils/time";
 
 export function ExcelImportPage() {
   const queryClient = useQueryClient();
@@ -148,7 +149,7 @@ export function ExcelImportPage() {
               <div>
                 <strong>#{b.id} {b.filename}</strong> ({b.status}) — Valid: {b.valid_rows}, Errors: {b.error_rows}
               </div>
-              <span className="text-[11px] text-slate-500">{b.created_at?.slice(0, 19).replace("T", " ")}</span>
+              <span className="text-[11px] text-slate-500">{formatIstDateTime(b.created_at)}</span>
             </div>
           ))}
         </div>

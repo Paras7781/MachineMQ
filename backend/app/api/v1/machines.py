@@ -316,6 +316,23 @@ def get_machine_queue(
 
     today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
     day_cap = get_machine_day_summary(db, m, today, get_settings().COMPANY_TIMEZONE)
+    prio_rank = {"URGENT": 0, "HIGH": 1, "NORMAL": 2, "LOW": 3}
+    valid_q = [
+        q for q in q_rows
+        if q.job.status not in ("COMPLETED", "CANCELLED") and q.job.assigned_machine_id == m.id
+    ]
+    valid_q.sort(
+        key=lambda q: (
+            0 if q.job.status == "RUNNING"
+            else 1 if ((q.job.priority == "URGENT" or q.job.is_urgent) and q.job.status in ("PENDING", "SCHEDULED"))
+            else 2 if (q.job.priority == "URGENT" or q.job.is_urgent)
+            else 3 if q.job.status == "PAUSED"
+            else 4,
+            prio_rank.get(q.job.priority, 2),
+            q.queue_position,
+            q.job.id,
+        )
+    )
     return {
         "machine": {
             "id": m.id,
@@ -329,19 +346,21 @@ def get_machine_queue(
         "queue": [
             {
                 "queue_id": q.id,
-                "position": q.queue_position,
+                "position": idx,
                 "job_id": q.job.id,
                 "job_number": q.job.job_number,
                 "tool_name": q.job.tool_name,
                 "priority": q.job.priority,
+                "is_urgent": q.job.is_urgent or q.job.priority == "URGENT",
                 "status": q.job.status,
                 "awaiting_resume": q.job.awaiting_resume,
                 "required_hours": minutes_to_hours(q.job.required_minutes),
                 "completed_hours": minutes_to_hours(q.job.completed_minutes),
                 "remaining_hours": minutes_to_hours(q.job.remaining_minutes),
+                "is_overrun": q.job.is_overrun,
+                "overrun_hours": minutes_to_hours(q.job.overrun_minutes),
             }
-            for q in q_rows
-            if q.job.status not in ("COMPLETED", "CANCELLED")
+            for idx, q in enumerate(valid_q, start=1)
         ],
     }
 

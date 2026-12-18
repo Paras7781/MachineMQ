@@ -316,7 +316,49 @@ def main() -> None:
             )
             print("[E2E] Capacity Calendar shift create/auto-calc/edit/delete verified.")
 
-            # Operator resumes and completes job cleanly
+            # Urgent job insertion on M2 while JOB-2026-002 is PAUSED:
+            # Verify urgent priority ordering, Start Urgent Job CTA, and locked Resume until urgent completes
+            urg_status = mgr_page.evaluate(
+                """async () => {
+                    const mRes = await (await fetch('/api/v1/machines', {credentials:'include'})).json();
+                    const m2 = mRes.find(m => m.machine_code === 'M2').id;
+                    const r = await fetch('/api/v1/jobs/urgent/insert', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        credentials: 'include',
+                        body: JSON.stringify({
+                            machine_id: m2,
+                            job_number: 'E2E-URG-1',
+                            tool_name: 'E2E Urgent Block',
+                            required_hours: 4.0,
+                            setup_hours: 0.5,
+                            safe_stop_confirmed: true,
+                            auto_start_urgent: false,
+                            preview_only: false,
+                            reason: 'E2E urgent verification'
+                        })
+                    });
+                    return r.status;
+                }"""
+            )
+            assert urg_status == 200, f"Expected 200 on urgent insert, got {urg_status}"
+            op_page.reload(wait_until="domcontentloaded")
+            op_page.click('button:has-text("M2")')
+            op_page.wait_for_selector('button:has-text("Start Urgent Job")', timeout=10000)
+            op_page.wait_for_selector("text=Resume is locked until urgent job", timeout=10000)
+            assert op_page.is_disabled('button:has-text("Resume Job")'), "Resume Job must stay disabled while urgent is pending"
+            op_page.click('button:has-text("Start Urgent Job")')
+            op_page.wait_for_selector('[data-testid="live-session-timer"]', timeout=10000)
+            op_page.click('button:has-text("Complete Job")')
+            op_page.click('button:has-text("Confirm")')
+            op_page.locator('button:has-text("Start Urgent Job")').wait_for(state="detached", timeout=10000)
+            op_page.wait_for_function(
+                "() => document.querySelectorAll('[data-testid=\"live-session-timer\"]').length === 0",
+                timeout=10000,
+            )
+            print("[E2E] Urgent queue priority, Start Urgent Job CTA, and Resume lock/unlock verified.")
+
+            # Operator resumes and completes original job cleanly
             op_page.click('button:has-text("Resume Job")')
             op_page.check('input[type="checkbox"]')
             op_page.click('button:has-text("Confirm")')
@@ -329,14 +371,22 @@ def main() -> None:
             )
             print("[E2E] Resume and Complete verified.")
 
-            # Verify /audit, /settings open without login and /users redirects safely to /
-            op_page.goto(f"{base_url}/audit", wait_until="domcontentloaded")
-            op_page.wait_for_selector("text=Audit Logs", timeout=10000)
-            op_page.goto(f"{base_url}/settings", wait_until="domcontentloaded")
-            op_page.wait_for_selector("text=Application & Report Policy Settings", timeout=10000)
+            # Verify remaining functional pages load cleanly (all 17 routes covered)
+            for route, marker in [
+                ("/machines", "Machine Master"),
+                ("/jobs", "Tool / Job Master"),
+                ("/paused", "Paused Jobs"),
+                ("/urgent", "Urgent Jobs"),
+                ("/import", "Excel Master Schedule Import Wizard"),
+                ("/audit", "Immutable Audit Logs"),
+                ("/settings", "Application & Report Policy Settings"),
+            ]:
+                op_page.goto(f"{base_url}{route}", wait_until="domcontentloaded")
+                op_page.wait_for_selector(f"text={marker}", timeout=10000)
+
             op_page.goto(f"{base_url}/users", wait_until="domcontentloaded")
             op_page.wait_for_url(f"{base_url}/", timeout=10000)
-            print("[E2E] Unauthenticated multi-page shared access verified.")
+            print("[E2E] Unauthenticated multi-page 17-route shared access verified.")
 
             assert len(console_errors) == 0, f"Browser errors occurred: {console_errors}"
             browser.close()

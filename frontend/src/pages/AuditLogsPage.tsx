@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { apiFetch } from "../services/api";
+import { formatIstDateTime } from "../utils/time";
 
 export function AuditLogsPage() {
   const [action, setAction] = useState("");
@@ -59,7 +60,7 @@ export function AuditLogsPage() {
               <tr><td colSpan={6} className="p-4 text-center text-slate-500">Loading audit logs...</td></tr>
             ) : logs.map((l) => (
               <tr key={l.id}>
-                <td className="px-3 py-2 tabular-nums whitespace-nowrap">{l.created_at?.slice(0, 19).replace("T", " ")}</td>
+                <td className="px-3 py-2 tabular-nums whitespace-nowrap">{formatIstDateTime(l.created_at)}</td>
                 <td className="px-3 py-2 font-semibold">{l.actor_username}</td>
                 <td className="px-3 py-2 font-mono text-navy-800 dark:text-blue-400">{l.action}</td>
                 <td className="px-3 py-2">{l.entity_type} #{l.entity_id || "-"}</td>

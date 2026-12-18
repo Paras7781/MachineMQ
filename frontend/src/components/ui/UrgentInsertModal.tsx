@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Zap } from "lucide-react";
 import { apiFetch } from "../../services/api";
 import { Modal } from "./Modal";
 import type { Machine, ToolJob } from "../../types";
+import { formatIstDateTime } from "../../utils/time";
 
 interface UrgentInsertModalProps {
   open: boolean;
@@ -246,7 +247,7 @@ export function UrgentInsertModal({
                       <strong>{imp.job_number}</strong> ({imp.tool_name}) — {imp.action}
                     </span>
                     <span className="tabular-nums text-slate-600 dark:text-slate-400">
-                      {imp.remaining_hours}h rem • New Est: {imp.new_estimated_completion?.slice(0, 16).replace("T", " ")}
+                      {imp.remaining_hours}h rem • New Est: {formatIstDateTime(imp.new_estimated_completion)}
                     </span>
                   </div>
                 ))

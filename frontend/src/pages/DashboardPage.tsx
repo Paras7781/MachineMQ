@@ -32,6 +32,7 @@ import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges
 import { LiveTimer, formatHms } from "../components/ui/LiveTimer";
 import { Modal } from "../components/ui/Modal";
 import { UrgentInsertModal } from "../components/ui/UrgentInsertModal";
+import { formatIstDateTime, formatIstTime } from "../utils/time";
 import type { DashboardOverview, Machine, ToolJob } from "../types";
 
 const PIE_COLORS = ["#64748B", "#2563EB", "#10B981", "#F59E0B", "#0D9488"];
@@ -276,9 +277,19 @@ export function DashboardPage({
                       <div className="mt-1.5 flex justify-between text-[11px] text-slate-500">
                         <span>Op: {mc.current_job.assigned_operator_name || "Assigned"}</span>
                         <span>
-                          Updated: {mc.current_job.last_updated_at?.slice(11, 19) || "-"} UTC
+                          Updated: {formatIstTime(mc.current_job.last_updated_at)}
                         </span>
                       </div>
+                      {mc.current_job.is_unplanned_execution && (
+                        <div className="mt-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
+                          Unplanned Execution (0h planned today)
+                        </div>
+                      )}
+                      {mc.current_job.is_overrun && (
+                        <div className="mt-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-800 dark:bg-red-950/60 dark:text-red-300">
+                          Overrun: +{mc.current_job.overrun_hours}h over estimate
+                        </div>
+                      )}
                     </div>
                   ) : mc.awaiting_resume_job ? (
                     <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
@@ -286,6 +297,11 @@ export function DashboardPage({
                       <div className="mt-0.5 text-[11px]">
                         {mc.awaiting_resume_job.job_number} — {mc.awaiting_resume_job.tool_name} ({mc.awaiting_resume_job.remaining_hours}h left)
                       </div>
+                      {mc.pending_urgent_job && (
+                        <div className="mt-1 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900 dark:bg-orange-950/60 dark:text-orange-200">
+                          Urgent Priority: {mc.pending_urgent_job.job_number} ({mc.pending_urgent_job.remaining_hours}h) ready to start
+                        </div>
+                      )}
                     </div>
                   ) : mc.paused_job ? (
                     <div className="rounded border border-amber-200 bg-amber-50/70 p-2.5 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
@@ -316,7 +332,7 @@ export function DashboardPage({
                     </div>
                   </div>
                   <div className="text-[10px] text-slate-400">
-                    Last updated: {mc.last_updated_at?.slice(0, 19).replace("T", " ")} UTC
+                    Last updated: {formatIstDateTime(mc.last_updated_at)}
                   </div>
                 </div>
               </div>
@@ -379,9 +395,21 @@ export function DashboardPage({
                   </>
                 )}
 
+                {!mc.current_job && mc.pending_urgent_job && (
+                  <button
+                    type="button"
+                    onClick={() => startNextMut.mutate({ jobId: mc.pending_urgent_job!.id, machineId: mc.machine_id })}
+                    className="inline-flex items-center gap-1 rounded bg-orange-600 px-2.5 py-1 font-bold text-white hover:bg-orange-700"
+                  >
+                    <Zap className="h-3 w-3" /> Start Urgent {mc.pending_urgent_job.job_number}
+                  </button>
+                )}
+
                 {!mc.current_job && mc.awaiting_resume_job && (
                   <button
                     type="button"
+                    disabled={Boolean(mc.resume_blocked_by_urgent)}
+                    title={mc.resume_blocked_by_urgent ? `Complete urgent job ${mc.resume_blocked_by_urgent.job_number} first` : undefined}
                     onClick={() => {
                       setActionError(null);
                       setActionModal({
@@ -392,7 +420,7 @@ export function DashboardPage({
                         toolName: mc.awaiting_resume_job!.tool_name,
                       });
                     }}
-                    className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700"
+                    className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Play className="h-3 w-3" /> Resume {mc.awaiting_resume_job.job_number}
                   </button>
@@ -418,7 +446,7 @@ export function DashboardPage({
                   </button>
                 )}
 
-                {!mc.current_job && !mc.awaiting_resume_job && mc.next_scheduled_job && (
+                {!mc.current_job && !mc.awaiting_resume_job && !mc.pending_urgent_job && mc.next_scheduled_job && (
                   <button
                     type="button"
                     onClick={() =>

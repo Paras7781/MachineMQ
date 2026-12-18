@@ -11,6 +11,7 @@ import { CalendarClock, Plus, Search } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
+import { formatIstDateTime } from "../utils/time";
 import type { Machine, ToolJob } from "../types";
 
 const columnHelper = createColumnHelper<ToolJob>();
@@ -26,6 +27,11 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
   const [corrDelta, setCorrDelta] = useState(0);
   const [corrReason, setCorrReason] = useState("");
   const [corrErr, setCorrErr] = useState<string | null>(null);
+  const [reviseAddHours, setReviseAddHours] = useState(5);
+  const [reviseReason, setReviseReason] = useState("");
+  const [reattribEntryId, setReattribEntryId] = useState<number | null>(null);
+  const [reattribStart, setReattribStart] = useState("");
+  const [reattribEnd, setReattribEnd] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
   const [jobNumber, setJobNumber] = useState("");
@@ -89,6 +95,47 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (e: any) => setCorrErr(e?.message || "Failed to apply correction"),
+  });
+
+  const reviseMut = useMutation({
+    mutationFn: () =>
+      apiFetch(`/jobs/${historyJobId}/revise-estimate`, {
+        method: "POST",
+        body: JSON.stringify({
+          additional_remaining_hours: Number(reviseAddHours),
+          reason: reviseReason,
+        }),
+      }),
+    onSuccess: () => {
+      setCorrErr(null);
+      setReviseReason("");
+      queryClient.invalidateQueries({ queryKey: ["job-history", historyJobId] });
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["planning"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+    },
+    onError: (e: any) => setCorrErr(e?.message || "Failed to revise estimate"),
+  });
+
+  const reattribMut = useMutation({
+    mutationFn: () =>
+      apiFetch(`/jobs/${historyJobId}/progress/${reattribEntryId}/reattribute`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          work_date_start: reattribStart,
+          work_date_end: reattribEnd || reattribStart,
+          reason: "Historical multi-day machining attribution",
+        }),
+      }),
+    onSuccess: () => {
+      setCorrErr(null);
+      setReattribEntryId(null);
+      queryClient.invalidateQueries({ queryKey: ["job-history", historyJobId] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["utilization"] });
+    },
+    onError: (e: any) => setCorrErr(e?.message || "Failed to split attribution dates"),
   });
 
   const createMut = useMutation({
@@ -702,23 +749,76 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
                   className="col-span-2 rounded border bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900"
                 />
               </div>
-              <button
-                type="button"
-                disabled={!corrDelta || !corrReason.trim() || corrMut.isPending}
-                onClick={() => corrMut.mutate()}
-                className="mt-2 rounded bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
-              >
-                Apply Audited Correction
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={!corrDelta || !corrReason.trim() || corrMut.isPending}
+                  onClick={() => corrMut.mutate()}
+                  className="mt-2 rounded bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                >
+                  Apply Audited Correction
+                </button>
+              </div>
+              <div className="rounded border border-blue-300 bg-blue-50/70 p-3 dark:border-blue-800 dark:bg-blue-950/30">
+                <h4 className="mb-2 font-semibold text-blue-900 dark:text-blue-200">Revise Remaining Work Estimate (Preserves Completed Hours)</h4>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.25"
+                    value={reviseAddHours}
+                    onChange={(e) => setReviseAddHours(Number(e.target.value))}
+                    placeholder="Add rem. hrs"
+                    className="rounded border bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <input
+                    value={reviseReason}
+                    onChange={(e) => setReviseReason(e.target.value)}
+                    placeholder="Reason for additional work estimate..."
+                    className="col-span-2 rounded border bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={!reviseAddHours || !reviseReason.trim() || reviseMut.isPending}
+                  onClick={() => reviseMut.mutate()}
+                  className="mt-2 rounded bg-navy-800 px-3 py-1.5 font-semibold text-white hover:bg-navy-700 disabled:opacity-50"
+                >
+                  Add Remaining Estimate
+                </button>
+              </div>
             <div>
               <h4 className="mb-1.5 font-semibold">Progress Entries</h4>
               {jobHistory.progress_entries.length === 0 ? <p className="text-slate-500">No progress entries yet.</p> : (
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   {jobHistory.progress_entries.map((p: any) => (
-                    <div key={p.id} className="flex justify-between rounded bg-slate-50 p-2 dark:bg-slate-800">
-                      <span>{p.work_date} • {p.entry_type} ({p.reason || "Work logged"})</span>
-                      <strong className="tabular-nums">+{p.hours_delta}h (Total: {p.cumulative_completed_hours}h)</strong>
+                    <div key={p.id} className="rounded bg-slate-50 p-2 dark:bg-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>{p.work_date} • {p.entry_type} ({p.reason || "Work logged"}) • <span className="text-[10px] text-slate-500">{formatIstDateTime(p.recorded_at)}</span></span>
+                        <div className="flex items-center gap-2">
+                          <strong className="tabular-nums">+{p.hours_delta}h (Total: {p.cumulative_completed_hours}h)</strong>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReattribEntryId(reattribEntryId === p.id ? null : p.id);
+                              setReattribStart(p.work_date);
+                              setReattribEnd(p.work_date);
+                            }}
+                            className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] hover:bg-slate-100 dark:border-slate-700"
+                          >
+                            Edit Dates
+                          </button>
+                        </div>
+                      </div>
+                      {reattribEntryId === p.id && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2 dark:border-slate-700">
+                          <input type="date" value={reattribStart} onChange={(e) => setReattribStart(e.target.value)} className="rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" />
+                          <span>to</span>
+                          <input type="date" value={reattribEnd} onChange={(e) => setReattribEnd(e.target.value)} className="rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" />
+                          <button type="button" disabled={reattribMut.isPending} onClick={() => reattribMut.mutate()} className="rounded bg-navy-800 px-2.5 py-1 text-[11px] font-semibold text-white">
+                            Split / Attribute Dates
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

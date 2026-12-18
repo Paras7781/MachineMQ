@@ -28,7 +28,7 @@ from app.scheduling.calculations import (
     minutes_to_hours,
 )
 from app.scheduling.capacity_checker import evaluate_new_job_capacity
-from app.scheduling.engine import rebalance_machine_schedule, upsert_daily_allocation
+from app.scheduling.engine import _ensure_in_queue, rebalance_machine_schedule, upsert_daily_allocation
 from app.services.audit_service import record_audit
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
@@ -461,12 +461,7 @@ def accept_and_schedule_checked_job(
     for mid in compat_ids:
         db.add(JobMachineCompatibility(job_id=job.id, machine_id=mid))
 
-    max_pos = db.scalar(
-        select(func.coalesce(func.max(MachineJobQueue.queue_position), 0)).where(
-            MachineJobQueue.machine_id == machine.id
-        )
-    )
-    db.add(MachineJobQueue(machine_id=machine.id, job_id=job.id, queue_position=(max_pos or 0) + 1))
+    _ensure_in_queue(db, machine.id, job.id, front=(payload.priority == "URGENT"))
     db.add(JobStatusHistory(job_id=job.id, from_status=None, to_status="SCHEDULED", changed_by_id=current_user.id, reason="Accepted via Capacity Checker"))
     record_audit(
         db,

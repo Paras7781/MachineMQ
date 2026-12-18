@@ -1,11 +1,12 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { AlertOctagon, CheckCircle2, Clock, PauseCircle, Play, Wrench } from "lucide-react";
+import { AlertOctagon, CheckCircle2, Clock, PauseCircle, Play, Wrench, Zap } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
 import { LiveTimer, formatHms } from "../components/ui/LiveTimer";
 import { Modal } from "../components/ui/Modal";
+import { formatIstTime } from "../utils/time";
 import type { DashboardOverview } from "../types";
 
 export function OperatorWorkspacePage({
@@ -25,6 +26,10 @@ export function OperatorWorkspacePage({
   const [selectedMachineId, setSelectedMachineId] = useState<number | null>(null);
   const [modal, setModal] = useState<"hours" | "pause" | "resume" | "complete" | "breakdown" | null>(null);
   const [hoursVal, setHoursVal] = useState(1);
+  const [workDateMode, setWorkDateMode] = useState<"single" | "range">("single");
+  const [workDate, setWorkDate] = useState("");
+  const [workDateStart, setWorkDateStart] = useState("");
+  const [workDateEnd, setWorkDateEnd] = useState("");
   const [pauseReason, setPauseReason] = useState("");
   const [safeStop, setSafeStop] = useState(false);
   const [resumeConfirm, setResumeConfirm] = useState(false);
@@ -63,7 +68,12 @@ export function OperatorWorkspacePage({
       if (action.kind === "hours" && activeCard.current_job) {
         return apiFetch(`/jobs/${activeCard.current_job.id}/progress`, {
           method: "POST",
-          body: JSON.stringify({ hours_delta: Number(hoursVal) }),
+          body: JSON.stringify({
+            hours_delta: Number(hoursVal),
+            work_date: workDateMode === "single" && workDate ? workDate : undefined,
+            work_date_start: workDateMode === "range" && workDateStart ? workDateStart : undefined,
+            work_date_end: workDateMode === "range" && workDateEnd ? workDateEnd : undefined,
+          }),
         });
       }
       if (action.kind === "pause" && activeCard.current_job) {
@@ -73,6 +83,9 @@ export function OperatorWorkspacePage({
             pause_reason: pauseReason,
             safe_stop_confirmed: safeStop,
             hours_completed_delta: Number(hoursVal) || 0,
+            work_date: workDateMode === "single" && workDate ? workDate : undefined,
+            work_date_start: workDateMode === "range" && workDateStart ? workDateStart : undefined,
+            work_date_end: workDateMode === "range" && workDateEnd ? workDateEnd : undefined,
           }),
         });
       }
@@ -87,7 +100,12 @@ export function OperatorWorkspacePage({
         if (!targetJobId) return;
         return apiFetch(`/jobs/${targetJobId}/complete`, {
           method: "POST",
-          body: JSON.stringify({ final_hours_delta: Number(hoursVal) || 0 }),
+          body: JSON.stringify({
+            final_hours_delta: Number(hoursVal) || 0,
+            work_date: workDateMode === "single" && workDate ? workDate : undefined,
+            work_date_start: workDateMode === "range" && workDateStart ? workDateStart : undefined,
+            work_date_end: workDateMode === "range" && workDateEnd ? workDateEnd : undefined,
+          }),
         });
       }
       if (action.kind === "breakdown") {
@@ -220,15 +238,22 @@ export function OperatorWorkspacePage({
                     />
                   </div>
                   <div className="text-right text-[11px] text-slate-600 dark:text-slate-400">
-                    <div>Started: {activeCard.current_job.started_at.slice(11, 19)} UTC</div>
-                    <div>Last Updated: {activeCard.current_job.last_updated_at.slice(11, 19)} UTC</div>
+                    <div>Started: {formatIstTime(activeCard.current_job.started_at)}</div>
+                    <div>Last Updated: {formatIstTime(activeCard.current_job.last_updated_at)}</div>
+                    <div>Today Planned: {activeCard.today_allocated_hours}h / {activeCard.today_available_hours}h</div>
                   </div>
                 </div>
               </div>
 
+              {activeCard.current_job.is_unplanned_execution && (
+                <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                  <strong>Unplanned / Extra Machining:</strong> Today has 0.0h planned allocation on {activeCard.machine_code} while machining is active ({activeCard.current_job.is_overrun ? "overrun continuation" : "recalculate schedule on Production Planning if capacity should be reserved"}).
+                </div>
+              )}
+
               {activeCard.current_job.completed_hours >= activeCard.current_job.required_hours && (
                 <div className="rounded border border-blue-300 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200">
-                  Required machining hours reached. Job remains <strong>RUNNING</strong> until you explicitly click <strong>Complete Job</strong>.
+                  Estimated machining hours exhausted ({activeCard.current_job.is_overrun ? `+${activeCard.current_job.overrun_hours}h overrun` : "100%"}). Job stays <strong>RUNNING</strong> until explicitly completed, or revise the estimate in Tool Jobs if more hours are needed.
                 </div>
               )}
 
@@ -313,6 +338,25 @@ export function OperatorWorkspacePage({
             </div>
           ) : (
             <div className="mt-4 space-y-4">
+              {activeCard.pending_urgent_job && (
+                <div className="rounded-lg border-2 border-orange-400 bg-orange-50 p-4 dark:border-orange-700 dark:bg-orange-950/40">
+                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-orange-800 dark:text-orange-300">
+                    <Zap className="h-4 w-4" /> Urgent Job Ready (Priority #1)
+                  </div>
+                  <div className="mt-1 text-base font-bold text-orange-950 dark:text-white">
+                    {activeCard.pending_urgent_job.job_number} — {activeCard.pending_urgent_job.tool_name} ({activeCard.pending_urgent_job.remaining_hours}h remaining)
+                  </div>
+                  <button
+                    type="button"
+                    disabled={actionMut.isPending}
+                    onClick={() => actionMut.mutate({ kind: "start", jobId: activeCard.pending_urgent_job!.id })}
+                    className="mt-3 inline-flex items-center gap-2 rounded-lg bg-orange-600 px-5 py-3 text-sm font-bold text-white hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Zap className="h-4 w-4" /> Start Urgent Job
+                  </button>
+                </div>
+              )}
+
               {resumeTarget && (
                 <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/40">
                   <div className="text-xs font-bold uppercase text-amber-800 dark:text-amber-300">
@@ -322,10 +366,15 @@ export function OperatorWorkspacePage({
                     {resumeTarget.job_number} — {resumeTarget.tool_name} ({resumeTarget.remaining_hours}h remaining
                     {resumeTarget.is_overrun ? `, +${resumeTarget.overrun_hours}h overrun` : ""})
                   </div>
+                  {activeCard.resume_blocked_by_urgent && (
+                    <div className="mt-2 rounded border border-orange-300 bg-white/80 px-3 py-1.5 text-xs text-orange-900 dark:border-orange-800 dark:bg-slate-900 dark:text-orange-200">
+                      Resume is locked until urgent job <strong>{activeCard.resume_blocked_by_urgent.job_number}</strong> ({activeCard.resume_blocked_by_urgent.status}) is completed or cancelled.
+                    </div>
+                  )}
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={actionMut.isPending}
+                      disabled={actionMut.isPending || Boolean(activeCard.resume_blocked_by_urgent)}
                       onClick={() => {
                         setErr(null);
                         setModal("resume");
@@ -350,7 +399,9 @@ export function OperatorWorkspacePage({
                 </div>
               )}
 
-              {activeCard.next_scheduled_job && activeCard.next_scheduled_job.status !== "PAUSED" && (
+              {activeCard.next_scheduled_job &&
+                activeCard.next_scheduled_job.id !== activeCard.pending_urgent_job?.id &&
+                activeCard.next_scheduled_job.status !== "PAUSED" && (
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800">
                   <div className="text-xs font-semibold text-slate-500">NEXT SCHEDULED JOB</div>
                   <div className="mt-1 text-base font-bold">
@@ -468,18 +519,48 @@ export function OperatorWorkspacePage({
             {err && <div className="rounded border border-red-300 bg-red-50 p-2 text-red-800">{err}</div>}
 
             {(modal === "hours" || modal === "pause" || modal === "complete") && (
-              <div>
-                <label className="mb-1 block font-semibold">
-                  {modal === "hours" ? "Hours Completed to Add" : "Additional Completed Hours Since Last Entry"}
-                </label>
-                <input
-                  type="number"
-                  step="0.25"
-                  min={modal === "hours" ? "0.25" : "0"}
-                  value={hoursVal}
-                  onChange={(e) => setHoursVal(Number(e.target.value))}
-                  className="w-full rounded border px-3 py-2 text-base dark:border-slate-700 dark:bg-slate-800"
-                />
+              <div className="space-y-2.5">
+                <div>
+                  <label className="mb-1 block font-semibold">
+                    {modal === "hours" ? "Hours Completed to Add" : "Additional Completed Hours Since Last Entry"}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={modal === "hours" ? "0.25" : "0"}
+                    value={hoursVal}
+                    onChange={(e) => setHoursVal(Number(e.target.value))}
+                    className="w-full rounded border px-3 py-2 text-base dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
+                    <span>Machining Date Attribution (optional)</span>
+                    <div className="flex gap-2">
+                      <label className="inline-flex items-center gap-1">
+                        <input type="radio" checked={workDateMode === "single"} onChange={() => setWorkDateMode("single")} />
+                        Single Date
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <input type="radio" checked={workDateMode === "range"} onChange={() => setWorkDateMode("range")} />
+                        Multi-Day Range
+                      </label>
+                    </div>
+                  </div>
+                  {workDateMode === "single" ? (
+                    <input
+                      type="date"
+                      value={workDate}
+                      onChange={(e) => setWorkDate(e.target.value)}
+                      className="w-full rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <input type="date" value={workDateStart} onChange={(e) => setWorkDateStart(e.target.value)} placeholder="Start Date" className="rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" />
+                      <input type="date" value={workDateEnd} onChange={(e) => setWorkDateEnd(e.target.value)} placeholder="End Date" className="rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" />
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

@@ -120,14 +120,32 @@ class JobStartRequest(BaseModel):
 class JobProgressRequest(BaseModel):
     hours_delta: float
     work_date: Optional[date] = None
+    work_date_start: Optional[date] = None
+    work_date_end: Optional[date] = None
     is_correction: bool = False
     reason: Optional[str] = None
+
+
+class JobProgressReattributeRequest(BaseModel):
+    work_date: Optional[date] = None
+    work_date_start: Optional[date] = None
+    work_date_end: Optional[date] = None
+    reason: Optional[str] = None
+
+
+class JobReviseEstimateRequest(BaseModel):
+    additional_remaining_hours: Optional[float] = Field(None, gt=0)
+    revised_required_hours: Optional[float] = Field(None, gt=0)
+    reason: str = Field(..., min_length=2)
 
 
 class JobPauseRequest(BaseModel):
     pause_reason: str = Field(..., min_length=2)
     safe_stop_confirmed: bool
     hours_completed_delta: float = Field(0.0, ge=0)
+    work_date: Optional[date] = None
+    work_date_start: Optional[date] = None
+    work_date_end: Optional[date] = None
 
 
 class JobResumeRequest(BaseModel):
@@ -137,6 +155,9 @@ class JobResumeRequest(BaseModel):
 
 class JobCompleteRequest(BaseModel):
     final_hours_delta: float = Field(0.0, ge=0)
+    work_date: Optional[date] = None
+    work_date_start: Optional[date] = None
+    work_date_end: Optional[date] = None
     notes: Optional[str] = None
 
 

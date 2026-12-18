@@ -104,6 +104,7 @@ export interface DashboardOverview {
     capacity_status: string;
     today_allocated_hours: number;
     today_available_hours: number;
+    today_actual_hours?: number;
     last_updated_at: string;
     current_job: {
       id: number;
@@ -113,6 +114,9 @@ export interface DashboardOverview {
       required_hours: number;
       completed_hours: number;
       remaining_hours: number;
+      is_overrun?: boolean;
+      overrun_hours?: number;
+      is_unplanned_execution?: boolean;
       progress_pct: number;
       assigned_operator_name?: string | null;
       estimated_completion?: string | null;
@@ -131,6 +135,8 @@ export interface DashboardOverview {
       required_hours: number;
       completed_hours: number;
       remaining_hours: number;
+      is_overrun?: boolean;
+      overrun_hours?: number;
       prior_elapsed_seconds: number;
     } | null;
     next_scheduled_job: {
@@ -139,6 +145,22 @@ export interface DashboardOverview {
       tool_name: string;
       status: string;
       priority: string;
+      is_urgent?: boolean;
+      remaining_hours: number;
+    } | null;
+    pending_urgent_job?: {
+      id: number;
+      job_number: string;
+      tool_name: string;
+      status: string;
+      priority: string;
+      remaining_hours: number;
+    } | null;
+    resume_blocked_by_urgent?: {
+      job_id: number;
+      job_number: string;
+      tool_name: string;
+      status: string;
       remaining_hours: number;
     } | null;
     awaiting_resume_job: {
@@ -147,6 +169,8 @@ export interface DashboardOverview {
       tool_name: string;
       completed_hours?: number;
       remaining_hours: number;
+      is_overrun?: boolean;
+      overrun_hours?: number;
       prior_elapsed_seconds?: number;
     } | null;
   }>;
