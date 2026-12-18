@@ -1,14 +1,14 @@
 # MachinaIQ Production Readiness Report
 
-**Handover Date:** 2026-12-17  
-**Live Deployment:** `https://machinemq.onrender.com` (`commit acfb0e0`)  
+**Handover Date:** 2026-12-18  
+**Live Deployment:** `https://machinemq.onrender.com` (`commit e291463`)  
 **Repository:** `https://github.com/Paras7781/MachineMQ.git` (`main`)  
 **Final Verdict:** **CONDITIONAL / CLOUD STAGING VERIFIED — NOT READY FOR UNPROTECTED CONFIDENTIAL PRODUCTION**
 
 ## Verified Production Functionality
-1. **33/33 Backend Pytest Passed + 7/7 Frontend Vitest Passed + Clean Production Vite Build (`7.28s`).**
-2. **Concurrent Safety & Ephemeral Restart Recovery Verified Live (`acfb0e0`):** Concurrent report generation (`2` parallel requests -> `200 COMPLETED`, no CRC-32 errors), `IntegrityError -> 409` execution lock race guard, and instant DB `content_bytes` report recovery after container restart (`15,605 B`).
-3. **Capacity, Scheduling & Multi-Browser Live Sync Verified:** Section 9 Dec 17–22 schedule (`1620h / 450h / 1170h / 27.78%`), cross-month setup (`Dec 30 -> Jan 1`), urgent pause/resume (`50+5=55h` & `100+15=115h`), Dec 28 downtime union (`16.0h` net), 2-browser SSE live timer sync, valid dry-run & duplicate import guard, and `17/17` routes HTTP 200.
+1. **47/47 Backend Pytest Passed + 11/11 Frontend Vitest Passed + Clean Production Vite Build (`11.23s`).**
+2. **Playwright Full Browser E2E (`46s`) & Live Render+Neon Read-Only Verification (`e291463`):** Verified single-machine queue exclusivity (`okuma 1` `[777, d321]`, `okuma2` `[d322]`), urgent-first queue order, **Start Urgent Job** CTA, locked **Resume Job** until urgent completion, `+16h overrun` + unplanned execution warnings, multi-day historical attribution, `Asia/Kolkata` (`IST`) timestamps across pages, and `17/17` routes HTTP 200 with zero console errors.
+3. **Capacity, Scheduling & Scale Verified:** Exact Dec 17–22 urgent (`20.5h`) + normal (`70h`) distribution (`90.5h` combined), overlapping downtime interval union, concurrent start `200/409` race protection, dynamic XLSX/CSV report exports, and `50M/1000J` benchmark (`dash 257.49ms`, `plan 645.11ms`, `jobs 40.30ms`, `4.58 MB`).
 
 ## Remaining Prerequisites Before Full Company Cutover
 1. **Create `pg_dump` Backup & Verify Restore** on an isolated Neon test branch (`BLOCKED` locally: `pg_dump`/`pg_restore` unavailable & Neon credentials held securely by owner).

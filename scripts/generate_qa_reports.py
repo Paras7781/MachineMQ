@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "testing_reports"
 OUT.mkdir(parents=True, exist_ok=True)
 
-EXECUTION_DATE = date(2026, 12, 17).isoformat()
+EXECUTION_DATE = date(2026, 12, 18).isoformat()
 CASE_COUNT = 315
 
 MODULE_RANGES = [
@@ -82,15 +82,21 @@ VERIFIED_RANGE_CASES = {
     **{cid: ("PASS", "Multi-stage Docker deploy on Render, /api/health, /api/ready Neon connected, HTTPS TLS, post-restart report DB recovery verified.") for cid in (301, 302, 303, 304, 305, 313, 314)},
 }
 
-# Exact itemized Additional Test Cases (57 total beyond original 315)
+# Exact itemized Additional Test Cases (76 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes after final edit acfb0e0", "PASSED (33 passed total in 114.53s)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes after final edit e291463", "PASSED (47 passed, 1 warning in 140.17s)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
                 ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
                 ("test_capacity_first.py", "test_capacity_dashboard_zero_full_overload_underutilized_and_cross_month"),
                 ("test_capacity_first.py", "test_new_job_capacity_checker_and_urgent_alternative_suggestion"),
+                ("test_comprehensive_audit_fixes.py", "test_machine_queue_exclusivity_reassign_complete_and_urgent_order"),
+                ("test_comprehensive_audit_fixes.py", "test_urgent_lifecycle_blocks_premature_resume_and_allows_post_urgent_resume"),
+                ("test_comprehensive_audit_fixes.py", "test_dec17_to_dec22_urgent_plus_normal_exact_distribution"),
+                ("test_comprehensive_audit_fixes.py", "test_overrun_unplanned_execution_estimate_revision_and_dashboard_kpis"),
+                ("test_comprehensive_audit_fixes.py", "test_historical_multiday_range_midnight_split_and_reattribute"),
+                ("test_comprehensive_audit_fixes.py", "test_reports_export_reflects_overrun_remaining_and_concurrent_start_safe"),
                 ("test_dashboard_and_resilience.py", "test_dashboard_utilization_gantt_audit_and_notifications"),
                 ("test_dashboard_and_resilience.py", "test_operator_can_access_dashboard_and_operator_workspace"),
                 ("test_dashboard_and_resilience.py", "test_report_failure_preserves_previous_valid_report"),
@@ -102,6 +108,11 @@ ADDITIONAL_TEST_CASES = [
                 ("test_free_tier_and_db_audit.py", "test_free_tier_scale_timing_up_to_50_machines_and_1000_jobs"),
                 ("test_realtime_broker.py", "test_publish_from_worker_thread_wakes_subscriber_event_loop"),
                 ("test_realtime_broker.py", "test_job_event_reaches_subscriber_after_database_commit"),
+                ("test_remaining_hours_planning.py", "test_remaining_hours_100_req_30_comp_distributes_22_22_22_4_and_preserves_past"),
+                ("test_remaining_hours_planning.py", "test_urgent_20h_displaces_paused_70h_remaining_exact_20_plus_2_pattern"),
+                ("test_remaining_hours_planning.py", "test_overrun_50_req_66_comp_paused_job_workflow"),
+                ("test_remaining_hours_planning.py", "test_rebalance_on_capacity_holidays_downtime_and_required_hours_edits"),
+                ("test_remaining_hours_planning.py", "test_locked_manual_cell_preserved_and_reports_synchronized"),
                 ("test_reporting_and_import.py", "test_excel_and_csv_generation_and_formula_injection_protection"),
                 ("test_reporting_and_import.py", "test_stale_report_is_not_downloadable_while_new_revision_is_running"),
                 ("test_reporting_and_import.py", "test_excel_import_dry_run_formula_errors_and_safe_status"),
@@ -116,6 +127,9 @@ ADDITIONAL_TEST_CASES = [
                 ("test_scheduling_and_acceptance.py", "test_cross_month_setup_hours_and_concurrent_execution"),
                 ("test_security.py", "test_obsolete_auth_routes_removed_and_direct_workspace_open"),
                 ("test_security.py", "test_input_validation_sql_injection_upload_and_production_settings"),
+                ("test_shift_and_calendar_management.py", "test_shift_validation_ampm_overnight_auto_net_hours_and_overlaps"),
+                ("test_shift_and_calendar_management.py", "test_shift_edit_delete_reassignment_recalculates_capacity_planning_reports_and_preserves_history"),
+                ("test_shift_and_calendar_management.py", "test_crud_and_audit_logs_for_assignments_holidays_exceptions_and_maintenance"),
                 ("test_standalone_dynamic.py", "test_completely_empty_database_and_no_excel_workbook"),
                 ("test_standalone_dynamic.py", "test_shift_creation_and_machine_assignment_drive_capacity"),
                 ("test_standalone_dynamic.py", "test_optional_excel_import_does_not_assume_machine_capacity"),
@@ -126,7 +140,7 @@ ADDITIONAL_TEST_CASES = [
         )
     ],
     *[
-        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (7 passed in 573ms)", "frontend/tests/app.test.tsx", "PASS")
+        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (11 passed in 1.73s / 13.29s)", "frontend/tests/app.test.tsx", "PASS")
         for i, desc in enumerate(
             [
                 "Unified AppLayout with all 17 routes & zero auth/user-role links",
@@ -136,15 +150,19 @@ ADDITIONAL_TEST_CASES = [
                 "MachinesPage inline validation on blank Daily Available Hours",
                 "CapacityCalendarPage blank shift form on empty DB",
                 "SettingsPage render loop stability on empty settings query",
+                "ProductionPlanningPage overrun badge (+16h over) & locked cell rendering",
+                "CapacityCalendarPage shift Edit/Delete, dependency dialog & auto net-hours preview",
+                "formatIstTime & formatIstDateTime conversion to Asia/Kolkata IST",
+                "OperatorWorkspacePage Start Urgent Job CTA, Resume lock & overrun/unplanned alerts",
             ],
             1,
         )
     ],
-    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 7.28s", "frontend/package.json", "PASS"),
-    ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart recovery + pause/resume/complete", "All steps pass with 0 console/5xx errors", "PASSED in 33s", "scripts/e2e_browser_verify.py", "PASS"),
-    ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 137.69ms, plan 93.61ms, jobs 69.68ms, 2.37MB", "Local SQLite harness", "PASS"),
-    ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 109.90ms, plan 206.91ms, jobs 57.08ms, 1.24MB", "Local SQLite harness", "PASS"),
-    ("BENCH-03", "Scale Benchmark", "50 machines / 1,000 jobs API latency & memory", "<1s latency", "PASSED: dash 301.89ms, plan 540.35ms, jobs 35.75ms, 4.29MB", "Local SQLite harness", "PASS"),
+    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 11.23s", "frontend/package.json", "PASS"),
+    ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart recovery + Calendar Shift CRUD + Urgent priority & Resume lock + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 46s", "scripts/e2e_browser_verify.py", "PASS"),
+    ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 167.39ms, plan 104.71ms, jobs 70.23ms, 2.43MB", "Local SQLite harness", "PASS"),
+    ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 102.33ms, plan 181.20ms, jobs 59.08ms, 1.27MB", "Local SQLite harness", "PASS"),
+    ("BENCH-03", "Scale Benchmark", "50 machines / 1,000 jobs API latency & memory", "<1s latency", "PASSED: dash 257.49ms, plan 645.11ms, jobs 40.30ms, 4.58MB", "Local SQLite harness", "PASS"),
     ("LIVE-01", "Live Render+Neon", "Save Machine inline validation & whitespace trim", "Error message shown on empty hours", "PASSED live on /machines", "live_render_evidence/", "PASS"),
     ("LIVE-02", "Live Render+Neon", "Section 9 Auto-Schedule preview & confirm (JOB-001..003)", "1620h / 450h / 1170h / 27.78% exact match", "PASSED live Dec 17-22 schedule & totals", "live_render_evidence/", "PASS"),
     ("LIVE-03", "Live Render+Neon", "Live XLSX (15,605 B), Flat CSV & Util CSV downloads & content verify", "Real machines/jobs/27.78% present", "PASSED live report parsing", "live_render_evidence/", "PASS"),
@@ -156,7 +174,8 @@ ADDITIONAL_TEST_CASES = [
     ("LIVE-09", "Live Render+Neon", "Optional Excel valid .xlsx dry-run preview & invalid .txt HTTP 400 rejection", "Valid row parsed; .txt rejected 400", "PASSED: valid_rows=1; .txt -> 400", "verify_post_acfb0e0.py", "PASS"),
     ("LIVE-10", "Live Render+Neon", "Cross-month auto-schedule preview (Dec 29 -> Jan 2) & live /health + /ready after deploy", "Health 200, Ready 200, Jan 2027 finish", "PASSED live post-acfb0e0 deploy", "verify_post_acfb0e0.py", "PASS"),
     ("LIVE-11", "Live Render+Neon", "Live Neon pg_dump backup & isolated Neon test branch pg_restore verification", "Verified pg_dump & branch restore", "BLOCKED: pg_dump/pg_restore not installed & Neon URL kept outside local host", "DATABASE_VERIFICATION_REPORT.md", "BLOCKED"),
-    ("LIVE-12", "Live Render+Neon", "Live Neon transactional disposable data cleanup & live empty-DB state verification", "0 machines, 0 jobs after backup", "BLOCKED: awaiting owner pg_dump backup & Neon SQL execution per safeguard", "FINAL_QA_REPORT.md Sec I", "BLOCKED"),
+    ("LIVE-12", "Live Render+Neon", "Live Neon transactional disposable data cleanup & live empty-DB state verification", "0 machines, 0 jobs after backup", "BLOCKED: awaiting owner pg_dump backup & Neon SQL execution per safeguard", "FINAL_QA_REPORT.md Sec 4", "BLOCKED"),
+    ("LIVE-13", "Live Render+Neon", "Post-e291463 live deployment read-only queue exclusivity, urgent priority, overrun UI, IST timestamps & 17-route check", "okuma 1 queue [777, d321], okuma2 queue [d322], 17 routes 200, Start Urgent + Resume lock + IST verified", "PASSED live on https://machinemq.onrender.com (0 console errors)", "Post-e291463 Playwright + API probe", "PASS"),
 ]
 
 REQUIREMENTS_TRACEABILITY_MATRIX = [
@@ -175,12 +194,12 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
 ]
 
 SUITE_EVIDENCE = [
-    ("Backend Pytest (Post-Final Edit acfb0e0)", "PASS", "33 passed, 0 failed, 1 upstream Starlette warning in 114.53s.", "cd backend; .\\.venv\\Scripts\\pytest.exe -v", "backend/tests/"),
-    ("Frontend Build & Vitest (Post-Final Edit)", "PASS", "tsc -b && vite build 0 errors (7.28s); Vitest 7 passed (573ms tests / 7.87s total).", "cd frontend; npm run build; npm test", "frontend/tests/app.test.tsx"),
-    ("Local Playwright Browser E2E", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + backend restart recovery (33s).", ".\\.venv\\Scripts\\python.exe scripts\\e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
-    ("Live Render + Neon Full Functional Audit", "PASS", "Post-28a350e & post-acfb0e0 verified live: Sec 9 (1620h/450h/27.78%), XLSX+CSV downloads, restart DB report recovery (15,605 B), concurrent report generation (2 parallel COMPLETED), cross-month preview (2027-01-02), valid import preview + .txt 400, 100+15 urgent, Dec 28 union 16h, 17 routes HTTP 200 & 0 console/5xx errors.", "Playwright + HTTP checks on https://machinemq.onrender.com", "live_render_evidence/ & verify_post_acfb0e0.py"),
+    ("Backend Pytest (Post-Final Edit e291463)", "PASS", "47 passed, 0 failed, 1 upstream Starlette warning in 140.17s.", ".\\backend\\.venv\\Scripts\\pytest.exe backend/tests -v", "backend/tests/"),
+    ("Frontend Build & Vitest (Post-Final Edit e291463)", "PASS", "tsc -b && vite build 0 errors (11.23s); Vitest 11 passed (1.73s tests / 13.29s total).", "cd frontend; npm test -- --run; npm run build", "frontend/tests/app.test.tsx"),
+    ("Local Playwright Browser E2E (Post-Final Edit e291463)", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + backend restart + Calendar Shift CRUD + Urgent priority & Resume lock + 17 routes (46s).", ".\\backend\\.venv\\Scripts\\python.exe scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
+    ("Live Render + Neon Verification (Post-e291463)", "PASS", "Read-only check on https://machinemq.onrender.com: /api/health 200, /api/ready 200, okuma 1 queue [(1,'777'),(2,'d321')], okuma2 queue [(1,'d322')], Start Urgent Job + Resume locked + overrun/unplanned alerts + IST timestamps + 17/17 routes HTTP 200 with 0 console errors.", "Playwright + HTTP read-only checks on https://machinemq.onrender.com", "https://machinemq.onrender.com"),
     ("PostgreSQL Backup & Restore (pg_dump / pg_restore)", "BLOCKED", "pg_dump, pg_restore & psql are NOT installed on this Windows host and Neon DATABASE_URL is kept outside local env.", "Get-Command pg_dump,pg_restore,psql", "DATABASE_VERIFICATION_REPORT.md"),
-    ("Live Neon Test Data Cleanup & Empty-State Re-check", "BLOCKED", "Cannot safely run destructive Neon cleanup until mandatory pre-cleanup pg_dump backup is created and executed against Neon.", "Safeguard in Section 4", "FINAL_QA_REPORT.md Sec I"),
+    ("Live Neon Test Data Cleanup & Empty-State Re-check", "BLOCKED", "Live production/test records preserved on Neon per explicit non-destructive requirement until owner backup + cleanup approval.", "Safeguard in Section 4", "FINAL_QA_REPORT.md Sec 4"),
 ]
 
 CASE_HEADERS = [
@@ -283,7 +302,7 @@ for r in SUITE_EVIDENCE:
     suite_sheet.append(r)
 
 summary = wb.create_sheet("Summary")
-summary.append(["Metric", "Original 315", "Additional 57", "Combined 372"])
+summary.append(["Metric", "Original 315", f"Additional {add_total}", f"Combined {total_all}"])
 summary.append(["Total Test Cases", CASE_COUNT, add_total, total_all])
 summary.append(["Passed", orig_counts["PASS"], add_counts["PASS"], pass_all])
 summary.append(["Failed", orig_counts["FAIL"], add_counts["FAIL"], fail_all])

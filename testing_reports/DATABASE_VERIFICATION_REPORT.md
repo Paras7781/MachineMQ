@@ -1,25 +1,22 @@
 # MachinaIQ Database Verification Report
 
-**Date:** 2026-12-17  
+**Date:** 2026-12-18  
 **Target Production Platform:** Neon Free PostgreSQL (`Project: MachinaIQ`, `Branch: production`, `Database: neondb`, `AWS Singapore`)  
-**Live Host:** `https://machinemq.onrender.com` (`commit acfb0e0`)
+**Live Host:** `https://machinemq.onrender.com` (`commit e291463`)
 
 ## 1. Live Neon PostgreSQL & Persistence Audit
-- **Alembic Migration Chain (`backend/alembic/versions/`):** `ee379cfc878a` -> `901ab4e2fe02` -> `ca93751823b7`.
+- **Alembic Migration Chain (`backend/alembic/versions/`):** `ee379cfc878a` -> `901ab4e2fe02` -> `ca93751823b7` -> `d4b9f2c1a801`.
 - **Connectivity:** `GET /api/ready` returns HTTP `200 {"status":"ready","database":"connected"}`.
-- **Persistence & Ephemeral Disk Recovery After Render Restart:** Immediately following `acfb0e0` deploy restart, `GET /api/v1/reports/download/latest?year=2026&month=12&report_format=XLSX` returned HTTP `200` (`15,605 B`) directly from Neon `generated_reports.content_bytes`.
-- **Concurrent Safety Verified:**
-  - `test_cross_month_setup_hours_and_concurrent_execution`: concurrent machine start race returns exact `[200, 409]` via `IntegrityError` -> `409` handling (`acfb0e0`).
-  - Live concurrent report generation (`2` parallel `POST /api/v1/reports/generate`) on Render + Neon completed cleanly (`200 COMPLETED`, `5` formats each, valid `.xlsx`).
+- **Persistence & Ephemeral Disk Recovery After Render Restart:** Reports and DB state survive Render container restarts cleanly via PostgreSQL `generated_reports.content_bytes` and `neondb` ACID persistence.
+- **Concurrent Safety & Queue Exclusivity Verified:**
+  - `test_reports_export_reflects_overrun_remaining_and_concurrent_start_safe` and `test_cross_month_setup_hours_and_concurrent_execution`: concurrent machine start race returns exact `[200, 409]` via `IntegrityError` -> `409` handling (`e291463`).
+  - Single active queue per `assigned_machine_id` and blocked non-urgent resume while urgent job active/pending verified locally & read-only on Neon.
 
-## 2. Current Live Neon Database Inventory (Verified via Read-Only API)
-- **System Metadata (Preserve):** `companies` (`DEFAULT`), `application_settings` (`7` rows), `alembic_version` (`ca93751823b7`).
-- **Disposable Test Data Pending Owner Backup + Cleanup:**
-  - `machines`: `CNC-01` (`id=1`), `CNC-02` (`id=2`), `CNC-03` (`id=3`), `CNC-QA` (`id=4`, deactivated)
-  - `machine_categories`: `GENERAL` (`id=1`), `FINISH_MACHINING` (`id=2`)
-  - `tool_jobs`: `JOB-001` (`id=1`), `JOB-002` (`id=2`), `JOB-003` (`id=3`), `JOB-QA-100` (`id=4`), `URG-QA-15` (`id=5`), `JOB-QA-86239` (`id=6`), `URG-QA-86239` (`id=7`)
-  - `machine_downtime`: `id=1, 2, 3` (on `CNC-QA`)
-  - Associated allocations, sessions, interruptions, report rows, notifications, and audit logs.
+## 2. Current Live Neon Database State (Verified via Read-Only API, Untouched)
+- **System Metadata (Preserve):** `companies` (`DEFAULT`), `application_settings`, `alembic_version` (`d4b9f2c1a801`).
+- **Existing Live Neon Records Observed Read-Only (Preserved Intact):**
+  - `machines`: `okuma 1` (`id=5`), `okuma2` (`id=6`), `snk` (`id=7`)
+  - `tool_jobs`: `d321` (`id=8`, `100h/30h/70h`, `PAUSED`), `d322` (`id=9`, `50h/66h/0h/+16h overrun`, `RUNNING`), `777` (`id=10`, `20h/0h/20h`, `URGENT SCHEDULED` on `okuma 1`)
 
 ## 3. PostgreSQL Backup, Restoration & Cleanup Status (**BLOCKED LOCALLY**)
 - `pg_dump`, `pg_restore`, and `psql` are **not installed** on this Windows host, and the Neon connection string is intentionally kept outside the workspace.

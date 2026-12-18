@@ -1,7 +1,7 @@
 # MachinaIQ Development Progress
 
 ## Current Status
-- **Active Phase**: Final Verification, Handover & Cleanup Documentation Complete (`https://machinemq.onrender.com` running `acfb0e0`)
+- **Active Phase**: Comprehensive Audit Fixes, Live Render Verification & QA Reconciliation Complete (`https://machinemq.onrender.com` running `e291463`)
 - **Reference Workbook Status**: `reference/Master schedule for machine shop 20261118.xlsx` is preserved read-only (`SHA-256: CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`) as reference architecture only; application runs standalone without sample data or workbook dependency.
 
 ## Completed Phases
@@ -12,11 +12,11 @@
 - [x] Phase 5 — Unified 17-page shared frontend (`MachinaIQ`)
 - [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + concurrent lock + UUID temp files)
 - [x] Phase 7 — Analytics, Capacity Checker, and SSE live synchronization
-- [x] Phase 8 — Automated suites (`33/33` backend Pytest, `7/7` frontend Vitest, E2E) & live Render + Neon Playwright verification (`316/344` applicable verified, `0` failures)
+- [x] Phase 8 — Automated suites (`47/47` backend Pytest, `11/11` frontend Vitest, E2E `46s`) & live Render + Neon verification (`335/363` applicable verified, `0` failures)
 - [x] Phase 9 — Render Free Docker + Neon PostgreSQL staging deployment
 
 ## Verified Live Production Evidence
-- Live URL: `https://machinemq.onrender.com` (`acfb0e0`; `/api/health` 200, `/api/ready` 200 `database: connected`)
+- Live URL: `https://machinemq.onrender.com` (`e291463`; `/api/health` 200, `/api/ready` 200 `database: connected`)
 - Latest QA & Handover Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md) and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
 
 ## Remaining Owner Actions Before Full Confidential Production Cutover
@@ -180,3 +180,11 @@
 - [x] Verified **Headless Playwright E2E** (`54s`, exit `0`) and **14-Step Visible Chrome Walkthrough** (`noauth_final_v1`, `2m 51s`, `0` JS/5xx errors across all `17` pages and side-by-side browsers).
 - [x] Reference workbook SHA-256 unchanged: `CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`.
 - [ ] **Remaining Blockers before Production:** Live Neon PostgreSQL concurrency test, live Docker image build on Render, `pg_dump`/`pg_restore` drill, and company approval for public access protection remain **BLOCKED** locally; classification: **NOT READY FOR PRODUCTION** (Ready for Staging deployment).
+
+## Comprehensive Functional Audit & Bug Fixes (`e291463`, 2026-12-18)
+- [x] Enforced strict single-machine queue ownership in `_ensure_in_queue`, `update_job`, `complete_job`, `cancel_job`, `get_machine_queue`, and `get_dashboard_overview` (eliminating stale `777` entries on `okuma2`).
+- [x] Ordered active queues `RUNNING > URGENT pending > URGENT paused > PAUSED > NORMAL/LOW`, added `409 Conflict` guard preventing premature resume of interrupted normal jobs while urgent jobs are active/pending, prevented simultaneous cross-machine start (`409`), and added visible **Start Urgent Job** button + disabled **Resume Job** state.
+- [x] Added explicit `+Xh overrun` indicators, `Unplanned / Extra Machining` alert (`today_allocated_hours == 0`), and `POST /api/v1/jobs/{id}/revise-estimate` (**Revise Remaining Work Estimate**) preserving confirmed completed hours.
+- [x] Implemented multi-day capacity-weighted progress range attribution (`work_date_start..work_date_end`), midnight overnight session splitting, and `PATCH /api/v1/jobs/{id}/progress/{entry_id}/reattribute`.
+- [x] Unified frontend timestamps across workspace, dashboard overview, job history, import batches, reports, urgent modal, and audit logs to `Asia/Kolkata` (`IST`) via `frontend/src/utils/time.ts`.
+- [x] Verified **Backend Pytest** (`47 passed, 1 warning in 140.17s`), **Frontend Vitest** (`11 passed in 1.73s / 13.29s`), **Frontend Build** (`tsc -b && vite build`, `11.23s`), **Playwright E2E** (`46s`, 17 routes), **Scale Benchmarks** (`50M/1000J` `257.49ms` / `645.11ms` / `40.30ms`, `4.58 MB`), and **Live Render Read-Only Verification** on `https://machinemq.onrender.com` (`e291463`).
