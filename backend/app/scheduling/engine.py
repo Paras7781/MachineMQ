@@ -1,5 +1,6 @@
 import json
 from datetime import date, datetime, timedelta, timezone
+from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -24,10 +25,12 @@ from app.models.job import (
     ToolJob,
 )
 from app.models.machine import Machine
+from app.models.system import ApplicationSetting
 from app.scheduling.calculations import (
     build_capacity_context,
     compute_overrun_minutes,
     compute_remaining_minutes,
+    get_machine_current_day_remaining_minutes,
     get_machine_daily_capacity_breakdown,
     get_machine_daily_capacity_info,
     get_machine_daily_planned_minutes,
@@ -38,6 +41,9 @@ from app.services.audit_service import record_audit
 from app.services.notification_service import create_notification
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
+
+
+_JOB_STATE_LOCK = Lock()
 
 
 def _now() -> datetime:
@@ -64,6 +70,13 @@ def _lock_machine(db: Session, machine_id: int) -> Machine:
     if not machine.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Machine {machine.machine_code} is inactive")
     return machine
+
+
+def _lock_job(db: Session, job_id: int) -> ToolJob:
+    job = db.scalar(apply_row_lock(select(ToolJob).where(ToolJob.id == job_id), db))
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    return job
 
 
 def _validate_machine_compatibility(db: Session, job: ToolJob, machine: Machine) -> None:
@@ -98,9 +111,7 @@ def _active_session_for_job(db: Session, job_id: int) -> Optional[JobExecutionSe
 def _blocking_urgent_job_on_machine(
     db: Session, machine_id: int, paused_job: ToolJob
 ) -> Optional[ToolJob]:
-    """Return an active/pending URGENT job that prevents prematurely resuming a non-urgent paused job."""
-    if paused_job.priority == "URGENT" or paused_job.is_urgent:
-        return None
+    """Return an active/pending URGENT job that prevents prematurely resuming a paused job (including nested urgent jobs)."""
     open_ints = db.scalars(
         select(JobInterruption)
         .where(
@@ -114,6 +125,8 @@ def _blocking_urgent_job_on_machine(
         ijob = db.get(ToolJob, intr.interrupting_job_id)
         if ijob and ijob.assigned_machine_id == machine_id and ijob.status not in ("COMPLETED", "CANCELLED"):
             return ijob
+    if paused_job.priority == "URGENT" or paused_job.is_urgent:
+        return None
     return db.scalar(
         select(ToolJob)
         .where(
@@ -1019,21 +1032,40 @@ def resume_job(
     operator_confirmed: bool,
     notes: Optional[str] = None,
 ) -> JobExecutionSession:
+    with _JOB_STATE_LOCK:
+        return _resume_job_impl(
+            db,
+            job_id=job_id,
+            actor=actor,
+            operator_confirmed=operator_confirmed,
+            notes=notes,
+        )
+
+
+def _resume_job_impl(
+    db: Session,
+    *,
+    job_id: int,
+    actor: WorkspaceActor,
+    operator_confirmed: bool,
+    notes: Optional[str] = None,
+) -> JobExecutionSession:
     if not operator_confirmed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Explicit operator confirmation is required before resuming a paused job.",
         )
 
-    job = db.get(ToolJob, job_id)
-    if not job:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    job = _lock_job(db, job_id)
     if job.status != "PAUSED":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Only a PAUSED job can be resumed (current: {job.status})")
     if not job.assigned_machine_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Job has no assigned machine")
 
     machine = _lock_machine(db, job.assigned_machine_id)
+    db.refresh(job)
+    if job.status != "PAUSED":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Only a PAUSED job can be resumed (current: {job.status})")
     if machine.operational_status in ("MAINTENANCE", "BREAKDOWN", "OFFLINE"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1165,11 +1197,36 @@ def complete_job(
     work_date: Optional[date] = None,
     work_date_start: Optional[date] = None,
     work_date_end: Optional[date] = None,
+    physical_readiness_confirmed: bool = False,
     notes: Optional[str] = None,
 ) -> Dict[str, Any]:
-    job = db.get(ToolJob, job_id)
-    if not job:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    with _JOB_STATE_LOCK:
+        return _complete_job_impl(
+            db,
+            job_id=job_id,
+            actor=actor,
+            final_hours_delta=final_hours_delta,
+            work_date=work_date,
+            work_date_start=work_date_start,
+            work_date_end=work_date_end,
+            physical_readiness_confirmed=physical_readiness_confirmed,
+            notes=notes,
+        )
+
+
+def _complete_job_impl(
+    db: Session,
+    *,
+    job_id: int,
+    actor: WorkspaceActor,
+    final_hours_delta: float = 0.0,
+    work_date: Optional[date] = None,
+    work_date_start: Optional[date] = None,
+    work_date_end: Optional[date] = None,
+    physical_readiness_confirmed: bool = False,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    job = _lock_job(db, job_id)
     if job.status not in ("RUNNING", "PAUSED"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1177,6 +1234,13 @@ def complete_job(
         )
 
     machine = _lock_machine(db, job.assigned_machine_id) if job.assigned_machine_id else None
+    db.refresh(job)
+    if job.status not in ("RUNNING", "PAUSED"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Job {job.job_number} is already {job.status}. Duplicate completion ignored.",
+        )
+
     now = _now()
     eff_date = _local_today(get_settings().COMPANY_TIMEZONE)
     touched_dates = [eff_date]
@@ -1221,6 +1285,8 @@ def complete_job(
 
     # Check if completing this job frees up an interrupted paused job to resume next
     offered_resume_job: Optional[ToolJob] = None
+    auto_resumed_job: Optional[ToolJob] = None
+    resumed_session: Optional[JobExecutionSession] = None
     interruption = db.scalar(
         select(JobInterruption)
         .where(
@@ -1229,21 +1295,117 @@ def complete_job(
         )
         .order_by(JobInterruption.id.desc())
     )
-    if interruption:
-        interrupted_job = db.get(ToolJob, interruption.interrupted_job_id)
-        if interrupted_job and interrupted_job.status == "PAUSED":
+    if interruption and machine:
+        interrupted_job = _lock_job(db, interruption.interrupted_job_id)
+        blocking_other = _blocking_urgent_job_on_machine(db, machine.id, interrupted_job)
+        eligible_for_resume = (
+            interrupted_job.status == "PAUSED"
+            and interrupted_job.assigned_machine_id == machine.id
+            and blocking_other is None
+            and machine.operational_status not in ("MAINTENANCE", "BREAKDOWN", "OFFLINE")
+            and _active_session_for_machine(db, machine.id) is None
+            and _active_session_for_job(db, interrupted_job.id) is None
+        )
+        if eligible_for_resume:
             interrupted_job.awaiting_resume = True
+            _ensure_in_queue(db, machine.id, interrupted_job.id, front=True)
             offered_resume_job = interrupted_job
-            create_notification(
-                db,
-                category="AWAITING_RESUME",
-                severity="INFO",
-                title=f"Ready to Resume {interrupted_job.job_number}",
-                message=f"Urgent job {job.job_number} completed. {interrupted_job.tool_name} ({minutes_to_hours(interrupted_job.remaining_minutes)}h remaining) is ready to resume.",
-                target_role="OPERATOR",
-                entity_type="tool_job",
-                entity_id=interrupted_job.id,
-            )
+
+            if physical_readiness_confirmed:
+                interrupted_job.status = "RUNNING"
+                interrupted_job.awaiting_resume = False
+                interrupted_job.assigned_operator_id = actor.id
+                machine.operational_status = "RUNNING"
+                interruption.resumed_at = now
+                resumed_session = JobExecutionSession(
+                    job_id=interrupted_job.id,
+                    machine_id=machine.id,
+                    operator_id=actor.id,
+                    started_at=now,
+                    session_status="ACTIVE",
+                    notes=f"Auto-resumed after urgent job {job.job_number} completion",
+                )
+                db.add(resumed_session)
+                db.flush()
+                seg_order = (
+                    db.scalar(
+                        select(func.coalesce(func.max(JobScheduleSegment.segment_order), 0)).where(
+                            JobScheduleSegment.job_id == interrupted_job.id
+                        )
+                    )
+                    or 0
+                ) + 1
+                db.add(
+                    JobScheduleSegment(
+                        job_id=interrupted_job.id,
+                        machine_id=machine.id,
+                        segment_type="EXECUTION",
+                        segment_order=seg_order,
+                        start_at=now,
+                        end_at=now + timedelta(minutes=max(1, interrupted_job.remaining_minutes)),
+                        planned_minutes=interrupted_job.remaining_minutes,
+                        is_actual=True,
+                        notes=f"Auto-resumed after urgent {job.job_number}",
+                    )
+                )
+                _record_status_change(
+                    db,
+                    interrupted_job,
+                    "PAUSED",
+                    "RUNNING",
+                    actor.id,
+                    f"Auto-resumed after urgent job {job.job_number} completed",
+                )
+                record_audit(
+                    db,
+                    actor_user_id=actor.id,
+                    actor_username=actor.username,
+                    action="JOB_AUTO_RESUME",
+                    entity_type="tool_job",
+                    entity_id=interrupted_job.id,
+                    previous_values={"status": "PAUSED"},
+                    updated_values={
+                        "status": "RUNNING",
+                        "preserved_completed_minutes": interrupted_job.completed_minutes,
+                        "remaining_minutes": interrupted_job.remaining_minutes,
+                        "session_id": resumed_session.id,
+                        "after_urgent_job_id": job.id,
+                    },
+                    reason=f"Urgent job {job.job_number} completed with physical readiness confirmed",
+                )
+                create_notification(
+                    db,
+                    category="JOB_AUTO_RESUMED",
+                    severity="INFO",
+                    title=f"Auto-Resumed {interrupted_job.job_number}",
+                    message=(
+                        f"Urgent job {job.job_number} completed. Interrupted job {interrupted_job.tool_name} "
+                        f"({minutes_to_hours(interrupted_job.remaining_minutes)}h remaining) automatically resumed."
+                    ),
+                    target_role="OPERATOR",
+                    entity_type="tool_job",
+                    entity_id=interrupted_job.id,
+                )
+                emit_realtime_event(
+                    db,
+                    event_type="job.resumed",
+                    entity_type="tool_job",
+                    entity_id=interrupted_job.id,
+                    payload={"job_id": interrupted_job.id, "machine_id": machine.id, "status": "RUNNING", "auto_resumed": True},
+                )
+                _ensure_in_queue(db, machine.id, interrupted_job.id, front=True)
+                auto_resumed_job = interrupted_job
+            else:
+                create_notification(
+                    db,
+                    category="AWAITING_RESUME",
+                    severity="INFO",
+                    title=f"Ready to Resume {interrupted_job.job_number}",
+                    message=f"Urgent job {job.job_number} completed. {interrupted_job.tool_name} ({minutes_to_hours(interrupted_job.remaining_minutes)}h remaining) is next in queue awaiting readiness confirmation.",
+                    target_role="OPERATOR",
+                    entity_type="tool_job",
+                    entity_id=interrupted_job.id,
+                )
 
     _record_status_change(db, job, prev_status, "COMPLETED", actor.id, notes or "Job completed")
     record_audit(
@@ -1258,6 +1420,7 @@ def complete_job(
             "status": "COMPLETED",
             "completed_minutes": job.completed_minutes,
             "remaining_minutes": job.remaining_minutes,
+            "auto_resumed_job_id": auto_resumed_job.id if auto_resumed_job else None,
         },
         reason=notes,
     )
@@ -1270,6 +1433,7 @@ def complete_job(
             "job_id": job.id,
             "machine_id": job.assigned_machine_id,
             "offered_resume_job_id": offered_resume_job.id if offered_resume_job else None,
+            "auto_resumed_job_id": auto_resumed_job.id if auto_resumed_job else None,
         },
     )
     for wd in sorted(set(touched_dates) | {eff_date}):
@@ -1290,6 +1454,8 @@ def complete_job(
     return {
         "completed_job": job,
         "offered_resume_job": offered_resume_job,
+        "auto_resumed_job": auto_resumed_job,
+        "resumed_session_id": resumed_session.id if resumed_session else None,
     }
 
 
@@ -1998,6 +2164,8 @@ def rebalance_machine_schedule(
     include_locked: bool = False,
     job_start_overrides: Optional[Dict[int, date]] = None,
     trigger_reason: str = "rebalance",
+    account_elapsed_today: bool = False,
+    now_local: Optional[datetime] = None,
     commit: bool = True,
 ) -> Dict[str, Any]:
     """Recalculate unlocked future allocations on a machine from MAX(0, required - completed) + outstanding setup."""
@@ -2140,6 +2308,8 @@ def rebalance_machine_schedule(
                 ctx=cap_ctx,
                 use_db_planned=False,
                 skip_dates=job_locked_dates,
+                account_elapsed_today=account_elapsed_today,
+                now_local=now_local,
             )
             seg_order = (
                 db.scalar(
@@ -2226,6 +2396,110 @@ def rebalance_machine_schedule(
         "machine_code": machine.machine_code,
         "jobs_updated": jobs_updated,
         "touched_dates": sorted(d.isoformat() for d in touched_dates),
+    }
+
+
+def reconcile_overdue_schedules(
+    db: Session,
+    *,
+    actor: Optional[WorkspaceActor] = None,
+    machine_id: Optional[int] = None,
+    now_local: Optional[datetime] = None,
+    account_elapsed_today: bool = False,
+    trigger_reason: str = "schedule_reconciliation",
+    commit: bool = True,
+) -> Dict[str, Any]:
+    """
+    Idempotently detect & carry forward unfinished work from past dates (< today) or under-planned schedules,
+    recovering missed rollovers after midnight or Render sleep/restart while preserving historical records.
+    """
+    tz_name = get_settings().COMPANY_TIMEZONE
+    tz = ZoneInfo(tz_name)
+    cur_local = (now_local.astimezone(tz) if now_local and now_local.tzinfo else (now_local.replace(tzinfo=tz) if now_local else datetime.now(tz)))
+    today = cur_local.date()
+
+    m_stmt = select(Machine).where(Machine.is_active.is_(True)).order_by(Machine.sort_order)
+    if machine_id is not None:
+        m_stmt = m_stmt.where(Machine.id == machine_id)
+    machines = db.scalars(m_stmt).all()
+
+    reconciled_machines: List[Dict[str, Any]] = []
+    for m in machines:
+        active_jobs = db.scalars(
+            select(ToolJob).where(
+                ToolJob.assigned_machine_id == m.id,
+                ToolJob.status.in_(["PENDING", "SCHEDULED", "RUNNING", "PAUSED"]),
+            )
+        ).all()
+        needs_rebalance = False
+        for job in active_jobs:
+            outstanding = max(0, job.remaining_minutes) + _job_outstanding_setup_minutes(db, job)
+            future_mins = int(
+                db.scalar(
+                    select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+                        DailyMachineAllocation.job_id == job.id,
+                        DailyMachineAllocation.allocation_date >= today,
+                    )
+                )
+                or 0
+            )
+            past_mins = int(
+                db.scalar(
+                    select(func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0)).where(
+                        DailyMachineAllocation.job_id == job.id,
+                        DailyMachineAllocation.allocation_date < today,
+                    )
+                )
+                or 0
+            )
+            # Reconcile if:
+            # 1) job had planned work on past dates (< today) and unfinished work wasn't carried forward yet
+            # 2) active SCHEDULED/RUNNING/PAUSED job's future allocations do not cover its remaining + setup need
+            if (past_mins > 0 and future_mins < outstanding) or (
+                job.status in ("SCHEDULED", "RUNNING", "PAUSED") and future_mins != outstanding
+            ):
+                needs_rebalance = True
+                break
+
+        if needs_rebalance or account_elapsed_today:
+            # Also check if today's already-allocated load exceeds remaining usable shift/day capacity when accounting elapsed
+            should_run = needs_rebalance
+            if not should_run and account_elapsed_today and active_jobs:
+                rem_today = get_machine_current_day_remaining_minutes(db, m, cur_local, tz_name)
+                planned_today = get_machine_daily_planned_minutes(db, m.id, today)
+                if planned_today > rem_today:
+                    should_run = True
+            if should_run:
+                res = rebalance_machine_schedule(
+                    db,
+                    machine_id=m.id,
+                    actor=actor,
+                    anchor_date=today,
+                    trigger_reason=trigger_reason,
+                    account_elapsed_today=account_elapsed_today,
+                    now_local=cur_local,
+                    commit=False,
+                )
+                reconciled_machines.append(res)
+
+    setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "last_reconciled_local_date"))
+    if setting:
+        setting.value = today.isoformat()
+    else:
+        db.add(
+            ApplicationSetting(
+                key="last_reconciled_local_date",
+                value=today.isoformat(),
+                value_type="STRING",
+                description="Last local business date automatically reconciled for unfinished allocations",
+            )
+        )
+    if commit:
+        db.commit()
+    return {
+        "reconciled_date": today.isoformat(),
+        "machines_reconciled": len(reconciled_machines),
+        "details": reconciled_machines,
     }
 
 
@@ -2501,6 +2775,8 @@ def _plan_allocation_distribution(
     ctx=None,
     use_db_planned: bool = True,
     skip_dates: Optional[set[date]] = None,
+    account_elapsed_today: bool = False,
+    now_local: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Compute a day-by-day capacity-aware allocation plan without mutating the database."""
     remaining = max(0, int(total_minutes_needed))
@@ -2512,6 +2788,13 @@ def _plan_allocation_distribution(
     excluded = excluded_job_allocs_by_date or {}
     skipped = skip_dates or set()
     tz_name = get_settings().COMPANY_TIMEZONE
+    tz = ZoneInfo(tz_name)
+    cur_local = (
+        now_local.astimezone(tz)
+        if now_local and now_local.tzinfo
+        else (now_local.replace(tzinfo=tz) if now_local else datetime.now(tz))
+    )
+    today_local = cur_local.date()
     if ctx is None:
         ctx = build_capacity_context(
             db,
@@ -2527,6 +2810,11 @@ def _plan_allocation_distribution(
         d = start_date + timedelta(days=offset)
         day_bk = get_machine_daily_capacity_breakdown(db, machine, d, tz_name, ctx=ctx)
         avail_mins = day_bk["net_minutes"]
+        if account_elapsed_today and d == today_local and avail_mins > 0:
+            avail_mins = min(
+                avail_mins,
+                get_machine_current_day_remaining_minutes(db, machine, cur_local, tz_name, ctx=ctx),
+            )
         is_holiday = day_bk["is_holiday"]
         holiday_name = day_bk["holiday_name"]
         db_planned = ctx.planned_by_machine_date.get((machine.id, d), 0) if use_db_planned else 0

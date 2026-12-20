@@ -56,6 +56,8 @@ export interface ToolJob {
   future_planned_hours?: number;
   setup_hours: number;
   outstanding_setup_hours?: number;
+  unallocated_hours?: number;
+  is_under_scheduled?: boolean;
   progress_pct: number;
   is_overrun: boolean;
   overrun_hours: number;

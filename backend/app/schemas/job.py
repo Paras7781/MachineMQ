@@ -88,6 +88,8 @@ class JobOut(BaseModel):
     future_planned_hours: float = 0.0
     setup_hours: float
     outstanding_setup_hours: float = 0.0
+    unallocated_hours: float = 0.0
+    is_under_scheduled: bool = False
     progress_pct: float
     is_overrun: bool
     overrun_hours: float
@@ -158,6 +160,7 @@ class JobCompleteRequest(BaseModel):
     work_date: Optional[date] = None
     work_date_start: Optional[date] = None
     work_date_end: Optional[date] = None
+    physical_readiness_confirmed: bool = False
     notes: Optional[str] = None
 
 

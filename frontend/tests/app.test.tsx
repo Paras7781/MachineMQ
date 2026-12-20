@@ -207,7 +207,10 @@ describe("MachinaIQ UI components", () => {
               remaining_hours: 70,
               overrun_hours: 0,
               is_overrun: false,
-              future_planned_hours: 70,
+              required_future_hours: 70,
+              future_planned_hours: 68.5,
+              unallocated_hours: 1.5,
+              is_under_scheduled: true,
               status: "PAUSED",
               priority: "NORMAL",
               is_urgent: false,
@@ -280,8 +283,11 @@ describe("MachinaIQ UI components", () => {
     );
 
     expect(await screen.findByRole("button", { name: /Recalculate Schedule/i })).toBeInTheDocument();
+    expect(screen.getByText("Future Planned Hours")).toBeInTheDocument();
+    expect(screen.getByText("Unallocated Hours")).toBeInTheDocument();
+    expect(screen.getByText("68.5h")).toBeInTheDocument();
+    expect(screen.getByText("1.5h")).toBeInTheDocument();
     expect(screen.getAllByText("+16h over").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("70h")).toBeInTheDocument();
     expect(screen.getByTitle("Locked manual allocation")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Complete" })).toBeInTheDocument();
     spy.mockRestore();

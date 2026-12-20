@@ -135,6 +135,13 @@ class RebalanceScheduleRequest(BaseModel):
     machine_id: Optional[int] = None
     start_date: Optional[date] = None
     include_locked: bool = False
+    account_elapsed_today: bool = False
+
+
+class ReconcileScheduleRequest(BaseModel):
+    machine_id: Optional[int] = None
+    account_elapsed_today: bool = True
+
 
 
 

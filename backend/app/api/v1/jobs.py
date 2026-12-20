@@ -96,6 +96,13 @@ def _serialize_job(
     outstanding_setup_mins: int = 0,
 ) -> JobOut:
     pct = round((job.completed_minutes / job.required_minutes) * 100, 1) if job.required_minutes > 0 else 0.0
+    required_future_mins = (
+        max(0, job.remaining_minutes) + outstanding_setup_mins
+        if job.status not in ("COMPLETED", "CANCELLED")
+        else 0
+    )
+    unalloc_mins = max(0, required_future_mins - future_planned_mins)
+    is_under_scheduled = required_future_mins > 0 and future_planned_mins < required_future_mins
     return JobOut(
         id=job.id,
         job_number=job.job_number,
@@ -113,6 +120,8 @@ def _serialize_job(
         future_planned_hours=minutes_to_hours(future_planned_mins),
         setup_hours=minutes_to_hours(job.setup_minutes),
         outstanding_setup_hours=minutes_to_hours(outstanding_setup_mins),
+        unallocated_hours=minutes_to_hours(unalloc_mins),
+        is_under_scheduled=is_under_scheduled,
         progress_pct=pct,
         is_overrun=job.is_overrun,
         overrun_hours=minutes_to_hours(job.overrun_minutes),
@@ -632,17 +641,22 @@ def api_complete_job(
         work_date=payload.work_date,
         work_date_start=payload.work_date_start,
         work_date_end=payload.work_date_end,
+        physical_readiness_confirmed=payload.physical_readiness_confirmed,
         notes=payload.notes,
     )
     offered = res["offered_resume_job"]
+    auto_resumed = res.get("auto_resumed_job")
     return {
         "job_id": res["completed_job"].id,
         "status": "COMPLETED",
+        "auto_resumed": bool(auto_resumed),
+        "resumed_session_id": res.get("resumed_session_id"),
         "offered_resume_job": (
             {
                 "id": offered.id,
                 "job_number": offered.job_number,
                 "tool_name": offered.tool_name,
+                "status": offered.status,
                 "remaining_hours": minutes_to_hours(offered.remaining_minutes),
             }
             if offered

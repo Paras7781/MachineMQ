@@ -32,6 +32,8 @@ async def lifespan(_app: FastAPI):
         Base.metadata.create_all(bind=get_engine())
     with get_session_factory()() as db:
         ensure_system_baseline(db)
+        from app.scheduling.engine import reconcile_overdue_schedules
+        reconcile_overdue_schedules(db, account_elapsed_today=False, trigger_reason="startup_reconciliation", commit=False)
         db.commit()
 
     report_worker.start()

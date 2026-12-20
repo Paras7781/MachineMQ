@@ -2,14 +2,37 @@ import logging
 import time
 from datetime import datetime, timezone
 from threading import Event, Thread
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.models.reporting import ReportGenerationJob
+from app.models.system import ApplicationSetting
 from app.reporting.report_runner import run_report_generation
 
 logger = logging.getLogger(__name__)
+
+
+def reconcile_if_date_rolled_over() -> int:
+    """Reconcile overdue allocations if local date rolled past last_reconciled_local_date."""
+    from app.scheduling.engine import reconcile_overdue_schedules
+
+    tz_name = get_settings().COMPANY_TIMEZONE
+    today_str = datetime.now(ZoneInfo(tz_name)).date().isoformat()
+    SessionFactory = get_session_factory()
+    with SessionFactory() as db:
+        setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "last_reconciled_local_date"))
+        if setting and setting.value == today_str:
+            return 0
+        res = reconcile_overdue_schedules(
+            db,
+            account_elapsed_today=False,
+            trigger_reason="daily_rollover_reconciliation",
+            commit=True,
+        )
+        return int(res.get("machines_reconciled", 0))
 
 
 def recover_interrupted_report_jobs() -> int:
@@ -92,6 +115,10 @@ class ReportWorkerThread:
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
+            try:
+                reconcile_if_date_rolled_over()
+            except Exception as exc:
+                logger.error("Schedule rollover reconciliation error: %s", exc)
             try:
                 process_pending_report_jobs_once()
             except Exception as exc:
