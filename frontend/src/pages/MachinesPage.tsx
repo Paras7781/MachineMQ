@@ -1,10 +1,15 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Edit2, Plus, Power } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
-import type { Machine, MachineCategory } from "../types";
+import type { Machine, MachineCategory, MachineFamily } from "../types";
+
+function derivePrefixPreview(name: string): string {
+  const cleaned = name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return cleaned ? cleaned.slice(0, 16) : "";
+}
 
 export function MachinesPage() {
   const queryClient = useQueryClient();
@@ -15,6 +20,12 @@ export function MachinesPage() {
 
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
+  const [familyId, setFamilyId] = useState<number | "">("");
+  const [useNewFamily, setUseNewFamily] = useState(false);
+  const [newFamilyName, setNewFamilyName] = useState("");
+  const [newFamilyPrefix, setNewFamilyPrefix] = useState("");
+  const [codeManuallyEdited, setCodeManuallyEdited] = useState(false);
+  const [suggestedCode, setSuggestedCode] = useState("");
   const [categoryId, setCategoryId] = useState<number | "">("");
   const [newCategoryName, setNewCategoryName] = useState("");
   const [useNewCategory, setUseNewCategory] = useState(false);
@@ -36,12 +47,47 @@ export function MachinesPage() {
     queryFn: () => apiFetch<MachineCategory[]>("/machines/categories"),
   });
 
+  const { data: familiesRaw = [] } = useQuery({
+    queryKey: ["machine-families"],
+    queryFn: () => apiFetch<MachineFamily[]>("/machines/families"),
+  });
+  const families = Array.isArray(familiesRaw) ? familiesRaw : [];
+
+  const applyFamilySelection = (fam: MachineFamily | undefined) => {
+    if (!fam) return;
+    setFamilyId(fam.id);
+    setUseNewFamily(false);
+    setSuggestedCode(fam.suggested_code);
+    setCode(fam.suggested_code);
+    setName(fam.suggested_name);
+    setCodeManuallyEdited(false);
+  };
+
+  useEffect(() => {
+    if (modalOpen && !editing && !useNewFamily && !codeManuallyEdited && familyId === "" && families.length > 0) {
+      applyFamilySelection(families[0]);
+    }
+  }, [modalOpen, editing, useNewFamily, codeManuallyEdited, familyId, families]);
+
+  const applyNewFamilyPreview = (rawTypeName: string, rawPrefix: string) => {
+    setNewFamilyName(rawTypeName);
+    const derived = rawPrefix.trim().toUpperCase() || derivePrefixPreview(rawTypeName);
+    if (!codeManuallyEdited) {
+      const cleanName = rawTypeName.trim().replace(/\s+/g, " ");
+      const sugCode = derived ? `${derived}-01` : "";
+      setSuggestedCode(sugCode);
+      setCode(sugCode);
+      setName(cleanName ? `${cleanName} 1` : "");
+    }
+  };
+
   const saveMut = useMutation({
     mutationFn: () => {
       const cleanCode = code.trim();
       const cleanName = name.trim();
-      if (!cleanCode) throw new Error("Machine Code is required.");
-      if (!cleanName) throw new Error("Machine Name is required.");
+      const usingAutoFamily = !editing && (Boolean(familyId) || (useNewFamily && Boolean(newFamilyName.trim()))) && !codeManuallyEdited;
+      if (!usingAutoFamily && !cleanCode) throw new Error("Machine Code is required.");
+      if (!cleanName && !usingAutoFamily) throw new Error("Machine Name is required.");
       if (!dailyHours.trim()) throw new Error("Daily Available Hours is required (enter a value between 0 and 24).");
       const parsedHours = Number(dailyHours);
       if (!Number.isFinite(parsedHours) || parsedHours < 0 || parsedHours > 24) {
@@ -49,8 +95,7 @@ export function MachinesPage() {
       }
 
       const payload: Record<string, any> = {
-        machine_code: cleanCode,
-        machine_name: cleanName,
+        machine_name: cleanName || undefined,
         manufacturer: manufacturer.trim() || null,
         model: model.trim() || null,
         specifications: specs.trim() || null,
@@ -59,6 +104,20 @@ export function MachinesPage() {
         location: location.trim() || null,
         supported_operations: ops.split(",").map((s) => s.trim()).filter(Boolean),
       };
+      if (!editing) {
+        if (useNewFamily && newFamilyName.trim()) {
+          payload.new_family_name = newFamilyName.trim();
+          if (newFamilyPrefix.trim()) payload.new_family_code_prefix = newFamilyPrefix.trim().toUpperCase();
+        } else if (familyId) {
+          payload.machine_family_id = Number(familyId);
+        }
+        payload.auto_generate_code = !codeManuallyEdited && (Boolean(payload.machine_family_id) || Boolean(payload.new_family_name));
+        if (!payload.auto_generate_code || codeManuallyEdited || (suggestedCode && cleanCode !== suggestedCode)) {
+          payload.machine_code = cleanCode;
+        }
+      } else {
+        if (familyId) payload.machine_family_id = Number(familyId);
+      }
       if (useNewCategory || categories.length === 0) {
         payload.category_name = newCategoryName.trim() || "General";
       } else if (categoryId) {
@@ -74,11 +133,16 @@ export function MachinesPage() {
       setModalOpen(false);
       setNewCategoryName("");
       setUseNewCategory(false);
+      setNewFamilyName("");
+      setNewFamilyPrefix("");
+      setUseNewFamily(false);
       queryClient.invalidateQueries({ queryKey: ["machines"] });
       queryClient.invalidateQueries({ queryKey: ["machine-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-families"] });
       queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["planning"] });
     },
     onError: (e: any) => setFormErr(e?.message || "Failed to save machine"),
   });
@@ -96,8 +160,23 @@ export function MachinesPage() {
 
   const openCreate = () => {
     setEditing(null);
-    setCode("");
-    setName("");
+    setCodeManuallyEdited(false);
+    setNewFamilyName("");
+    setNewFamilyPrefix("");
+    if (families.length > 0) {
+      const firstFam = families[0];
+      setFamilyId(firstFam.id);
+      setUseNewFamily(false);
+      setSuggestedCode(firstFam.suggested_code);
+      setCode(firstFam.suggested_code);
+      setName(firstFam.suggested_name);
+    } else {
+      setFamilyId("");
+      setUseNewFamily(false);
+      setSuggestedCode("");
+      setCode("");
+      setName("");
+    }
     setCategoryId(categories[0]?.id ?? "");
     setNewCategoryName("");
     setUseNewCategory(categories.length === 0);
@@ -114,6 +193,12 @@ export function MachinesPage() {
 
   const openEdit = (m: Machine) => {
     setEditing(m);
+    setCodeManuallyEdited(true);
+    setFamilyId(m.machine_family_id ?? "");
+    setUseNewFamily(false);
+    setNewFamilyName("");
+    setNewFamilyPrefix("");
+    setSuggestedCode("");
     setCode(m.machine_code);
     setName(m.machine_name);
     setCategoryId(m.category_id);
@@ -215,14 +300,109 @@ export function MachinesPage() {
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? `Edit ${editing.machine_code}` : "Add New Machine"}>
         <div className="space-y-3 text-xs">
           {formErr && <div className="rounded border border-red-300 bg-red-50 p-2 text-red-800">{formErr}</div>}
+
+          {!editing && (
+            <div className="rounded border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-700 dark:bg-slate-800/40">
+              <div className="mb-1 flex items-center justify-between">
+                <label htmlFor="machine-family-select" className="font-semibold">
+                  Machine Type / Family
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextUseNew = !useNewFamily;
+                    setUseNewFamily(nextUseNew);
+                    setCodeManuallyEdited(false);
+                    if (nextUseNew) {
+                      setFamilyId("");
+                      setSuggestedCode("");
+                      setCode("");
+                      setName("");
+                    } else if (families.length > 0) {
+                      applyFamilySelection(families[0]);
+                    }
+                  }}
+                  className="text-[11px] font-semibold text-navy-700 hover:underline dark:text-blue-400"
+                >
+                  {useNewFamily ? "Select Existing Machine Type" : "+ New Machine Type"}
+                </button>
+              </div>
+              {useNewFamily ? (
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    aria-label="New machine type name"
+                    value={newFamilyName}
+                    onChange={(e) => applyNewFamilyPreview(e.target.value, newFamilyPrefix)}
+                    placeholder="e.g., Okuma, SNK, Haas"
+                    className="col-span-2 rounded border bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <input
+                    aria-label="New machine type code prefix"
+                    value={newFamilyPrefix}
+                    onChange={(e) => {
+                      const up = e.target.value.toUpperCase();
+                      setNewFamilyPrefix(up);
+                      applyNewFamilyPreview(newFamilyName, up);
+                    }}
+                    placeholder={derivePrefixPreview(newFamilyName) || "Prefix"}
+                    className="rounded border bg-white px-2.5 py-1.5 font-mono uppercase dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+              ) : (
+                <select
+                  id="machine-family-select"
+                  value={familyId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      setFamilyId("");
+                      setSuggestedCode("");
+                      return;
+                    }
+                    const fam = families.find((f) => f.id === Number(val));
+                    applyFamilySelection(fam);
+                  }}
+                  className="w-full rounded border bg-white px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
+                >
+                  {families.length === 0 ? (
+                    <option value="">No existing machine types — click "+ New Machine Type" or enter code manually</option>
+                  ) : (
+                    <>
+                      <option value="">Select machine type to auto-generate code...</option>
+                      {families.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name} ({f.code_prefix}) → Next: {f.suggested_code} — {f.suggested_name}
+                        </option>
+                      ))}
+                    </>
+                  )}
+                </select>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="mb-1 block font-semibold">Machine Code *</label>
-              <input disabled={Boolean(editing)} value={code} onChange={(e) => setCode(e.target.value)} placeholder="e.g., CNC-01" className="w-full rounded border px-2.5 py-2 disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-800" />
+              <input
+                disabled={Boolean(editing)}
+                value={code}
+                onChange={(e) => {
+                  setCode(e.target.value);
+                  setCodeManuallyEdited(true);
+                }}
+                placeholder="e.g., CNC-01"
+                className="w-full rounded border px-2.5 py-2 font-mono disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-800"
+              />
             </div>
             <div className="col-span-2">
               <label className="mb-1 block font-semibold">Machine Name *</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Mazak VCN-530C" className="w-full rounded border px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800" />
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Mazak VCN-530C"
+                className="w-full rounded border px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
+              />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">

@@ -31,6 +31,7 @@ vi.mock("../src/services/api", () => ({
     if (
       path === "/machines" ||
       path.startsWith("/machines?") ||
+      path === "/machines/families" ||
       path === "/machines/categories" ||
       path === "/calendar/shifts" ||
       path.startsWith("/calendar/holidays") ||
@@ -506,6 +507,66 @@ describe("MachinaIQ UI components", () => {
     expect(await screen.findByRole("button", { name: /Start Urgent Job/i })).toBeInTheDocument();
     expect(screen.getByText(/Resume is locked until urgent job/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Resume Job/i })).toBeDisabled();
+    spy.mockRestore();
+  });
+
+  it("auto-suggests unique machine code and name when selecting existing family or adding new machine type", async () => {
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string) => {
+      if (path.startsWith("/machines/families")) {
+        return Promise.resolve([
+          {
+            id: 1,
+            name: "Okuma",
+            code_prefix: "OKUMA",
+            name_prefix: "Okuma",
+            next_sequence: 3,
+            suggested_code: "OKUMA-03",
+            suggested_name: "Okuma 3",
+            machines_count: 2,
+          },
+          {
+            id: 2,
+            name: "SNK",
+            code_prefix: "SNK",
+            name_prefix: "SNK",
+            next_sequence: 2,
+            suggested_code: "SNK-02",
+            suggested_name: "SNK 2",
+            machines_count: 1,
+          },
+        ]);
+      }
+      if (path.startsWith("/machines/categories")) {
+        return Promise.resolve([{ id: 1, code: "FINISH", name: "Finish machining", sort_order: 1 }]);
+      }
+      if (path.startsWith("/machines")) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <MachinesPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Add Machine/i }));
+    expect(await screen.findByLabelText(/Machine Type \/ Family/i)).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("OKUMA-03")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Mazak VCN-530C")).toHaveValue("Okuma 3");
+
+    fireEvent.change(screen.getByLabelText(/Machine Type \/ Family/i), { target: { value: "2" } });
+    expect(screen.getByPlaceholderText("e.g., CNC-01")).toHaveValue("SNK-02");
+    expect(screen.getByPlaceholderText("Mazak VCN-530C")).toHaveValue("SNK 2");
+
+    fireEvent.click(screen.getByRole("button", { name: /\+ New Machine Type/i }));
+    fireEvent.change(screen.getByLabelText("New machine type name"), { target: { value: "Haas VMC" } });
+    expect(screen.getByPlaceholderText("e.g., CNC-01")).toHaveValue("HAAS-VMC-01");
+    expect(screen.getByPlaceholderText("Mazak VCN-530C")).toHaveValue("Haas VMC 1");
     spy.mockRestore();
   });
 });

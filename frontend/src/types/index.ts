@@ -6,12 +6,25 @@ export interface MachineCategory {
   sort_order: number;
 }
 
+export interface MachineFamily {
+  id: number;
+  name: string;
+  code_prefix: string;
+  name_prefix: string;
+  next_sequence: number;
+  suggested_code: string;
+  suggested_name: string;
+  machines_count: number;
+}
+
 export interface Machine {
   id: number;
   machine_code: string;
   machine_name: string;
   category_id: number;
   category_name: string;
+  machine_family_id?: number | null;
+  machine_family_name?: string | null;
   manufacturer?: string | null;
   model?: string | null;
   specifications?: string | null;

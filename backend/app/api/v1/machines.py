@@ -1,25 +1,43 @@
 import re
 from datetime import datetime
+from threading import Lock
 from typing import Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.job import JobExecutionSession, MachineJobQueue, ToolJob
-from app.models.machine import Machine, MachineCapability, MachineCategory
+from app.models.machine import Machine, MachineCapability, MachineCategory, MachineFamily
 from app.scheduling.calculations import get_machine_day_summary, hours_to_minutes, minutes_to_hours
 from app.scheduling.engine import rebalance_machine_schedule
-from app.schemas.machine import MachineCategoryCreate, MachineCreate, MachineOut, MachineUpdate
+from app.schemas.machine import (
+    MachineCategoryCreate,
+    MachineCreate,
+    MachineFamilyCreate,
+    MachineOut,
+    MachineUpdate,
+)
 from app.services.audit_service import record_audit
+from app.services.machine_family_service import (
+    ensure_families_for_existing_machines,
+    format_machine_code,
+    format_machine_name,
+    list_machine_families_with_suggestions,
+    next_available_sequence,
+    resolve_or_create_family,
+    suggest_next_machine_identity,
+)
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
 
 router = APIRouter(prefix="/machines", tags=["Machines"])
+_machine_create_lock = Lock()
 
 
 def _serialize_machine(m: Machine) -> MachineOut:
@@ -29,6 +47,8 @@ def _serialize_machine(m: Machine) -> MachineOut:
         machine_name=m.machine_name,
         category_id=m.category_id,
         category_name=m.category.name if m.category else "",
+        machine_family_id=m.machine_family_id,
+        machine_family_name=m.family.name if m.family else None,
         manufacturer=m.manufacturer,
         model=m.model,
         specifications=m.specifications,
@@ -44,6 +64,63 @@ def _serialize_machine(m: Machine) -> MachineOut:
         created_at=m.created_at,
         updated_at=m.updated_at,
     )
+
+
+@router.get("/families")
+def list_machine_families(
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    rows = list_machine_families_with_suggestions(db, current_user.company_id)
+    db.commit()
+    return rows
+
+
+@router.post("/families", status_code=status.HTTP_201_CREATED)
+def create_machine_family(
+    payload: MachineFamilyCreate,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    fam = resolve_or_create_family(
+        db,
+        company_id=current_user.company_id,
+        new_family_name=payload.name,
+        new_family_code_prefix=payload.code_prefix,
+    )
+    if fam and payload.description:
+        fam.description = payload.description
+    db.commit()
+    sug = suggest_next_machine_identity(db, company_id=current_user.company_id, family_id=fam.id)
+    return {
+        "id": fam.id,
+        "name": fam.name,
+        "code_prefix": fam.code_prefix,
+        "name_prefix": fam.name_prefix,
+        "next_sequence": fam.next_sequence,
+        "suggested_code": sug["suggested_code"],
+        "suggested_name": sug["suggested_name"],
+        "machines_count": 0,
+    }
+
+
+@router.get("/families/suggest")
+def suggest_machine_code_and_name(
+    family_id: Optional[int] = Query(None),
+    new_family_name: Optional[str] = Query(None),
+    new_family_code_prefix: Optional[str] = Query(None),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    res = suggest_next_machine_identity(
+        db,
+        company_id=current_user.company_id,
+        family_id=family_id,
+        new_family_name=new_family_name,
+        new_family_code_prefix=new_family_code_prefix,
+    )
+    db.commit()
+    return res
 
 
 @router.get("/categories")
@@ -94,7 +171,7 @@ def list_machines(
 ):
     stmt = (
         select(Machine)
-        .options(joinedload(Machine.category), joinedload(Machine.capabilities))
+        .options(joinedload(Machine.category), joinedload(Machine.family), joinedload(Machine.capabilities))
         .order_by(Machine.sort_order, Machine.machine_code)
     )
     if not include_inactive:
@@ -140,8 +217,20 @@ def _resolve_or_create_category(
 
     cat = MachineCategory(company_id=company_id, code=code, name=target_name, sort_order=0)
     db.add(cat)
-    db.flush()
-    return cat.id
+    try:
+        with db.begin_nested():
+            db.flush()
+        return cat.id
+    except IntegrityError:
+        existing = db.scalar(
+            select(MachineCategory).where(
+                MachineCategory.company_id == company_id,
+                MachineCategory.name.ilike(target_name),
+            )
+        )
+        if existing:
+            return existing.id
+        raise
 
 
 @router.post("", response_model=MachineOut, status_code=status.HTTP_201_CREATED)
@@ -150,61 +239,121 @@ def create_machine(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    if db.scalar(
-        select(Machine).where(
-            Machine.company_id == current_user.company_id,
-            Machine.machine_code == payload.machine_code,
+    with _machine_create_lock:
+        ensure_families_for_existing_machines(db, current_user.company_id)
+        resolved_cat_id = _resolve_or_create_category(
+            db,
+            company_id=current_user.company_id,
+            category_id=payload.category_id,
+            category_name=payload.category_name,
         )
-    ):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Machine code already exists")
-    resolved_cat_id = _resolve_or_create_category(
-        db,
-        company_id=current_user.company_id,
-        category_id=payload.category_id,
-        category_name=payload.category_name,
-    )
 
-    sort_ord = payload.sort_order
-    if sort_ord == 0:
-        from sqlalchemy import func as sa_func
-        max_ord = db.scalar(select(sa_func.coalesce(sa_func.max(Machine.sort_order), 0)).where(Machine.company_id == current_user.company_id))
-        sort_ord = int(max_ord or 0) + 1
+        is_auto = payload.auto_generate_code and not payload.machine_code and bool(
+            payload.machine_family_id or payload.new_family_name
+        )
 
-    m = Machine(
-        company_id=current_user.company_id,
-        category_id=resolved_cat_id,
-        machine_code=payload.machine_code,
-        machine_name=payload.machine_name,
-        manufacturer=payload.manufacturer,
-        model=payload.model,
-        specifications=payload.specifications,
-        machining_dimensions=payload.machining_dimensions,
-        daily_available_minutes=hours_to_minutes(payload.daily_available_hours),
-        default_shift_config=payload.default_shift_config,
-        location=payload.location,
-        notes=payload.notes,
-        sort_order=sort_ord,
-    )
-    db.add(m)
-    db.flush()
-    for op in payload.supported_operations:
-        db.add(MachineCapability(machine_id=m.id, operation_type=op))
+        m: Optional[Machine] = None
+        attempts = 5 if is_auto else 1
+        for attempt in range(attempts):
+            fam = resolve_or_create_family(
+                db,
+                company_id=current_user.company_id,
+                family_id=payload.machine_family_id,
+                new_family_name=payload.new_family_name,
+                new_family_code_prefix=payload.new_family_code_prefix,
+            )
 
-    record_audit(
-        db,
-        actor_user_id=current_user.id,
-        actor_username=current_user.username,
-        action="MACHINE_CREATE",
-        entity_type="machine",
-        entity_id=m.id,
-        updated_values={"machine_code": m.machine_code, "machine_name": m.machine_name},
-    )
-    today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
-    enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="machine_created", triggered_by_id=current_user.id)
-    emit_realtime_event(db, event_type="machine.created", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
-    db.commit()
+            if is_auto and fam is not None:
+                seq = next_available_sequence(db, fam)
+                target_code = format_machine_code(fam.code_prefix, seq)
+                target_name = payload.machine_name or format_machine_name(fam.name_prefix, seq)
+                fam.next_sequence = seq + 1
+            else:
+                target_code = (payload.machine_code or "").strip()
+                if not target_code and fam is not None:
+                    seq = next_available_sequence(db, fam)
+                    target_code = format_machine_code(fam.code_prefix, seq)
+                    target_name = payload.machine_name or format_machine_name(fam.name_prefix, seq)
+                    fam.next_sequence = seq + 1
+                else:
+                    target_name = (payload.machine_name or (format_machine_name(fam.name_prefix, fam.next_sequence) if fam else target_code)).strip()
+                    if db.scalar(
+                        select(Machine).where(
+                            Machine.company_id == current_user.company_id,
+                            func.upper(Machine.machine_code) == target_code.upper(),
+                        )
+                    ):
+                        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Machine code already exists")
+                    if fam is not None:
+                        m_seq = re.match(rf"^{re.escape(fam.code_prefix)}[-_]?(\d+)$", target_code, re.IGNORECASE)
+                        if m_seq and int(m_seq.group(1)) >= fam.next_sequence:
+                            fam.next_sequence = int(m_seq.group(1)) + 1
+
+            sort_ord = payload.sort_order
+            if sort_ord == 0:
+                max_ord = db.scalar(
+                    select(func.coalesce(func.max(Machine.sort_order), 0)).where(Machine.company_id == current_user.company_id)
+                )
+                sort_ord = int(max_ord or 0) + 1
+
+            m = Machine(
+                company_id=current_user.company_id,
+                category_id=resolved_cat_id,
+                machine_family_id=fam.id if fam else None,
+                machine_code=target_code,
+                machine_name=target_name,
+                manufacturer=payload.manufacturer,
+                model=payload.model,
+                specifications=payload.specifications,
+                machining_dimensions=payload.machining_dimensions,
+                daily_available_minutes=hours_to_minutes(payload.daily_available_hours),
+                default_shift_config=payload.default_shift_config,
+                location=payload.location,
+                notes=payload.notes,
+                sort_order=sort_ord,
+            )
+            db.add(m)
+            try:
+                db.flush()
+                break
+            except IntegrityError:
+                db.rollback()
+                if not is_auto or attempt == attempts - 1:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Machine code already exists")
+                resolved_cat_id = _resolve_or_create_category(
+                    db,
+                    company_id=current_user.company_id,
+                    category_id=payload.category_id,
+                    category_name=payload.category_name,
+                )
+
+        assert m is not None
+        for op in payload.supported_operations:
+            db.add(MachineCapability(machine_id=m.id, operation_type=op))
+
+        record_audit(
+            db,
+            actor_user_id=current_user.id,
+            actor_username=current_user.username,
+            action="MACHINE_CREATE",
+            entity_type="machine",
+            entity_id=m.id,
+            updated_values={
+                "machine_code": m.machine_code,
+                "machine_name": m.machine_name,
+                "machine_family_id": m.machine_family_id,
+            },
+        )
+        today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
+        enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="machine_created", triggered_by_id=current_user.id)
+        emit_realtime_event(db, event_type="machine.created", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
+        db.commit()
     db.refresh(m)
-    m = db.scalar(select(Machine).options(joinedload(Machine.category), joinedload(Machine.capabilities)).where(Machine.id == m.id))
+    m = db.scalar(
+        select(Machine)
+        .options(joinedload(Machine.category), joinedload(Machine.family), joinedload(Machine.capabilities))
+        .where(Machine.id == m.id)
+    )
     return _serialize_machine(m)
 
 
@@ -216,7 +365,9 @@ def update_machine(
     db: Session = Depends(get_db),
 ):
     m = db.scalar(
-        select(Machine).options(joinedload(Machine.category), joinedload(Machine.capabilities)).where(Machine.id == machine_id)
+        select(Machine)
+        .options(joinedload(Machine.category), joinedload(Machine.family), joinedload(Machine.capabilities))
+        .where(Machine.id == machine_id)
     )
     if not m:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
@@ -230,6 +381,11 @@ def update_machine(
 
     if payload.machine_name is not None:
         m.machine_name = payload.machine_name
+    if payload.machine_family_id is not None:
+        fam = db.get(MachineFamily, payload.machine_family_id)
+        if not fam:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid machine family")
+        m.machine_family_id = fam.id
     if payload.category_id is not None or (payload.category_name and payload.category_name.strip()):
         m.category_id = _resolve_or_create_category(
             db,
@@ -294,7 +450,11 @@ def update_machine(
     enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="machine_updated", triggered_by_id=current_user.id)
     emit_realtime_event(db, event_type="machine.updated", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
     db.commit()
-    m = db.scalar(select(Machine).options(joinedload(Machine.category), joinedload(Machine.capabilities)).where(Machine.id == machine_id))
+    m = db.scalar(
+        select(Machine)
+        .options(joinedload(Machine.category), joinedload(Machine.family), joinedload(Machine.capabilities))
+        .where(Machine.id == machine_id)
+    )
     return _serialize_machine(m)
 
 
