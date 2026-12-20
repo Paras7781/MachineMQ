@@ -25,7 +25,7 @@ python -m venv sync_client\.venv
 .\sync_client\.venv\Scripts\python.exe sync_client\build_exe.py
 ```
 
-The standalone executable is generated at:
+The standalone executable is generated at (`18,263,308 bytes`, SHA-256 `8899E87D1E00C7AD757EBE74A3767AA6A728B97576FAF1226A5CDD0BA81DB1A3`, Windows 10/11 64-bit `x86_64`):
 
 `sync_client\dist\MachinaIQ_Sync.exe`
 
@@ -39,7 +39,7 @@ Smoke verify without launching the tray GUI:
 
 1. Open MachinaIQ in your browser and go to **Settings** -> **Windows Desktop Two-Way Sync**.
 2. Enter a client label (e.g. `Planning Desk PC`) and click **Generate Sync Token**. Copy the token immediately (it is displayed once).
-3. Copy `MachinaIQ_Sync.exe` to `C:\Program Files\MachinaIQ_Sync\MachinaIQ_Sync.exe` (or any permanent folder).
+3. Copy `MachinaIQ_Sync.exe` to a permanent user-writable folder such as `%LOCALAPPDATA%\Programs\MachinaIQ_Sync\MachinaIQ_Sync.exe` (no Windows Administrator privileges required) or a dedicated folder in Documents.
 4. Launch `MachinaIQ_Sync.exe`:
    - **Server URL**: `https://machinemq.onrender.com` (or your LAN URL)
    - **Sync Token**: Paste the copied `miq_sync_...` token

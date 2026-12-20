@@ -1,7 +1,7 @@
 # MachinaIQ Development Progress
 
 ## Current Status
-- **Active Phase**: **Final QA Closure & Neon PostgreSQL Verification Complete** on `feat/client-requirements-upgrade` (**GO — conditional only on pre-cutover `production` backup, security secret/passcode config & owner approval**; `main` untouched at `e291463`)
+- **Active Phase**: **Final Master Audit & Client Handover Package Complete** on `feat/client-requirements-upgrade` (**GO** — all pre-deployment technical gates passed; awaiting explicit owner approval to run the staged `cutover_decoy` → `production` deployment sequence; `main` untouched at `5bd6edc`)
 - **Reference Workbook Status**: Neither confidential client workbook is committed; anonymized synthetic test fixture committed at `backend/tests/fixtures/synthetic_client_schedule.xlsx`.
 
 ## Completed Phases
@@ -12,19 +12,17 @@
 - [x] Phase 5 — Unified 17-page shared frontend, Two-Way Sync API, `MachinaIQ_Sync.exe` & optional workspace passcode (`961ad22`)
 - [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + concurrent lock + UUID temp files)
 - [x] Phase 7 — Analytics, Capacity Checker, and SSE live synchronization
-- [x] Phase 8 — Client Feedback Improvements, Full Audit & Two-Way `.xlsx`/`.csv` Sync (`68/68` backend Pytest, `15/15` frontend Vitest, Vite build `10.63s`, 3x local PG `18.7` preflight `8/8`, core & 17-route Playwright E2E, live Two-Way `.xlsx`/`.csv` + Excel `16.0` E2E, `MachinaIQ_Sync.exe` `18,263,308 bytes` `--check` exit `0`)
-- [x] Phase 9 — Isolated Neon `migration-test-20261220` PostgreSQL `18.7` Verification (`pg_dump` `1,135,622 bytes` + `pg_restore` exact match, Alembic `g7c3d4e5f601` x2 repeatable, `39` tables / `11` new columns / `47` indexes, 100% baseline intact, `8/8` PG integration checks PASS, `0` leftover temp DBs; `396/398` applicable matrix cases `99.50%`, `0` failures, `2` cutover-gated `BLOCKED` [`TC-315`, `LIVE-12`])
+- [x] Phase 8 — Client Feedback Improvements, Full Audit & Two-Way `.xlsx`/`.csv` Sync + Zero-Window `WORKSPACE_PASSCODE` Bootstrap (`70/70` backend Pytest, `15/15` frontend Vitest, Vite build `12.50s`, Core Playwright E2E `1m6s`, PG `18.7` startup passcode bootstrap & 3-restart persistence PASS, `MachinaIQ_Sync.exe` `18,263,308 bytes` SHA-256 `8899E87D...`)
+- [x] Phase 9 — Neon `migration-test-20261220` (`g7c3d4e5f601` x2 + `8/8` PG suite PASS), Live Production Backup (`1,262,573 B` + `backup-prod-cutover-20261220` `EXACT MATCH`), and Client Handover Package ([CLIENT_USER_MANUAL_AND_HANDOVER.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/CLIENT_USER_MANUAL_AND_HANDOVER.md), `401/404` applicable matrix `99.26%`, `0` failures, `3` cutover/client-PC blocked)
 
 ## Verified Live & Feature Branch Evidence
-- Live URL (`main`): `https://machinemq.onrender.com` (`e291463`; `/api/health` 200, `/api/ready` 200 `database: connected`)
-- Upgrade Branch: `feat/client-requirements-upgrade`, Desktop EXE: `sync_client/dist/MachinaIQ_Sync.exe` (`18,263,308 bytes`), Guide: [docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md)
+- Live URL (`main`): `https://machinemq.onrender.com` (`5bd6edc`; `/api/health` 200, `/api/ready` 200 `database: connected`)
+- Upgrade Branch: `feat/client-requirements-upgrade`, Desktop EXE: `sync_client/dist/MachinaIQ_Sync.exe` (`18,263,308 bytes`, SHA-256 `8899E87D1E00C7AD757EBE74A3767AA6A728B97576FAF1226A5CDD0BA81DB1A3`), Client Handover: [docs/CLIENT_USER_MANUAL_AND_HANDOVER.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/CLIENT_USER_MANUAL_AND_HANDOVER.md), Non-Destructive Smoke Script: [scripts/live_cutover_verify.py](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/scripts/live_cutover_verify.py)
 - Latest QA & Verification Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md), [testing_reports/DATABASE_VERIFICATION_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/DATABASE_VERIFICATION_REPORT.md), [testing_reports/PRODUCTION_READINESS_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/PRODUCTION_READINESS_REPORT.md), [testing_reports/BUG_FIX_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/BUG_FIX_REPORT.md), and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
 
-## Remaining Owner Actions Before Production Cutover
-1. Create a fresh backup branch of `production` in Neon + run independent `pg_dump` backup (see [docs/PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md)).
-2. Verify strong cryptographic `SECRET_KEY` and production env vars on Render (`APP_ENV=production`, `OPENAPI_ENABLED=false`, `DATABASE_URL`).
-3. Approve merging `feat/client-requirements-upgrade` -> `main` (triggers Render Docker deploy + `alembic upgrade head` to `g7c3d4e5f601`).
-4. Enable the optional shared **Workspace Passcode** in **Settings** (or Cloudflare Zero Trust Access / IP allowlist) and run live multi-device + `.xlsx`/`.csv` sync smoke verification.
+## Remaining Owner Actions for Live Cutover
+1. Execute the staged fail-closed cutover procedure in [docs/PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md) (`Auto-Deploy: Off`, **Suspend**, backup check, least-privilege `cutover_decoy`, `WORKSPACE_PASSCODE`, explicit `main` merge + `g7c3d4e5f601` migration, switch to `production`).
+2. Run [scripts/live_cutover_verify.py](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/scripts/live_cutover_verify.py) and test `MachinaIQ_Sync.exe` on the client's standalone Windows PC.
 
 ## Phase 1 — Inspect and Recover (2026-12-06)
 - [x] Inspected the master implementation prompt and existing project structure.

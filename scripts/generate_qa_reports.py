@@ -74,7 +74,7 @@ VERIFIED_RANGE_CASES = {
 # Exact itemized Additional Test Cases (111 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Final Audit + Neon Closure)", "PASSED (68 passed, 1 upstream Starlette BlockingPortal warning in 163.29s)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Final Release Candidate)", "PASSED (70 passed, 1 upstream Starlette BlockingPortal warning in 272.05s)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
                 ("test_audit_regression_fixes.py", "test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasible"),
@@ -145,12 +145,14 @@ ADDITIONAL_TEST_CASES = [
                 ("test_unified_company_wide.py", "test_unified_unauthenticated_shared_workspace_across_clients"),
                 ("test_urgent_autoresume_and_reconciliation.py", "test_urgent_auto_resume_with_readiness_and_ready_queue_without_readiness"),
                 ("test_urgent_autoresume_and_reconciliation.py", "test_carry_forward_reconciliation_unallocated_hours_and_current_day_elapsed_shifts"),
+                ("test_workspace_passcode_bootstrap.py", "test_workspace_passcode_min_length_validated"),
+                ("test_workspace_passcode_bootstrap.py", "test_workspace_passcode_bootstraps_locked_from_first_request"),
             ],
             1,
         )
     ],
     *[
-        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (15 passed in 2352ms / 14.88s)", "frontend/tests/app.test.tsx", "PASS")
+        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (15 passed in 2281ms / 21.24s)", "frontend/tests/app.test.tsx", "PASS")
         for i, desc in enumerate(
             [
                 "Unified AppLayout with all 17 routes & zero auth/user-role links",
@@ -172,8 +174,12 @@ ADDITIONAL_TEST_CASES = [
             1,
         )
     ],
-    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 10.63s", "frontend/package.json", "PASS"),
-    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (CSV multiline/encoding/write-settle + single-instance lock)", "One-file exe builds and exits 0", "PASSED: built 18,263,308 bytes, --check ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 12.50s", "frontend/package.json", "PASS"),
+    ("DESKTOP-01", "Desktop EXE", "PyInstaller build, SHA-256 (8899E87D...) & --check from isolated space/Unicode temp path outside repo", "One-file exe builds and exits 0 without repo PYTHONPATH", "PASSED: 18,263,308 bytes, SHA-256 8899E87D..., neutral/Unicode --check ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("DESKTOP-CLIENT-PC-01", "Desktop Client PC", "Independent clean Windows 10/11 client PC/VM execution without development tools", "Runs standalone on client PC against production HTTPS URL", "BLOCKED: no separate clean non-dev Windows PC/VM locally; pending client-PC acceptance", "docs/CLIENT_USER_MANUAL_AND_HANDOVER.md", "BLOCKED"),
+    ("PG-WS-BOOT-01", "PG Startup Auth", "Real PostgreSQL 18.7 + Uvicorn (APP_ENV=production OPENAPI_ENABLED=false) WORKSPACE_PASSCODE bootstrap & 3-restart persistence", "Locked from request #1 across d4b9f2c1a801->g7c3d4e5f601 & restarts", "PASSED: Boot1=LOCKED, Boot2(env)=LOCKED+CookieOK, Boot3(PG-persisted)=LOCKED, Docs=404", "scratch/verify_pg_passcode_bootstrap.py", "PASS"),
+    ("PROD-BACKUP-01", "Prod PG Backup", "Read-only Neon production pg_dump (1,262,573 B), local PG 18.7 restore & backup-prod-cutover-20261220 parity", "0 differences across production, local restore & Neon backup branch", "PASSED: 10 machines, 14 jobs, 34 tables (d4b9f2c1a801) EXACT MATCH", "scratch/production_backup_verification.json", "PASS"),
+    ("LIVE-PREFLIGHT-01", "Cutover Script", "Preflight of scripts/live_cutover_verify.py against locked production-mode local Uvicorn + SPA dist", "All read-only smoke, 404/401, unlock & 17-route assertions pass", "PASSED: 17 routes, /workspace/security, 401/404 guards & templates PASS", "scripts/live_cutover_verify.py", "PASS"),
     ("CSV-SYNC-E2E-01", "CSV Two-Way Sync", "Live MachinaIQ_Sync.exe continuous CSV sync: initial pull, text-editor edits/adds, website add/delete, Microsoft Excel 16.0 .csv edit/save/lock, quoted fields & Balance Hrs recalc", "All 2-way CSV sync flows succeed without manual upload", "PASSED: initial_pull_ok, text_editor_edit_and_add_ok, web_add_and_delete_to_csv_ok, excel_16_csv_edit_and_sync_ok, quoted_values_and_headers_preserved", "scratch/live_csv_sync_e2e.py", "PASS"),
     ("AUDIT-E2E-01", "Full 17-Page Audit", "Playwright 17-route empty+populated verification (0 console/5xx), dark theme, 390px mobile, late Best Available vs HARDFORD-01 feasible, IST datetime modal, 2-browser SSE & MachinaIQ_Sync.exe 2-way sync + duplicate lock", "All assertions pass", "PASSED: 17/17 routes clean, 0 errors, sync_exe_duplicate_blocked=true", "scratch/comprehensive_e2e_audit.py", "PASS"),
     ("COM-EXCEL-01", "Excel 16.0 COM", "Microsoft Excel 16.0 open + ~$ lockfile detection + COM Value2 cell edit & Save", "Lock detected and Excel COM saves cleanly", "PASSED: Excel 16.0, LOCK_SIDECAR_DETECTED=True, COM_EDIT_OK=True", "PowerShell Excel.Application probe", "PASS"),
@@ -183,7 +189,7 @@ ADDITIONAL_TEST_CASES = [
     ("NEON-PG-01", "Neon Migration & PG", "Live Neon migration-test-20261220: identity guard, baseline snapshot (7/8/11520/11400/14), pg_dump 1,135,622 B + pg_restore + psql match, alembic upgrade head x2 -> g7c3d4e5f601 (39 tables, 11 cols, 47 indexes), 8/8 production PG integration checks, 0 temp DBs", "All 5 Neon verification stages pass with 0 data loss", "PASSED: migration-test-20261220 (hash 3fbafa06, PostgreSQL 18.7), g7c3d4e5f601, 8/8 checks PASSED, remaining temp DBs []", "scratch/neon_verify_results.json", "PASS"),
     ("PG-LOCAL-3X-01", "Local PG 18.7 Preflight", "3 consecutive local PostgreSQL 18.7 runs (0ms, 40ms, 25ms DB RTT; with & without built frontend/dist) under APP_ENV=production OPENAPI_ENABLED=false", "All 3 iterations pass 8/8 checks", "PASSED: iter1=8/8, iter2=8/8, iter3=8/8", "scratch/run_local_pg_preflight.py", "PASS"),
     ("PG-DDL-01", "Alembic PG DDL", "Offline PostgreSQL DDL generation for e5a1b2c3d401 -> g7c3d4e5f601", "Clean transactional PostgreSQL DDL emitted", "PASSED: valid CREATE TABLE/INDEX/ALTER TABLE/FK SQL", "alembic upgrade e5a1b2c3d401:g7c3d4e5f601 --sql", "PASS"),
-    ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 40s (6 screenshots captured)", "scripts/e2e_browser_verify.py", "PASS"),
+    ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 1m6s (final regression verification)", "scripts/e2e_browser_verify.py", "PASS"),
     ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 167.39ms, plan 104.71ms, jobs 70.23ms, 2.43MB", "Local SQLite harness", "PASS"),
     ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 102.33ms, plan 181.20ms, jobs 59.08ms, 1.27MB", "Local SQLite harness", "PASS"),
     ("BENCH-03", "Scale Benchmark", "50 machines / 1,000 jobs API latency & memory", "<1s latency", "PASSED: dash 257.49ms, plan 645.11ms, jobs 40.30ms, 4.58MB", "Local SQLite harness", "PASS"),
@@ -223,14 +229,15 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
 ]
 
 SUITE_EVIDENCE = [
-    ("Backend Pytest (feat/client-requirements-upgrade Closure)", "PASS", "68 passed, 0 failed, 1 upstream Starlette BlockingPortal DeprecationWarning in 163.29s.", ".\\backend\\.venv\\Scripts\\pytest.exe -v --tb=short", "backend/tests/"),
+    ("Backend Pytest (Final Release Candidate)", "PASS", "70 passed, 0 failed, 1 upstream Starlette BlockingPortal DeprecationWarning in 272.05s (incl. WORKSPACE_PASSCODE startup lock).", "Push-Location backend; .\\.venv\\Scripts\\pytest.exe -q; Pop-Location", "backend/tests/"),
+    ("PostgreSQL 18.7 Startup Passcode Bootstrap & 3x Restart", "PASS", "Upgraded d4b9f2c1a801->g7c3d4e5f601 on real PG 18.7 + Uvicorn (APP_ENV=production OPENAPI_ENABLED=false): locked from req #1 across 3 restarts & PG-persisted settings.", "verify_pg_passcode_bootstrap.py", "scratch/verify_pg_passcode_bootstrap.py"),
+    ("Live Production Read-Only Backup & Branch Verification", "PASS", "1,262,573 B read-only pg_dump -> local PG 18.7 restore (EXACT MATCH) & Neon backup-prod-cutover-20261220 (EXACT MATCH) for 10 machines, 14 jobs, 34 tables (d4b9f2c1a801).", "Run-ProductionBackup.ps1", "scratch/production_backup_verification.json"),
     ("Neon Isolated Migration Test Branch (migration-test-20261220)", "PASS", "pg_dump 1,135,622 B + pg_restore + psql match; alembic upgrade head x2 -> g7c3d4e5f601 (39 tables, 11 cols, 47 idx); 100% baseline intact (7/8/11520/11400/14); 8/8 PG checks PASS; 0 temp DBs left.", "Run-NeonVerification.ps1 -Resume", "DATABASE_VERIFICATION_REPORT.md"),
     ("Local PostgreSQL 18.7 3x Production Latency Preflight", "PASS", "All 3 iterations (0ms, 40ms, 25ms RTT; with & without frontend/dist) passed 8/8 checks under APP_ENV=production OPENAPI_ENABLED=false.", "run_local_pg_preflight.py", "BUG_FIX_REPORT.md"),
-    ("Frontend Build & Vitest (feat/client-requirements-upgrade Closure)", "PASS", "tsc -b && vite build 0 errors (10.63s); Vitest 15 passed (2352ms tests / 14.88s total).", "cd frontend; npx vitest run; npm run build", "frontend/tests/app.test.tsx"),
-    ("MachinaIQ_Sync.exe PyInstaller Build & Live Two-Way XLSX + CSV Verification", "PASS", "Built sync_client/dist/MachinaIQ_Sync.exe (18,263,308 bytes, --check exit 0); verified 2-way .xlsx + .csv sync with Excel 16.0, text editor, locks, offline queue, conflicts & duplicate blocking.", ".\\sync_client\\.venv\\Scripts\\python.exe sync_client\\build_exe.py", "sync_client/dist/MachinaIQ_Sync.exe"),
-    ("17-Page Playwright Full Audit & Timer/SSE Recovery E2E", "PASS", "All 17 empty + populated routes 0 console/5xx errors, dark mode, 390px mobile, late Checker, IST Calendar, plus core 47s restart timer E2E.", "scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
-    ("Live Render Staging Check (Post-e291463)", "PASS", "Read-only check on https://machinemq.onrender.com: /api/health 200, /api/ready 200, 17/17 routes 200 (prior main deploy before merging feature branch).", "Read-only HTTP + browser check", "https://machinemq.onrender.com"),
-    ("Live Production Neon Cutover Backup, Optional Cleanup & Deploy", "BLOCKED", "Held intentionally pending explicit owner merge/deploy approval and security access policy sign-off.", "PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md", "PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md"),
+    ("Frontend Build & Vitest (Final Release Candidate)", "PASS", "tsc -b && vite build 0 errors (12.50s); Vitest 15 passed (2281ms tests / 21.24s total).", "cd frontend; npm test; npm run build", "frontend/tests/app.test.tsx"),
+    ("MachinaIQ_Sync.exe Standalone & Two-Way XLSX + CSV Verification", "PASS", "18,263,308 bytes (SHA-256 8899E87D...), --check ExitCode 0 from isolated Unicode/space temp dir; verified 2-way .xlsx/.csv sync with Excel 16.0, locks, offline queue & conflicts. Independent clean client PC test pending.", "sync_client/dist/MachinaIQ_Sync.exe --check", "docs/CLIENT_USER_MANUAL_AND_HANDOVER.md"),
+    ("Playwright E2E Suites & Live Cutover Preflight", "PASS", "Core 17-route + 2-browser SSE/restart/urgent E2E passed (1m6s); live_cutover_verify.py preflight passed against locked Uvicorn.", "scripts/e2e_browser_verify.py", "scripts/live_cutover_verify.py"),
+    ("Live Render Cutover & Independent Clean Client-PC Test", "BLOCKED", "Held intentionally pending explicit owner approval for staged cutover (cutover_decoy -> production) and execution on the client's standalone Windows PC.", "PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md", "PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md"),
 ]
 
 CASE_HEADERS = [

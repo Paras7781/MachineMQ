@@ -26,9 +26,15 @@
      powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\choug\.gemini\antigravity\brain\a9309a3b-4883-41bd-80d6-2e288dbb65db\scratch\Run-ProductionBackup.ps1"
      ```
    - **If parity changed after pausing timers:** Create a fresh Neon backup branch (`backup-prod-freeze-20261220`) from `production` in Neon Console and confirm `Run-ProductionBackup.ps1` reports **`EXACT MATCH, 0 differences`** against the fresh dump + branch before proceeding.
-3. **Create Disposable Empty/Synthetic Neon Decoy DB (`cutover_decoy`):**
-   - In **Neon Console → Branches → `migration-test-20261220` → Databases**: click **New database** → name: `cutover_decoy`, owner: `neondb_owner`. *(Or run `CREATE DATABASE cutover_decoy;` against `migration-test-20261220` — NOT against `production` or `neondb`.)*
-   - Construct the decoy URL from your `migration-test-20261220` direct connection string by replacing `/neondb` with `/cutover_decoy` (`0` confidential production records!).
+3. **Create Disposable Empty/Synthetic Neon Decoy DB (`cutover_decoy`) With Minimal Role Privileges:**
+   - In **Neon Console → Branches → `migration-test-20261220` → Databases**: click **New database** → name: `cutover_decoy`.
+   - *(Least-privilege hardening on `migration-test-20261220`, NOT `production` or `backup-*`):* Run these SQL statements on `migration-test-20261220` to create a dedicated temporary role `cutover_staging_user` owning ONLY `cutover_decoy` (`REVOKE ALL ON DATABASE neondb FROM cutover_staging_user`):
+     ```sql
+     CREATE ROLE cutover_staging_user WITH LOGIN PASSWORD '<STRONG_TEMP_PASSWORD>';
+     REVOKE ALL ON DATABASE neondb FROM PUBLIC, cutover_staging_user;
+     ALTER DATABASE cutover_decoy OWNER TO cutover_staging_user;
+     ```
+   - Construct the decoy URL using `cutover_staging_user` and `/cutover_decoy` on the `migration-test-20261220` host (`0` confidential production rows, cannot read `neondb`, and cannot access `production` or backups; existing production desktop sync tokens also fail `401` automatically because `cutover_decoy.sync_clients` is empty).
 4. **Render Dashboard — Stage Decoy DB & `WORKSPACE_PASSCODE` While Suspended:**
    - Open **Render Dashboard → Environment**:
      - Save/copy your real Neon `production` `DATABASE_URL` securely offline first.
