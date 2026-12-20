@@ -14,7 +14,6 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.auth import Company
 from app.models.system import ApplicationSetting
-from app.services.bootstrap_service import ensure_system_baseline
 
 
 def hash_workspace_passcode(passcode: str) -> str:
@@ -84,6 +83,8 @@ write_rate_limiter = WriteRateLimiter()
 
 
 def get_workspace_actor(db: Session = Depends(get_db)) -> WorkspaceActor:
+    from app.services.bootstrap_service import ensure_system_baseline
+
     company = db.scalar(select(Company).where(Company.code == "DEFAULT"))
     if not company:
         company = ensure_system_baseline(db)

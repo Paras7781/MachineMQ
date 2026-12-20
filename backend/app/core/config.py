@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     COMPANY_TIMEZONE: str = "Asia/Kolkata"
 
     SECRET_KEY: str = "machinaiq-internal-config-no-individual-auth"
+    WORKSPACE_PASSCODE: str = ""
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"
     WRITE_RATE_LIMIT_MAX_REQUESTS: int = 120
     WRITE_RATE_LIMIT_WINDOW_SECONDS: int = 60
@@ -72,6 +73,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
+        if self.WORKSPACE_PASSCODE.strip() and len(self.WORKSPACE_PASSCODE.strip()) < 4:
+            raise ValueError("WORKSPACE_PASSCODE must be at least 4 characters")
         if self.APP_ENV.lower() == "production":
             if self.OPENAPI_ENABLED:
                 raise ValueError("Production mode should disable public OpenAPI documentation (OPENAPI_ENABLED=false)")

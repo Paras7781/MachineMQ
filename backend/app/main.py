@@ -94,6 +94,20 @@ async def correlation_middleware(request: Request, call_next):
                     content={"detail": "Workspace passcode required", "workspace_locked": True},
                     headers={"X-Correlation-ID": cid},
                 )
+    elif path in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"} and request.method != "OPTIONS":
+        from fastapi import HTTPException
+        from app.services.sync_service import authenticate_sync_token
+
+        sync_token = request.headers.get("X-Sync-Token")
+        with get_session_factory()() as db:
+            try:
+                authenticate_sync_token(db, sync_token)
+            except HTTPException as exc:
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={"detail": exc.detail},
+                    headers={"X-Correlation-ID": cid},
+                )
 
     response = await call_next(request)
     response.headers["X-Correlation-ID"] = cid
