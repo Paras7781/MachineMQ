@@ -37,12 +37,15 @@
 
 ---
 
-## 3. Post-Fix Full Regression Evidence
+## 3. Post-Fix Full Regression & Neon PostgreSQL Evidence
 
-- **Backend Pytest:** `68 passed, 0 failed, 1 warning in 163.29s` (incl. `test_audit_regression_fixes.py`, `test_csv_sync.py`, and `test_realtime_broker.py`)
-- **Local PostgreSQL 18.7 Production-Mode Preflight (3 Iterations):** Initialized ephemeral PostgreSQL 18.7 (`initdb`/`pg_ctl`), ran `alembic upgrade head` x2 + complete 8-group per-test `pg_integration_suite.py` (`APP_ENV=production`, `OPENAPI_ENABLED=false`, simulated DB RTT `0ms`, `40ms`, `25ms`, both **with** and **without** built `frontend/dist`) — **`8/8 checks PASSED` across all 3 runs (`24/24` total)**.
-- **Frontend Vitest & Production Build:** `15 passed, 0 failed` (`14.88s`), `tsc -b && vite build` clean (`10.63s`)
+- **Neon `migration-test-20261220` PostgreSQL `18.7` Closure Verification (`2026-12-20T17:53:41Z`, Singapore):**
+  - `pg_dump` (`1,135,622 bytes`, SHA-256 `9d3d8fe0...`) + `pg_restore` + `psql` exact parity (`7` machines, `8` jobs, `11,520` completed minutes, `14` daily allocations).
+  - Alembic upgrade (`d4b9f2c1a801` -> `e5a1b2c3d401` -> `f6b2c3d4e501` -> `g7c3d4e5f601`) repeatable x2 (`exit 0`, `39` tables, `11` new columns, `47` indexes, 100% baseline intact).
+  - Isolated PostgreSQL integration suite (`machinaiq_pg_itest_48d5a4cd`, dropped cleanly afterwards; `remaining_temp_dbs: []`): **`8/8 checks PASSED`** (`health_and_docs`, `machine_families_and_concurrency`, `capacity_checker_and_concurrent_scheduling`, `realtime_delivery_and_persistence`, `concurrent_start_and_urgent_auto_resume`, `safe_archival_and_machine_deletion`, `excel_csv_sync_tombstones_offline_and_conflicts`, `fk_unique_constraints_and_rollback`).
+- **Backend Pytest:** `68 passed, 0 failed, 1 warning in 163.29s` (incl. `test_audit_regression_fixes.py`, `test_csv_sync.py`, and `test_realtime_broker.py`). Single warning explained in `backend/.venv/Lib/site-packages/starlette/testclient.py:40` (`_PortalFactoryType` uses `anyio.abc.BlockingPortal`, upstream test-only code).
+- **Local PostgreSQL `18.7` Production-Mode Preflight (3 Iterations):** Initialized ephemeral PostgreSQL `18.7` (`initdb`/`pg_ctl`), ran `alembic upgrade head` x2 + complete 8-group `pg_integration_suite.py` (`APP_ENV=production`, `OPENAPI_ENABLED=false`, simulated DB RTT `0ms`, `40ms`, `25ms`, both **with** and **without** built `frontend/dist`) — **`8/8 checks PASSED` across all 3 runs (`24/24` total)**.
+- **Frontend Vitest & Production Build:** `15 passed, 0 failed` (`14.88s`), `tsc -b && vite build` clean (`10.63s`).
 - **Live Two-Way CSV Synchronization (`MachinaIQ_Sync.exe` `18,263,308 bytes`):** Verified continuous automatic sync with initial pull, text-editor CSV edits/additions, website additions/deletions, Microsoft Excel `16.0` CSV edits/locks, RFC-4180 quoted strings (`Die Block, "Spec-A"`), recalculated `Balance Hrs`, tombstones, duplicate prevention, offline queueing, and simultaneous conflict resolution.
-- **Playwright 17-Route + Production Bundle + Desktop EXE E2E Audit:** All 17 empty + populated routes (`0` console errors, `0` page errors, `0` server `5xx`), dark theme (`true`), 390px mobile (`true`), `JO-TEST-001` late confirmation & `HARDFORD-01` feasible (`true`), IST Calendar `T10:00` (`true`), 2-browser SSE live update (`true`), `MachinaIQ_Sync.exe` duplicate instance blocked (`true`)
-- **Live Microsoft Excel 16.0 COM Probe:** `EXCEL_VERSION: 16.0`, `LOCK_SIDECAR_DETECTED: True`, `is_excel_locked == True`, `COM_EDIT_OK: True`
-- **Offline PostgreSQL DDL Check:** `alembic upgrade e5a1b2c3d401:g7c3d4e5f601 --sql` emitted valid transactional PostgreSQL DDL cleanly.
+- **Playwright 17-Route + Production Bundle + Desktop EXE E2E Audit:** All 17 empty + populated routes (`0` console errors, `0` page errors, `0` server `5xx`), dark theme (`true`), 390px mobile (`true`), `JO-TEST-001` late confirmation & `HARDFORD-01` feasible (`true`), IST Calendar `T10:00` (`true`), 2-browser SSE live update (`true`), `MachinaIQ_Sync.exe` duplicate instance blocked (`true`).
+- **Live Microsoft Excel 16.0 COM Probe:** `EXCEL_VERSION: 16.0`, `LOCK_SIDECAR_DETECTED: True`, `is_excel_locked == True`, `COM_EDIT_OK: True`.

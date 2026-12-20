@@ -47,15 +47,7 @@ NOT_APPLICABLE_CASES = {
 NOT_RUN_CASES = {}
 
 BLOCKED_CASES = {
-    **{
-        case_id: (
-            "PostgreSQL pg_dump backup, isolated Neon test branch pg_restore, live Neon migration verification, "
-            "and post-cleanup empty-state check BLOCKED locally (pg_dump/pg_restore/psql/docker binaries unavailable "
-            "and Neon DATABASE_URL kept outside local workspace). Offline PostgreSQL DDL SQL verified cleanly."
-        )
-        for case_id in range(306, 313)
-    },
-    315: "Formal company UAT, production merge/deploy approval, and access-protection policy sign-off awaiting stakeholder decision.",
+    315: "Formal stakeholder live deployment approval, production cutover sign-off (feat/client-requirements-upgrade -> main), and access-protection policy selection.",
 }
 
 VERIFIED_RANGE_CASES = {
@@ -76,18 +68,20 @@ VERIFIED_RANGE_CASES = {
     **{cid: ("PASS", "Schema constraints, rollback, concurrent start 200/409 guard & live Neon persistence across acfb0e0 restart verified.") for cid in range(271, 286)},
     **{cid: ("PASS", "5M/20M/50M local scale benchmarks (<=540ms, 4.29MB) + Render restart DB recovery & warm latency 120-215ms verified.") for cid in range(286, 301)},
     **{cid: ("PASS", "Multi-stage Docker deploy on Render, /api/health, /api/ready Neon connected, HTTPS TLS, post-restart report DB recovery verified.") for cid in (301, 302, 303, 304, 305, 313, 314)},
+    **{cid: ("PASS", "Verified on Neon PostgreSQL 18.7 branch migration-test-20261220: pg_dump 1,135,622 B -> pg_restore -> psql exact match (7 machines, 8 jobs, 11520 comp mins, 14 allocs), alembic upgrade head -> g7c3d4e5f601 (39 tables, repeatable), 100% baseline intact, 8/8 integration checks PASS, 0 leftover temp DBs.") for cid in range(306, 313)},
 }
 
-# Exact itemized Additional Test Cases (107 total beyond original 315)
+# Exact itemized Additional Test Cases (111 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Final Audit + Two-Way CSV Sync)", "PASSED (66 passed, 1 warning)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Final Audit + Neon Closure)", "PASSED (68 passed, 1 upstream Starlette BlockingPortal warning in 163.29s)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
                 ("test_audit_regression_fixes.py", "test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasible"),
                 ("test_audit_regression_fixes.py", "test_deleted_record_guards_concurrent_urgent_and_importer_sync_safety"),
                 ("test_audit_regression_fixes.py", "test_desktop_sync_store_corruption_recovery_and_single_instance_lock"),
                 ("test_audit_regression_fixes.py", "test_security_headers_passcode_lock_and_scale_latency"),
+                ("test_audit_regression_fixes.py", "test_production_openapi_docs_return_404_with_spa_dist_mounted"),
                 ("test_csv_sync.py", "test_automatic_two_way_csv_sync_lifecycle"),
                 ("test_csv_sync.py", "test_csv_offline_queue_conflict_incomplete_writes_and_locking"),
                 ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
@@ -119,6 +113,7 @@ ADDITIONAL_TEST_CASES = [
                 ("test_phase8_deletions_checker_and_sync.py", "test_sync_tombstones_website_deletion_propagation_simultaneous_conflict_and_machine_lists"),
                 ("test_realtime_broker.py", "test_publish_from_worker_thread_wakes_subscriber_event_loop"),
                 ("test_realtime_broker.py", "test_job_event_reaches_subscriber_after_database_commit"),
+                ("test_realtime_broker.py", "test_realtime_subscriber_filters_unrelated_background_events_before_during_after"),
                 ("test_remaining_hours_planning.py", "test_remaining_hours_100_req_30_comp_distributes_22_22_22_4_and_preserves_past"),
                 ("test_remaining_hours_planning.py", "test_urgent_20h_displaces_paused_70h_remaining_exact_20_plus_2_pattern"),
                 ("test_remaining_hours_planning.py", "test_overrun_50_req_66_comp_paused_job_workflow"),
@@ -185,6 +180,8 @@ ADDITIONAL_TEST_CASES = [
     ("PHASE8-E2E-01", "Phase 8 Playwright", "Capacity Checker Job Order/category/machine filter, 2-browser SSE deletion sync, machine/category/report/notification deletes, Excel tombstone & conflict, Audit Logs & 390px mobile", "All steps pass with 0 console/page errors", "PASSED (9 screenshots captured, 0 mobile overflow)", "phase8_screenshots/", "PASS"),
     ("ACCEPT-GUI-01", "Pre-Deploy Live GUI", "Real MachinaIQ_Sync.exe GUI + Excel 16.0 lock/visuals + 2-way sync + conflict KEEP_SERVER (58h) + offline/restart + urgent 100->30->20->70h + 10 screenshots", "All checks pass end-to-end", "PASSED: init 3.29s, edit+add 0.43s, web->xl 5.01s, offline flush 4.19s", "pre_deploy_acceptance/", "PASS"),
     ("UI-PERM-01", "UI Permutations", "Playwright TC-253..TC-270 granular UI checks across 17 routes & 390/390 mobile", "All 18 checks pass with 0 page errors", "PASSED: 18/18 checks passed in 29s", "scratch/run_ui_permutations.py", "PASS"),
+    ("NEON-PG-01", "Neon Migration & PG", "Live Neon migration-test-20261220: identity guard, baseline snapshot (7/8/11520/11400/14), pg_dump 1,135,622 B + pg_restore + psql match, alembic upgrade head x2 -> g7c3d4e5f601 (39 tables, 11 cols, 47 indexes), 8/8 production PG integration checks, 0 temp DBs", "All 5 Neon verification stages pass with 0 data loss", "PASSED: migration-test-20261220 (hash 3fbafa06, PostgreSQL 18.7), g7c3d4e5f601, 8/8 checks PASSED, remaining temp DBs []", "scratch/neon_verify_results.json", "PASS"),
+    ("PG-LOCAL-3X-01", "Local PG 18.7 Preflight", "3 consecutive local PostgreSQL 18.7 runs (0ms, 40ms, 25ms DB RTT; with & without built frontend/dist) under APP_ENV=production OPENAPI_ENABLED=false", "All 3 iterations pass 8/8 checks", "PASSED: iter1=8/8, iter2=8/8, iter3=8/8", "scratch/run_local_pg_preflight.py", "PASS"),
     ("PG-DDL-01", "Alembic PG DDL", "Offline PostgreSQL DDL generation for e5a1b2c3d401 -> g7c3d4e5f601", "Clean transactional PostgreSQL DDL emitted", "PASSED: valid CREATE TABLE/INDEX/ALTER TABLE/FK SQL", "alembic upgrade e5a1b2c3d401:g7c3d4e5f601 --sql", "PASS"),
     ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 40s (6 screenshots captured)", "scripts/e2e_browser_verify.py", "PASS"),
     ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 167.39ms, plan 104.71ms, jobs 70.23ms, 2.43MB", "Local SQLite harness", "PASS"),
@@ -200,8 +197,8 @@ ADDITIONAL_TEST_CASES = [
     ("LIVE-08", "Live Render+Neon", "Live breakdown+maintenance overlap union (Dec 28 4h+4h -> 16h net)", "6.0h deducted, not 8.0h", "PASSED live Dec 28 = 16.0h net", "live_render_evidence/", "PASS"),
     ("LIVE-09", "Live Render+Neon", "Optional Excel valid .xlsx dry-run preview & invalid .txt HTTP 400 rejection", "Valid row parsed; .txt rejected 400", "PASSED: valid_rows=1; .txt -> 400", "verify_post_acfb0e0.py", "PASS"),
     ("LIVE-10", "Live Render+Neon", "Cross-month auto-schedule preview (Dec 29 -> Jan 2) & live /health + /ready after deploy", "Health 200, Ready 200, Jan 2027 finish", "PASSED live post-acfb0e0 deploy", "verify_post_acfb0e0.py", "PASS"),
-    ("LIVE-11", "Live Render+Neon", "Live Neon pg_dump backup & isolated Neon test branch pg_restore verification", "Verified pg_dump & branch restore", "BLOCKED: pg_dump/pg_restore not installed & Neon URL kept outside local host", "DATABASE_VERIFICATION_REPORT.md", "BLOCKED"),
-    ("LIVE-12", "Live Render+Neon", "Live Neon transactional disposable data cleanup & live empty-DB state verification", "0 machines, 0 jobs after backup", "BLOCKED: awaiting owner pg_dump backup & Neon SQL execution per safeguard", "FINAL_QA_REPORT.md Sec 4", "BLOCKED"),
+    ("LIVE-11", "Live Render+Neon", "Isolated Neon pg_dump backup (1,135,622 B), pg_restore & psql match, alembic upgrade head -> g7c3d4e5f601 & 8/8 live PG integration checks on migration-test-20261220", "Verified pg_dump, branch restore, migration repeatability & PG integration", "PASSED on Neon migration-test-20261220 (hash 3fbafa06): 7/8/11520/14 exact match & 8/8 PG suite PASSED", "DATABASE_VERIFICATION_REPORT.md", "PASS"),
+    ("LIVE-12", "Live Render+Neon", "Live production Neon pre-cutover pg_dump/branch backup, optional test-data cleanup & live cutover verification (held until explicit deploy approval)", "Verified production cutover after explicit approval", "BLOCKED: held per non-destructive safeguard until owner approves merge/deploy", "PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md", "BLOCKED"),
     ("LIVE-13", "Live Render+Neon", "Post-e291463 live deployment read-only queue exclusivity, urgent priority, overrun UI, IST timestamps & 17-route check", "okuma 1 queue [777, d321], okuma2 queue [d322], 17 routes 200, Start Urgent + Resume lock + IST verified", "PASSED live on https://machinemq.onrender.com (0 console errors)", "Post-e291463 Playwright + API probe", "PASS"),
 ]
 
@@ -217,7 +214,7 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
     ("REQ-09", "Urgent safe interruption, allocation rebalance & resume", "Pause active, schedule urgent & rebalance displaced allocations", "engine.py, UrgentInsertModal.tsx", "PYTEST-08,20,25, LIVE-07", "50+5=55h & 100+15=115h with zero lost progress", "Verified live on Neon & pytest", "PASS", "Done"),
     ("REQ-10", "Dynamic Excel/CSV reporting, concurrent lock & restart recovery", "Per-month lock, UUID temp files & DB content_bytes persistence", "excel_generator.py, csv_generator.py, report_runner.py", "PYTEST-10,15,19, LIVE-03,04,05", "Concurrent reports pass without CRC errors; survives Render restart", "Verified on live Render post-acfb0e0", "PASS", "Done"),
     ("REQ-11", "Optional Excel import validation & duplicate prevention", "Dry-run preview, update_existing=False guard, .xlsx only", "excel_importer.py, ExcelImportPage.tsx", "PYTEST-17,19,31, LIVE-09", "Duplicate skipped; .txt rejected 400; valid dry-run passes", "Verified in pytest & live Render", "PASS", "Done"),
-    ("REQ-12", "Neon backup/restore & company-wide access boundary", "HttpOnly cookie + header workspace passcode (protects API, SSE, reports, sync admin) + rate limit + /lock; backup scripts & runbook ready", "security.py, system.py, main.py, useRealtime.ts, SettingsPage.tsx", "PYTEST-53, LIVE-11, LIVE-12", "Verified pg_dump/pg_restore drill + access control enabled", "Passcode cookie/SSE/report guards verified in pytest; pg_dump/restore & Neon test-branch migration blocked locally", "BLOCKED", "Execute owner Neon branch + pg_dump/restore & enable passcode or proxy gate"),
+    ("REQ-12", "Neon backup/restore & company-wide access boundary", "HttpOnly cookie + header workspace passcode (protects API, SSE, reports, sync admin) + rate limit + /docs 404 + Neon migration-test-20261220 pg_dump/pg_restore/g7c3d4e5f601 drill", "security.py, system.py, main.py, useRealtime.ts, SettingsPage.tsx", "PYTEST-04,05, LIVE-11, NEON-PG-01", "Verified pg_dump/pg_restore drill + access control ready", "Verified on Neon migration-test-20261220 (1,135,622 B dump & 8/8 checks PASS); live production backup & passcode activation await cutover approval", "PARTIAL", "Run production branch backup + enable passcode or proxy gate at cutover"),
     ("REQ-13", "Client 9-column Excel/CSV schedule format & blank templates", "Exact Sheet1 Row 2 headers, Balance formula, _Lists dropdowns, CSV/XLSX import & exports", "client_schedule_codec.py, excel_importer.py, ReportsPage.tsx, ExcelImportPage.tsx", "PYTEST-04,05, E2E-01", "Zero duplicates, overrun preserved, validation errors surfaced", "Verified in pytest & E2E", "PASS", "Done"),
     ("REQ-14", "Two-way local Excel sync & MachinaIQ_Sync.exe desktop companion", "Revocable sync tokens, idempotency, conflict resolution, timer guard, offline SQLite queue, lock detection & backups", "sync_service.py, sync.py, sync_client/, SettingsPage.tsx", "PYTEST-52, DESKTOP-01, E2E-01", "Full bidirectional sync with conflict/lock/offline safety", "Verified in pytest, E2E & PyInstaller exe --check (ExitCode 0)", "PASS", "Deploy feature branch after approval"),
     ("REQ-15", "Machine family selection & auto-generated unique codes", "MachineFamily model, prefix suggestions, + New Machine Type & concurrency-safe creation", "machine_family_service.py, machines.py, MachinesPage.tsx", "PYTEST-21,22,23, VITEST-12, E2E-01", "Unique auto-increment codes without collisions", "Verified in pytest, Vitest & E2E", "PASS", "Done"),
@@ -226,14 +223,14 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
 ]
 
 SUITE_EVIDENCE = [
-    ("Backend Pytest (feat/client-requirements-upgrade Phase 8)", "PASS", "60 passed, 0 failed, 1 upstream Starlette warning in 166.06s.", ".\\backend\\.venv\\Scripts\\python.exe -m pytest backend/tests -v --tb=short", "backend/tests/"),
-    ("Frontend Build & Vitest (feat/client-requirements-upgrade Phase 8)", "PASS", "tsc -b && vite build 0 errors (16.42s); Vitest 14 passed (2891ms tests / 15.75s total).", "cd frontend; npx vitest run; npm run build", "frontend/tests/app.test.tsx"),
-    ("MachinaIQ_Sync.exe PyInstaller Build & Smoke Check", "PASS", "Built sync_client/dist/MachinaIQ_Sync.exe (18,263,747 bytes) with conflict-recovery checksum fix; --check exited 0.", ".\\sync_client\\.venv\\Scripts\\python.exe sync_client\\build_exe.py", "sync_client/dist/MachinaIQ_Sync.exe"),
-    ("Phase 8 Multi-Browser Playwright E2E (Deletions, Checker, Tombstones & Mobile)", "PASS", "Capacity Checker Job Order/category/machine filter, 2-browser SSE job delete, urgent/hist archival, machine/category/report/notification deletes, Excel sync deletion + conflict, Audit Logs & 390px mobile.", ".\\backend\\.venv\\Scripts\\python.exe .../run_phase8_e2e.py", "phase8_screenshots/"),
-    ("Local Playwright Browser E2E Regression (scripts/e2e_browser_verify.py)", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes (61s).", ".\\backend\\.venv\\Scripts\\python.exe scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
-    ("Live Render + Neon Verification (Post-e291463)", "PASS", "Read-only check on https://machinemq.onrender.com: /api/health 200, /api/ready 200, okuma 1 queue [(1,'777'),(2,'d321')], okuma2 queue [(1,'d322')], Start Urgent Job + Resume locked + overrun/unplanned alerts + IST timestamps + 17/17 routes HTTP 200 with 0 console errors.", "Playwright + HTTP read-only checks on https://machinemq.onrender.com", "https://machinemq.onrender.com"),
-    ("PostgreSQL Backup & Restore (pg_dump / pg_restore)", "BLOCKED", "pg_dump, pg_restore & psql are NOT installed on this Windows host and Neon DATABASE_URL is kept outside local env.", "Get-Command pg_dump,pg_restore,psql", "DATABASE_VERIFICATION_REPORT.md"),
-    ("Live Neon Test Data Cleanup & Empty-State Re-check", "BLOCKED", "Live production/test records preserved on Neon per explicit non-destructive requirement until owner backup + cleanup approval.", "Safeguard in Section 4", "FINAL_QA_REPORT.md Sec 4"),
+    ("Backend Pytest (feat/client-requirements-upgrade Closure)", "PASS", "68 passed, 0 failed, 1 upstream Starlette BlockingPortal DeprecationWarning in 163.29s.", ".\\backend\\.venv\\Scripts\\pytest.exe -v --tb=short", "backend/tests/"),
+    ("Neon Isolated Migration Test Branch (migration-test-20261220)", "PASS", "pg_dump 1,135,622 B + pg_restore + psql match; alembic upgrade head x2 -> g7c3d4e5f601 (39 tables, 11 cols, 47 idx); 100% baseline intact (7/8/11520/11400/14); 8/8 PG checks PASS; 0 temp DBs left.", "Run-NeonVerification.ps1 -Resume", "DATABASE_VERIFICATION_REPORT.md"),
+    ("Local PostgreSQL 18.7 3x Production Latency Preflight", "PASS", "All 3 iterations (0ms, 40ms, 25ms RTT; with & without frontend/dist) passed 8/8 checks under APP_ENV=production OPENAPI_ENABLED=false.", "run_local_pg_preflight.py", "BUG_FIX_REPORT.md"),
+    ("Frontend Build & Vitest (feat/client-requirements-upgrade Closure)", "PASS", "tsc -b && vite build 0 errors (10.63s); Vitest 15 passed (2352ms tests / 14.88s total).", "cd frontend; npx vitest run; npm run build", "frontend/tests/app.test.tsx"),
+    ("MachinaIQ_Sync.exe PyInstaller Build & Live Two-Way XLSX + CSV Verification", "PASS", "Built sync_client/dist/MachinaIQ_Sync.exe (18,263,308 bytes, --check exit 0); verified 2-way .xlsx + .csv sync with Excel 16.0, text editor, locks, offline queue, conflicts & duplicate blocking.", ".\\sync_client\\.venv\\Scripts\\python.exe sync_client\\build_exe.py", "sync_client/dist/MachinaIQ_Sync.exe"),
+    ("17-Page Playwright Full Audit & Timer/SSE Recovery E2E", "PASS", "All 17 empty + populated routes 0 console/5xx errors, dark mode, 390px mobile, late Checker, IST Calendar, plus core 47s restart timer E2E.", "scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
+    ("Live Render Staging Check (Post-e291463)", "PASS", "Read-only check on https://machinemq.onrender.com: /api/health 200, /api/ready 200, 17/17 routes 200 (prior main deploy before merging feature branch).", "Read-only HTTP + browser check", "https://machinemq.onrender.com"),
+    ("Live Production Neon Cutover Backup, Optional Cleanup & Deploy", "BLOCKED", "Held intentionally pending explicit owner merge/deploy approval and security access policy sign-off.", "PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md", "PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md"),
 ]
 
 CASE_HEADERS = [
