@@ -299,17 +299,28 @@ def test_optional_shared_workspace_passcode_security(client):
     assert client.get("/api/v1/workspace/security").json()["passcode_enabled"] is False
     assert client.get("/api/v1/machines").status_code == 200
 
-    # Enable shared company passcode
+    # Enable shared company passcode (enabling sets HttpOnly cookie for the configuring browser)
     sec_on = client.put(
         "/api/v1/workspace/security",
         json={"enabled": True, "passcode": "ShopFloor@2026"},
     )
     assert sec_on.status_code == 200
     assert sec_on.json()["passcode_enabled"] is True
+    assert "machinaiq_ws_access=" in sec_on.headers.get("set-cookie", "").lower()
 
-    # Unauthenticated calls blocked cleanly with 401
+    # Simulate another unauthenticated client (no cookie, no header)
+    client.cookies.clear()
+
+    # Unauthenticated calls blocked cleanly with 401 (including security mutation, SSE, reports, sync admin)
     assert client.get("/api/v1/machines").status_code == 401
     assert client.post("/api/v1/machines", json={"machine_code": "X", "machine_name": "X"}).status_code == 401
+    assert client.put("/api/v1/workspace/security", json={"enabled": False}).status_code == 401
+    assert client.get("/api/v1/events/stream").status_code == 401
+    assert client.get("/api/v1/reports/download/latest?year=2026&month=12&report_format=XLSX").status_code == 401
+    assert client.get("/api/v1/reports/templates/client-schedule?format=xlsx").status_code == 401
+    assert client.get("/api/v1/sync/clients").status_code == 401
+    assert client.get("/api/v1/sync/conflicts").status_code == 401
+    assert client.get("/api/v1/sync/logs").status_code == 401
     # Health/ready still accessible
     assert client.get("/api/health").status_code == 200
 
@@ -317,16 +328,37 @@ def test_optional_shared_workspace_passcode_security(client):
     bad = client.post("/api/v1/workspace/unlock", json={"passcode": "wrong"})
     assert bad.status_code == 401
 
-    # Valid passcode grants session token; passcode hash NEVER leaked in /settings
+    # Valid passcode grants session token & HttpOnly cookie; passcode hash NEVER leaked in /settings
     good = client.post("/api/v1/workspace/unlock", json={"passcode": "ShopFloor@2026"})
     assert good.status_code == 200
     ws_token = good.json()["access_token"]
     assert ws_token
+    set_cookie = good.headers.get("set-cookie", "").lower()
+    assert "machinaiq_ws_access=" in set_cookie and "httponly" in set_cookie
 
+    # Header access succeeds
     ok_machines = client.get("/api/v1/machines", headers={"X-Workspace-Access": ws_token})
     assert ok_machines.status_code == 200
     settings_rows = client.get("/api/v1/settings", headers={"X-Workspace-Access": ws_token}).json()
     assert all(r["key"] != "workspace_passcode_hash" for r in settings_rows)
+
+    # Cookie-only access succeeds (for EventSource SSE and downloads)
+    client.cookies.set("machinaiq_ws_access", ws_token)
+    assert client.get("/api/v1/machines").status_code == 200
+    assert client.get("/api/v1/reports/templates/client-schedule?format=csv").status_code == 200
+    assert client.get("/api/v1/workspace/security").json()["unlocked"] is True
+
+    # Sync client token still works independently when browser passcode is enabled
+    reg = client.post("/api/v1/sync/clients", json={"client_name": "Cookie-Issued-Client"})
+    assert reg.status_code == 201
+    tok = reg.json()["sync_token"]
+    client.cookies.clear()
+    assert client.get("/api/v1/sync/state").status_code == 401
+    assert client.get("/api/v1/sync/state", headers={"X-Sync-Token": tok}).status_code == 200
+
+    # Lock endpoint clears cookie
+    lock_resp = client.post("/api/v1/workspace/lock")
+    assert lock_resp.status_code == 200
 
     # Restore open workspace mode
     off = client.put(

@@ -767,6 +767,7 @@ def resolve_sync_conflict(
         if res == "KEEP_SERVER":
             if job:
                 job.last_synced_at = _utcnow()
+                job.sync_revision = int(job.sync_revision or 1) + 1
             conflict.status = "RESOLVED_KEEP_SERVER"
             conflict.resolution_note = resolution_note
             conflict.resolved_at = _utcnow()

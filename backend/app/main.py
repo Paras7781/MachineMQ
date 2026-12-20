@@ -77,10 +77,11 @@ async def correlation_middleware(request: Request, call_next):
     if (
         path.startswith("/api/v1/")
         and request.method != "OPTIONS"
-        and not path.startswith("/api/v1/workspace/")
+        and not (request.method == "GET" and path == "/api/v1/workspace/security")
+        and not (request.method == "POST" and path in {"/api/v1/workspace/unlock", "/api/v1/workspace/lock"})
         and path not in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"}
     ):
-        token = request.headers.get("X-Workspace-Access") or request.query_params.get("ws_access")
+        token = request.headers.get("X-Workspace-Access") or request.cookies.get("machinaiq_ws_access")
         with get_session_factory()() as db:
             if not verify_workspace_access(db, token):
                 return JSONResponse(

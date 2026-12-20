@@ -4,18 +4,21 @@ import time
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db, get_session_factory
 from app.core.security import (
     WorkspaceActor,
     get_workspace_actor,
     hash_workspace_passcode,
     make_workspace_access_token,
+    verify_workspace_access,
+    write_rate_limiter,
 )
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
 from app.schemas.reporting import SettingsBatchUpdateRequest
@@ -203,8 +206,13 @@ class WorkspaceUnlockRequest(BaseModel):
     passcode: str
 
 
+def _is_https_request(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    return proto == "https"
+
+
 @router.get("/workspace/security")
-def get_workspace_security_status(db: Session = Depends(get_db)):
+def get_workspace_security_status(request: Request, db: Session = Depends(get_db)):
     enabled = (
         db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_enabled"))
         or "false"
@@ -212,12 +220,24 @@ def get_workspace_security_status(db: Session = Depends(get_db)):
     has_hash = bool(
         (db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or "").strip()
     )
-    return {"passcode_enabled": enabled and has_hash}
+    active = enabled and has_hash
+    token = request.headers.get("X-Workspace-Access") or request.cookies.get("machinaiq_ws_access")
+    unlocked = (not active) or verify_workspace_access(db, token)
+    return {"passcode_enabled": active, "unlocked": unlocked}
 
 
 @router.post("/workspace/unlock")
-def unlock_workspace(payload: WorkspaceUnlockRequest, db: Session = Depends(get_db)):
+def unlock_workspace(
+    payload: WorkspaceUnlockRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     import hmac
+
+    if get_settings().APP_ENV.lower() != "testing":
+        client_ip = request.client.host if request.client else "unknown"
+        write_rate_limiter.check(f"unlock:{client_ip}")
 
     enabled = (
         db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_enabled"))
@@ -232,12 +252,29 @@ def unlock_workspace(payload: WorkspaceUnlockRequest, db: Session = Depends(get_
     candidate_hash = hash_workspace_passcode(payload.passcode.strip())
     if not hmac.compare_digest(candidate_hash, stored_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid workspace passcode")
-    return {"unlocked": True, "access_token": make_workspace_access_token(stored_hash)}
+    token = make_workspace_access_token(stored_hash)
+    response.set_cookie(
+        key="machinaiq_ws_access",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    return {"unlocked": True, "access_token": token}
+
+
+@router.post("/workspace/lock")
+def lock_workspace(response: Response):
+    response.delete_cookie(key="machinaiq_ws_access", path="/")
+    return {"locked": True}
 
 
 @router.put("/workspace/security")
 def configure_workspace_security(
     payload: WorkspaceSecurityConfigRequest,
+    request: Request,
+    response: Response,
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
@@ -251,6 +288,11 @@ def configure_workspace_security(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Passcode is required when enabling workspace protection",
             )
+        if clean_pass and len(clean_pass) < 4:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Passcode must be at least 4 characters",
+            )
         new_hash = hash_workspace_passcode(clean_pass) if clean_pass else existing_hash
         for k, v in (("workspace_passcode_enabled", "true"), ("workspace_passcode_hash", new_hash)):
             row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == k))
@@ -260,12 +302,21 @@ def configure_workspace_security(
             else:
                 db.add(ApplicationSetting(key=k, value=v, updated_by_id=current_user.id))
         token = make_workspace_access_token(new_hash)
+        response.set_cookie(
+            key="machinaiq_ws_access",
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            path="/",
+        )
     else:
         row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "workspace_passcode_enabled"))
         if row:
             row.value = "false"
             row.updated_by_id = current_user.id
         token = ""
+        response.delete_cookie(key="machinaiq_ws_access", path="/")
 
     record_audit(
         db,

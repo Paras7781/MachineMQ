@@ -42,9 +42,11 @@ function AppRoutes() {
   useEffect(() => {
     let active = true;
     const checkLock = () => {
-      apiFetch<{ passcode_enabled: boolean }>("/workspace/security")
+      apiFetch<{ passcode_enabled: boolean; unlocked?: boolean }>("/workspace/security")
         .then((res) => {
-          if (active && res?.passcode_enabled && !getWorkspaceAccessToken()) {
+          if (active && res?.passcode_enabled && res.unlocked === false && !getWorkspaceAccessToken()) {
+            setLocked(true);
+          } else if (active && res?.passcode_enabled && res.unlocked === undefined && !getWorkspaceAccessToken()) {
             setLocked(true);
           }
         })
@@ -76,6 +78,7 @@ function AppRoutes() {
               setWorkspaceAccessToken(res.access_token || "");
               setLocked(false);
               setPasscodeInput("");
+              window.dispatchEvent(new CustomEvent("machinaiq:workspace-unlocked"));
               queryClient.invalidateQueries();
             } catch (err: any) {
               setUnlockErr(err?.message || "Invalid workspace passcode");

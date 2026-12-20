@@ -92,8 +92,13 @@ export function useRealtimeSync(enabled: boolean) {
         refreshAll();
       }
     };
+    const onUnlocked = () => {
+      es?.close();
+      connect();
+    };
 
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("machinaiq:workspace-unlocked", onUnlocked);
     connect();
     watchdogTimer = window.setInterval(() => {
       if (
@@ -106,6 +111,7 @@ export function useRealtimeSync(enabled: boolean) {
     return () => {
       closed = true;
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("machinaiq:workspace-unlocked", onUnlocked);
       if (retryTimer) window.clearTimeout(retryTimer);
       if (watchdogTimer) window.clearInterval(watchdogTimer);
       es?.close();

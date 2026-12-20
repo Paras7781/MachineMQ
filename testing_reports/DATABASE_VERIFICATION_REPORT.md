@@ -5,7 +5,7 @@
 **Live Host:** `https://machinemq.onrender.com` (`main` at `e291463`; Client Upgrade ready on `feat/client-requirements-upgrade` `961ad22`)
 
 ## 1. Live Neon PostgreSQL & Persistence Audit
-- **Alembic Migration Chain (`backend/alembic/versions/`):** `ee379cfc878a` -> `901ab4e2fe02` -> `ca93751823b7` -> `d4b9f2c1a801` *(live Neon)* -> `e5a1b2c3d401` (`machine_families`) -> `f6b2c3d4e501` (`job_order_no`, `item_no`, `sync_revision`, `sync_clients`, `sync_operation_logs`, `sync_conflicts`) *(verified upgrade -> downgrade -> upgrade locally; NOT yet run on live Neon)*.
+- **Alembic Migration Chain (`backend/alembic/versions/`):** `ee379cfc878a` -> `901ab4e2fe02` -> `ca93751823b7` -> `d4b9f2c1a801` *(live Neon)* -> `e5a1b2c3d401` (`machine_families`) -> `f6b2c3d4e501` (`job_order_no`, `item_no`, `sync_revision`, `sync_clients`, `sync_operation_logs`, `sync_conflicts`) *(verified upgrade/downgrade/upgrade on SQLite + clean transactional PostgreSQL DDL emitted via `alembic upgrade d4b9f2c1a801:f6b2c3d4e501 --sql`; NOT yet executed on live Neon or Neon test branch)*.
 - **Connectivity:** `GET /api/ready` returns HTTP `200 {"status":"ready","database":"connected"}`.
 - **Persistence & Ephemeral Disk Recovery After Render Restart:** Reports and DB state survive Render container restarts cleanly via PostgreSQL `generated_reports.content_bytes` and `neondb` ACID persistence.
 - **Concurrent Safety & Queue Exclusivity Verified:**

@@ -143,7 +143,10 @@ class SyncEngine:
     def _loop(self) -> None:
         while not self._stop_event.is_set():
             if not self.config.paused:
-                self.sync_once(force=False)
+                try:
+                    self.sync_once(force=False)
+                except Exception as exc:
+                    self._emit_status(state="ERROR", last_error=f"Sync cycle error (retrying): {exc}")
             wait_sec = max(5, int(self.config.sync_interval_seconds or 15))
             self._wake_event.wait(timeout=wait_sec)
             self._wake_event.clear()
@@ -250,13 +253,25 @@ class SyncEngine:
                 self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg)
                 return self.status_snapshot
 
-            current_sha = compute_file_checksum(wb_path)
+            try:
+                current_sha = compute_file_checksum(wb_path)
+            except (PermissionError, OSError) as exc:
+                self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy (will retry): {exc}")
+                return self.status_snapshot
+
             last_written_sha = self.store.get_kv("last_written_file_checksum")
             last_synced_sha = self.store.get_kv("last_synced_file_checksum")
             local_modified = bool(current_sha != last_synced_sha and current_sha != last_written_sha)
 
             if local_modified:
-                rows, parse_errs = read_local_workbook(wb_path)
+                try:
+                    rows, parse_errs = read_local_workbook(wb_path)
+                except (PermissionError, OSError) as exc:
+                    self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy while reading (will retry): {exc}")
+                    return self.status_snapshot
+                except Exception as exc:
+                    self._emit_status(state="VALIDATION_ERROR", last_error=f"Workbook read failed (will retry): {exc}")
+                    return self.status_snapshot
                 if parse_errs:
                     self._emit_status(state="VALIDATION_ERROR", validation_errors=parse_errs, last_error=parse_errs[0]["message"])
                     return self.status_snapshot

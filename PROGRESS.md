@@ -1,8 +1,8 @@
 # MachinaIQ Development Progress
 
 ## Current Status
-- **Active Phase**: Client Requirements Upgrade Verified on `feat/client-requirements-upgrade` (`961ad22`) — Awaiting Approval to Merge & Deploy to Render/Neon (`main` untouched at `e291463`)
-- **Reference Workbook Status**: `reference/Master_Schedule_2026_12.xlsx` is preserved read-only as the client 9-column format reference; application runs standalone without sample data or workbook dependency.
+- **Active Phase**: Pre-Deployment Client Acceptance Verified on `feat/client-requirements-upgrade` (`CONDITIONAL GO` — awaiting Neon test-branch migration/backup & explicit merge approval; `main` untouched at `e291463`)
+- **Reference Workbook Status**: Neither confidential client workbook is committed; anonymized synthetic test fixture committed at `backend/tests/fixtures/synthetic_client_schedule.xlsx`.
 
 ## Completed Phases
 - [x] Phase 1 — Analysis and architecture (incl. client `Master_Schedule_2026_12.xlsx` inspection)

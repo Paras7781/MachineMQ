@@ -43,24 +43,19 @@ NOT_APPLICABLE_CASES = {
     for case_id in range(11, 39)
 }
 
-# UI TC-253..TC-270 are kept NOT RUN so page rendering/loading is NOT classified as exhaustive UI permutation coverage.
-NOT_RUN_CASES = {
-    case_id: (
-        "Granular legacy UI interaction permutations (exhaustive keyboard tab order, multi-column sort combinations, "
-        "and all filter reset permutations across 17 pages) not individually automated; page rendering + key forms passed."
-    )
-    for case_id in range(253, 271)
-}
+# UI TC-253..TC-270 were previously NOT RUN; all 18 executed cleanly via run_ui_permutations.py on 2026-12-20.
+NOT_RUN_CASES = {}
 
 BLOCKED_CASES = {
     **{
         case_id: (
-            "PostgreSQL pg_dump backup, isolated Neon test branch pg_restore, and post-cleanup live Neon empty-state check "
-            "BLOCKED locally (pg_dump/pg_restore/psql binaries unavailable and Neon DATABASE_URL kept outside local workspace)."
+            "PostgreSQL pg_dump backup, isolated Neon test branch pg_restore, live Neon migration verification, "
+            "and post-cleanup empty-state check BLOCKED locally (pg_dump/pg_restore/psql/docker binaries unavailable "
+            "and Neon DATABASE_URL kept outside local workspace). Offline PostgreSQL DDL SQL verified cleanly."
         )
         for case_id in range(306, 313)
     },
-    315: "Formal company UAT and access-protection policy sign-off for public unauthenticated URL awaiting company stakeholder decision.",
+    315: "Formal company UAT, production merge/deploy approval, and access-protection policy sign-off awaiting stakeholder decision.",
 }
 
 VERIFIED_RANGE_CASES = {
@@ -77,15 +72,16 @@ VERIFIED_RANGE_CASES = {
     **{cid: ("PASS", "Dynamic XLSX + CSV profiles, formula injection escape, DB content_bytes restart recovery & concurrent CRC fix verified live.") for cid in range(196, 231)},
     **{cid: ("PASS", "Machine & Category Utilization (16.84%, 27.78%, 41.15%, N/A on zero capacity) verified in pytest & live Render.") for cid in range(231, 241)},
     **{cid: ("PASS", "Verified key UI workflows: 17-route no-auth layout, empty onboarding CTA, inline validation, Auto-Schedule modal, Batch modal, LiveTimer, Checker, Reports downloads, Settings, dark mode & 390px mobile.") for cid in range(241, 253)},
+    **{cid: ("PASS", "Executed via Playwright run_ui_permutations.py: 17 sidebar routes, search/status filter reset, modal dismiss, dark mode toggle, Tab navigation, exact 390/390 mobile fit, analytics tabs, period filters, Capacity Checker disabled guard, Audit filter, Paused/Urgent/Capacity/Util/Import/Gantt.") for cid in range(253, 271)},
     **{cid: ("PASS", "Schema constraints, rollback, concurrent start 200/409 guard & live Neon persistence across acfb0e0 restart verified.") for cid in range(271, 286)},
     **{cid: ("PASS", "5M/20M/50M local scale benchmarks (<=540ms, 4.29MB) + Render restart DB recovery & warm latency 120-215ms verified.") for cid in range(286, 301)},
     **{cid: ("PASS", "Multi-stage Docker deploy on Render, /api/health, /api/ready Neon connected, HTTPS TLS, post-restart report DB recovery verified.") for cid in (301, 302, 303, 304, 305, 313, 314)},
 }
 
-# Exact itemized Additional Test Cases (87 total beyond original 315)
+# Exact itemized Additional Test Cases (90 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (961ad22)", "PASSED (56 passed, 1 warning in 125.55s)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (post pre-deploy fixes)", "PASSED (56 passed, 1 warning)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
                 ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
@@ -168,8 +164,11 @@ ADDITIONAL_TEST_CASES = [
             1,
         )
     ],
-    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 6.31s", "frontend/package.json", "PASS"),
-    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe", "One-file exe exits 0 on --check", "PASSED: 18,261,848 bytes, ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 2.85s", "frontend/package.json", "PASS"),
+    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (resilient _loop)", "One-file exe builds and exits 0", "PASSED: rebuilt cleanly (ExitCode 0)", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("ACCEPT-GUI-01", "Pre-Deploy Live GUI", "Real MachinaIQ_Sync.exe GUI + Excel 16.0 lock/visuals + 2-way sync + conflict KEEP_SERVER (58h) + offline/restart + urgent 100->30->20->70h + 10 screenshots", "All checks pass end-to-end", "PASSED: init 3.29s, edit+add 0.43s, web->xl 5.01s, offline flush 4.19s, Excel COM write note documented", "pre_deploy_acceptance/", "PASS"),
+    ("UI-PERM-01", "UI Permutations", "Playwright TC-253..TC-270 granular UI checks across 17 routes & 390/390 mobile", "All 18 checks pass with 0 page errors", "PASSED: 18/18 checks passed in 29s", "scratch/run_ui_permutations.py", "PASS"),
+    ("PG-DDL-01", "Alembic PG DDL", "Offline PostgreSQL DDL generation for e5a1b2c3d401 -> f6b2c3d4e501", "Clean transactional PostgreSQL DDL emitted", "PASSED: valid CREATE TABLE/INDEX/ALTER TABLE/FK SQL", "alembic upgrade d4b9f2c1a801:f6b2c3d4e501 --sql", "PASS"),
     ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 40s (6 screenshots captured)", "scripts/e2e_browser_verify.py", "PASS"),
     ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 167.39ms, plan 104.71ms, jobs 70.23ms, 2.43MB", "Local SQLite harness", "PASS"),
     ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 102.33ms, plan 181.20ms, jobs 59.08ms, 1.27MB", "Local SQLite harness", "PASS"),
@@ -201,7 +200,7 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
     ("REQ-09", "Urgent safe interruption, allocation rebalance & resume", "Pause active, schedule urgent & rebalance displaced allocations", "engine.py, UrgentInsertModal.tsx", "PYTEST-08,20,25, LIVE-07", "50+5=55h & 100+15=115h with zero lost progress", "Verified live on Neon & pytest", "PASS", "Done"),
     ("REQ-10", "Dynamic Excel/CSV reporting, concurrent lock & restart recovery", "Per-month lock, UUID temp files & DB content_bytes persistence", "excel_generator.py, csv_generator.py, report_runner.py", "PYTEST-10,15,19, LIVE-03,04,05", "Concurrent reports pass without CRC errors; survives Render restart", "Verified on live Render post-acfb0e0", "PASS", "Done"),
     ("REQ-11", "Optional Excel import validation & duplicate prevention", "Dry-run preview, update_existing=False guard, .xlsx only", "excel_importer.py, ExcelImportPage.tsx", "PYTEST-17,19,31, LIVE-09", "Duplicate skipped; .txt rejected 400; valid dry-run passes", "Verified in pytest & live Render", "PASS", "Done"),
-    ("REQ-12", "Neon backup/restore & company-wide access boundary", "Optional shared workspace passcode added (Settings UI); backup scripts exist", "security.py, system.py, SettingsPage.tsx, backup.sh", "PYTEST-53, LIVE-11, LIVE-12", "Verified pg_dump/pg_restore drill + access control decision", "Optional passcode verified in pytest; pg_dump/restore & Neon cleanup blocked locally", "BLOCKED", "Execute owner pg_dump+restore+cleanup & enable passcode or proxy gate"),
+    ("REQ-12", "Neon backup/restore & company-wide access boundary", "HttpOnly cookie + header workspace passcode (protects API, SSE, reports, sync admin) + rate limit + /lock; backup scripts & runbook ready", "security.py, system.py, main.py, useRealtime.ts, SettingsPage.tsx", "PYTEST-53, LIVE-11, LIVE-12", "Verified pg_dump/pg_restore drill + access control enabled", "Passcode cookie/SSE/report guards verified in pytest; pg_dump/restore & Neon test-branch migration blocked locally", "BLOCKED", "Execute owner Neon branch + pg_dump/restore & enable passcode or proxy gate"),
     ("REQ-13", "Client 9-column Excel/CSV schedule format & blank templates", "Exact Sheet1 Row 2 headers, Balance formula, _Lists dropdowns, CSV/XLSX import & exports", "client_schedule_codec.py, excel_importer.py, ReportsPage.tsx, ExcelImportPage.tsx", "PYTEST-04,05, E2E-01", "Zero duplicates, overrun preserved, validation errors surfaced", "Verified in pytest & E2E", "PASS", "Done"),
     ("REQ-14", "Two-way local Excel sync & MachinaIQ_Sync.exe desktop companion", "Revocable sync tokens, idempotency, conflict resolution, timer guard, offline SQLite queue, lock detection & backups", "sync_service.py, sync.py, sync_client/, SettingsPage.tsx", "PYTEST-52, DESKTOP-01, E2E-01", "Full bidirectional sync with conflict/lock/offline safety", "Verified in pytest, E2E & PyInstaller exe --check (ExitCode 0)", "PASS", "Deploy feature branch after approval"),
     ("REQ-15", "Machine family selection & auto-generated unique codes", "MachineFamily model, prefix suggestions, + New Machine Type & concurrency-safe creation", "machine_family_service.py, machines.py, MachinesPage.tsx", "PYTEST-21,22,23, VITEST-12, E2E-01", "Unique auto-increment codes without collisions", "Verified in pytest, Vitest & E2E", "PASS", "Done"),

@@ -9,6 +9,7 @@ from app.workers.report_worker import process_pending_report_jobs_once
 from tests.conftest import auth_headers
 
 CLIENT_REF_WORKBOOK = Path(__file__).resolve().parents[2] / "reference" / "Master_Schedule_2026_12.xlsx"
+ANONYMIZED_CLIENT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "synthetic_client_schedule.xlsx"
 
 
 def _create_machine(client, headers, code: str, name: str, daily_hours: float = 22.0):
@@ -28,21 +29,24 @@ def _create_machine(client, headers, code: str, name: str, daily_hours: float = 
 
 
 def test_import_reference_client_workbook_and_reimport_no_duplicates(client):
-    assert CLIENT_REF_WORKBOOK.exists()
+    wb_path = ANONYMIZED_CLIENT_FIXTURE if ANONYMIZED_CLIENT_FIXTURE.exists() else CLIENT_REF_WORKBOOK
+    assert wb_path.exists()
+    expected_order = "DEMO-ORD-001" if wb_path == ANONYMIZED_CLIENT_FIXTURE else "D27miscmd486"
+    expected_desc = "sample lower die" if wb_path == ANONYMIZED_CLIENT_FIXTURE else "lower die"
     h = auth_headers(client)
-    raw = CLIENT_REF_WORKBOOK.read_bytes()
+    raw = wb_path.read_bytes()
 
     prev = client.post(
         "/api/v1/imports/preview",
         headers=h,
-        files={"file": ("Master_Schedule_2026_12.xlsx", raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        files={"file": (wb_path.name, raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
     )
     assert prev.status_code == 200, prev.text
     pd = prev.json()
     assert pd["valid_rows"] == 1
     assert pd["error_rows"] == 0
-    assert pd["preview_rows"][0]["job_order_no"] == "D27miscmd486"
-    assert pd["preview_rows"][0]["tool_name"] == "lower die"
+    assert pd["preview_rows"][0]["job_order_no"] == expected_order
+    assert pd["preview_rows"][0]["tool_name"] == expected_desc
     assert pd["preview_rows"][0]["item_no"] == "1"
     assert pd["preview_rows"][0]["required_hours"] == 30.0
 
@@ -50,7 +54,7 @@ def test_import_reference_client_workbook_and_reimport_no_duplicates(client):
         "/api/v1/imports/commit",
         headers=h,
         data={"update_existing": "true"},
-        files={"file": ("Master_Schedule_2026_12.xlsx", raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        files={"file": (wb_path.name, raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
     )
     assert com1.status_code == 200, com1.text
     assert com1.json()["created_jobs_count"] == 1
@@ -61,7 +65,7 @@ def test_import_reference_client_workbook_and_reimport_no_duplicates(client):
         "/api/v1/imports/commit",
         headers=h,
         data={"update_existing": "true"},
-        files={"file": ("Master_Schedule_2026_12.xlsx", raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        files={"file": (wb_path.name, raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
     )
     assert com2.status_code == 200, com2.text
     assert com2.json()["created_jobs_count"] == 0
@@ -69,7 +73,7 @@ def test_import_reference_client_workbook_and_reimport_no_duplicates(client):
 
     jobs = client.get("/api/v1/jobs", headers=h).json()["items"]
     assert len(jobs) == 1
-    assert jobs[0]["tool_name"] == "lower die"
+    assert jobs[0]["tool_name"] == expected_desc
 
 
 def test_client_xlsx_csv_multi_item_overrun_validation_and_templates(client):

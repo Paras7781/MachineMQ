@@ -4,16 +4,15 @@
 **Live Deployment (`main`):** `https://machinemq.onrender.com` (`commit e291463`)  
 **Feature Branch Ready:** `feat/client-requirements-upgrade` (`commit 961ad22`, NOT yet merged to `main`)  
 **Repository:** `https://github.com/Paras7781/MachineMQ.git`  
-**Final Verdict:** **CONDITIONAL / FEATURE BRANCH VERIFIED — AWAITING MERGE & DEPLOYMENT APPROVAL**
+**Final Verdict:** **CONDITIONAL GO — READY FOR STAGING/BRANCH MIGRATION TEST & OWNER MERGE APPROVAL (NOT YET DEPLOYED)**
 
-## Verified Production & Upgrade Functionality
-1. **56/56 Backend Pytest Passed (`125.55s`) + 12/12 Frontend Vitest Passed (`5.26s`) + Clean Production Vite Build (`6.31s`).**
-2. **Client Requirements Upgrade (`a2fc60f`, `59c2e59`, `dc2591e`, `961ad22`):** Machine family selection + auto-generated codes, urgent auto-resume with physical readiness confirmation, automatic carry-forward rollover reconciliation, client 9-column Excel/CSV codec & blank templates with dropdowns, two-way desktop sync API + `sync_client/dist/MachinaIQ_Sync.exe` (`18,261,848 bytes`, `--check` exit `0`), and optional shared workspace passcode in **Settings**.
-3. **Playwright Full Browser E2E (`40s`) & Live Render+Neon Read-Only Verification (`e291463`):** Verified empty DB onboarding, 2-browser SSE timer + restart recovery, Calendar Shift CRUD, Urgent priority/Resume lock, Machine Family auto-code, Sync Token generate/revoke, and `17/17` routes with zero console errors.
-4. **Capacity, Scheduling & Scale Verified:** Exact Dec 17–22 urgent (`20.5h`) + normal (`70h`) distribution (`90.5h` combined), overlapping downtime interval union, concurrent start `200/409` race protection, dynamic XLSX/CSV report exports, and `50M/1000J` benchmark (`dash 257.49ms`, `plan 645.11ms`, `jobs 40.30ms`, `4.58 MB`).
+## Verified Pre-Deployment Functionality (2026-12-20)
+1. **56/56 Backend Pytest Passed (`183.28s`) + 12/12 Frontend Vitest Passed (`5.61s`) + Clean Vite Build (`2.85s`) + 18/18 UI Permutations (`TC-253..TC-270`, `390/390` mobile fit).**
+2. **Real `MachinaIQ_Sync.exe` GUI Acceptance (`18,262,931 bytes`, resilient `_loop()`):** Verified initial sync (`3.29s`), real Excel 16.0 `~$` lock protection, local edit/add sync (`0.43s`), web→Excel sync back with formula preservation (`5.01s`), simultaneous conflict detection + `KEEP_SERVER` revision-bump protection (`58h` preserved), offline SQLite queue + restart recovery (`4.19s`), and full urgent auto-resume lifecycle (`100h -> 30h -> 20h urgent -> auto-resume 70h`).
+3. **Security Hardening Verified:** Workspace passcode uses `HttpOnly` `SameSite=Lax` cookie (`Secure` on HTTPS) + header; protects APIs, `PUT /workspace/security`, SSE `/events/stream`, reports, templates, and sync admin endpoints; sync tokens are SHA-256 hashed and revocable.
+4. **Offline PostgreSQL Migration DDL Verified:** `alembic upgrade d4b9f2c1a801:f6b2c3d4e501 --sql` emitted clean transactional PostgreSQL DDL. Live Neon branch execution remains pending owner test-branch access.
 
-## Remaining Prerequisites Before Full Company Cutover
-1. **Approve Merge to `main` & Render Auto-Deploy** (applies Alembic migrations `e5a1b2c3d401` and `f6b2c3d4e501` to Neon PostgreSQL after backup).
-2. **Create `pg_dump` Backup & Verify Restore** on an isolated Neon test branch (`BLOCKED` locally: `pg_dump`/`pg_restore` unavailable & Neon credentials held securely by owner).
-3. **Execute Transactional Neon Cleanup SQL** (only if resetting test records after backup) and verify live empty-DB state.
-4. **Enable Company-Wide Access Protection** (built-in optional shared workspace passcode in **Settings** or Cloudflare Access / IP Allowlist / Proxy Basic Auth) before storing confidential schedules.
+## Remaining Prerequisites Before Production Deployment
+1. **Run Migrations on Isolated Neon Test Branch** + **Create Fresh Neon Backup Branch** + **`pg_dump`/`pg_restore` check** (see [PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md)).
+2. **Confirm Strong Render `SECRET_KEY`** before enabling the shared workspace passcode.
+3. **Approve Merge to `main` & Render Auto-Deploy**, then enable the optional shared workspace passcode in **Settings** (or Cloudflare Zero Trust Access / IP Allowlist).
