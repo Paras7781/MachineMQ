@@ -6,11 +6,17 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db, get_session_factory
-from app.core.security import WorkspaceActor, get_workspace_actor
+from app.core.security import (
+    WorkspaceActor,
+    get_workspace_actor,
+    hash_workspace_passcode,
+    make_workspace_access_token,
+)
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
 from app.schemas.reporting import SettingsBatchUpdateRequest
 from app.services.audit_service import record_audit
@@ -146,7 +152,11 @@ def get_application_settings(
     _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    rows = db.scalars(select(ApplicationSetting).order_by(ApplicationSetting.key)).all()
+    rows = db.scalars(
+        select(ApplicationSetting)
+        .where(ApplicationSetting.key != "workspace_passcode_hash")
+        .order_by(ApplicationSetting.key)
+    ).all()
     return [
         {"key": s.key, "value": s.value, "value_type": s.value_type, "description": s.description}
         for s in rows
@@ -161,6 +171,8 @@ def update_application_settings(
 ):
     prev = {}
     for k, v in payload.settings.items():
+        if k in ("workspace_passcode_hash", "workspace_passcode_enabled"):
+            continue
         row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == k))
         if row:
             prev[k] = row.value
@@ -176,10 +188,95 @@ def update_application_settings(
         action="SETTINGS_UPDATE",
         entity_type="application_setting",
         previous_values=prev,
-        updated_values=payload.settings,
+        updated_values={k: v for k, v in payload.settings.items() if k not in ("workspace_passcode_hash", "workspace_passcode_enabled")},
     )
     db.commit()
-    return {"updated": list(payload.settings.keys())}
+    return {"updated": [k for k in payload.settings.keys() if k not in ("workspace_passcode_hash", "workspace_passcode_enabled")]}
+
+
+class WorkspaceSecurityConfigRequest(BaseModel):
+    enabled: bool
+    passcode: Optional[str] = None
+
+
+class WorkspaceUnlockRequest(BaseModel):
+    passcode: str
+
+
+@router.get("/workspace/security")
+def get_workspace_security_status(db: Session = Depends(get_db)):
+    enabled = (
+        db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_enabled"))
+        or "false"
+    ).strip().lower() == "true"
+    has_hash = bool(
+        (db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or "").strip()
+    )
+    return {"passcode_enabled": enabled and has_hash}
+
+
+@router.post("/workspace/unlock")
+def unlock_workspace(payload: WorkspaceUnlockRequest, db: Session = Depends(get_db)):
+    import hmac
+
+    enabled = (
+        db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_enabled"))
+        or "false"
+    ).strip().lower() == "true"
+    stored_hash = (
+        db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or ""
+    ).strip()
+    if not enabled or not stored_hash:
+        return {"unlocked": True, "access_token": ""}
+
+    candidate_hash = hash_workspace_passcode(payload.passcode.strip())
+    if not hmac.compare_digest(candidate_hash, stored_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid workspace passcode")
+    return {"unlocked": True, "access_token": make_workspace_access_token(stored_hash)}
+
+
+@router.put("/workspace/security")
+def configure_workspace_security(
+    payload: WorkspaceSecurityConfigRequest,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    if payload.enabled:
+        clean_pass = (payload.passcode or "").strip()
+        existing_hash = (
+            db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or ""
+        ).strip()
+        if not clean_pass and not existing_hash:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Passcode is required when enabling workspace protection",
+            )
+        new_hash = hash_workspace_passcode(clean_pass) if clean_pass else existing_hash
+        for k, v in (("workspace_passcode_enabled", "true"), ("workspace_passcode_hash", new_hash)):
+            row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == k))
+            if row:
+                row.value = v
+                row.updated_by_id = current_user.id
+            else:
+                db.add(ApplicationSetting(key=k, value=v, updated_by_id=current_user.id))
+        token = make_workspace_access_token(new_hash)
+    else:
+        row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "workspace_passcode_enabled"))
+        if row:
+            row.value = "false"
+            row.updated_by_id = current_user.id
+        token = ""
+
+    record_audit(
+        db,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        action="WORKSPACE_SECURITY_UPDATE",
+        entity_type="application_setting",
+        updated_values={"workspace_passcode_enabled": payload.enabled},
+    )
+    db.commit()
+    return {"passcode_enabled": payload.enabled, "access_token": token}
 
 
 @router.get("/events/since")

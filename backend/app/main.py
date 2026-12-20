@@ -11,7 +11,7 @@ from app.api.v1 import api_v1_router
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory
 from app.core.logging import configure_logging, set_correlation_id
-from app.core.security import write_rate_limiter
+from app.core.security import verify_workspace_access, write_rate_limiter
 from app.services.bootstrap_service import ensure_system_baseline
 from app.workers.report_worker import ReportWorkerThread
 
@@ -58,20 +58,37 @@ app.add_middleware(
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Correlation-ID"],
+    allow_headers=["Authorization", "Content-Type", "X-Correlation-ID", "X-Sync-Token", "X-Workspace-Access"],
 )
 
 
 @app.middleware("http")
 async def correlation_middleware(request: Request, call_next):
     cid = set_correlation_id(request.headers.get("X-Correlation-ID"))
+    path = request.url.path
     if (
         settings.APP_ENV.lower() != "testing"
-        and request.url.path.startswith("/api/v1/")
+        and path.startswith("/api/v1/")
         and request.method in {"POST", "PUT", "PATCH", "DELETE"}
     ):
         client_ip = request.client.host if request.client else "unknown"
         write_rate_limiter.check(client_ip)
+
+    if (
+        path.startswith("/api/v1/")
+        and request.method != "OPTIONS"
+        and not path.startswith("/api/v1/workspace/")
+        and path not in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"}
+    ):
+        token = request.headers.get("X-Workspace-Access") or request.query_params.get("ws_access")
+        with get_session_factory()() as db:
+            if not verify_workspace_access(db, token):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Workspace passcode required", "workspace_locked": True},
+                    headers={"X-Correlation-ID": cid},
+                )
+
     response = await call_next(request)
     response.headers["X-Correlation-ID"] = cid
     if request.url.path.startswith("/api/v1/"):

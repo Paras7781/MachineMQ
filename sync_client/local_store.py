@@ -1,0 +1,114 @@
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class LocalSyncStore:
+    """Persistent SQLite storage for revision tracking, checksums, and offline retry queue."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sync_kv (
+                    k TEXT PRIMARY KEY,
+                    v TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS known_revisions (
+                    job_key TEXT PRIMARY KEY,
+                    sync_revision INTEGER NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS offline_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    idempotency_key TEXT UNIQUE NOT NULL,
+                    file_checksum TEXT,
+                    payload_json TEXT NOT NULL,
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    next_retry_at REAL NOT NULL,
+                    last_error TEXT,
+                    created_at REAL NOT NULL
+                );
+                """
+            )
+
+    def get_kv(self, key: str, default: str = "") -> str:
+        with self._connect() as conn:
+            row = conn.execute("SELECT v FROM sync_kv WHERE k = ?", (key,)).fetchone()
+            return str(row["v"]) if row else default
+
+    def set_kv(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sync_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (key, value),
+            )
+
+    def get_known_revisions(self) -> Dict[str, int]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT job_key, sync_revision FROM known_revisions").fetchall()
+            return {str(r["job_key"]): int(r["sync_revision"]) for r in rows}
+
+    def replace_known_revisions(self, rev_map: Dict[str, int]) -> None:
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM known_revisions")
+            conn.executemany(
+                "INSERT INTO known_revisions (job_key, sync_revision, updated_at) VALUES (?, ?, ?)",
+                [(k.lower(), int(v), now) for k, v in rev_map.items()],
+            )
+
+    def enqueue_push(self, idempotency_key: str, file_checksum: str, payload: Dict[str, Any]) -> None:
+        now = time.time()
+        with self._connect() as conn:
+            # Keep only latest queued snapshot unless older ones still hold distinct idempotency keys
+            conn.execute(
+                """
+                INSERT INTO offline_queue (idempotency_key, file_checksum, payload_json, retry_count, next_retry_at, created_at)
+                VALUES (?, ?, ?, 0, ?, ?)
+                ON CONFLICT(idempotency_key) DO NOTHING
+                """,
+                (idempotency_key, file_checksum, json.dumps(payload), now, now),
+            )
+
+    def next_due_queue_item(self) -> Optional[Dict[str, Any]]:
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM offline_queue WHERE next_retry_at <= ? ORDER BY id ASC LIMIT 1",
+                (now,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def count_queue(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM offline_queue").fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def mark_queue_done(self, queue_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM offline_queue WHERE id = ?", (queue_id,))
+
+    def mark_queue_retry(self, queue_id: int, error_msg: str) -> float:
+        with self._connect() as conn:
+            row = conn.execute("SELECT retry_count FROM offline_queue WHERE id = ?", (queue_id,)).fetchone()
+            retries = (int(row["retry_count"]) if row else 0) + 1
+            backoff_seconds = min(300.0, 5.0 * (2 ** min(retries - 1, 6)))
+            next_at = time.time() + backoff_seconds
+            conn.execute(
+                "UPDATE offline_queue SET retry_count = ?, next_retry_at = ?, last_error = ? WHERE id = ?",
+                (retries, next_at, error_msg[:500], queue_id),
+            )
+            return backoff_seconds

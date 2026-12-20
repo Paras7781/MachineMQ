@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1 import analytics, calendar, capacity, jobs, machines, planning, reports, system
+from app.api.v1 import analytics, calendar, capacity, jobs, machines, planning, reports, sync, system
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(machines.router)
@@ -10,4 +10,5 @@ api_v1_router.include_router(calendar.router)
 api_v1_router.include_router(capacity.router)
 api_v1_router.include_router(analytics.router)
 api_v1_router.include_router(reports.router)
+api_v1_router.include_router(sync.router)
 api_v1_router.include_router(system.router)

@@ -13,6 +13,8 @@ DEFAULT_SETTINGS = [
     ("csv_export_profile", "FLATTENED", "STRING", "Default CSV header profile: FLATTENED or MULTI_ROW"),
     ("backup_retention_days", "30", "INTEGER", "Number of days to retain automated database backups"),
     ("optional_network_share_path", "", "STRING", "Optional UNC or local mounted company share path for report copies"),
+    ("workspace_passcode_enabled", "false", "BOOLEAN", "Optional shared workspace passcode protection for public web deployments"),
+    ("workspace_passcode_hash", "", "STRING", "SHA-256 hash of shared workspace access passcode (never exposed in clear)"),
 ]
 
 

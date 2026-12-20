@@ -11,6 +11,8 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
+    inspect as sa_inspect,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -252,4 +254,24 @@ class JobProgressEntry(Base):
     work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+_SYNC_TRACKED_JOB_FIELDS = (
+    "job_order_no",
+    "item_no",
+    "tool_name",
+    "required_minutes",
+    "completed_minutes",
+    "status",
+    "assigned_machine_id",
+)
+
+
+@event.listens_for(ToolJob, "before_update")
+def _auto_bump_job_sync_revision(_mapper, _connection, target: ToolJob) -> None:
+    insp = sa_inspect(target)
+    if insp.attrs.sync_revision.history.has_changes():
+        return
+    if any(getattr(insp.attrs, field).history.has_changes() for field in _SYNC_TRACKED_JOB_FIELDS):
+        target.sync_revision = int(target.sync_revision or 1) + 1
 
