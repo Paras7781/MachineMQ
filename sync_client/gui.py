@@ -109,10 +109,12 @@ class SyncControlWindow:
         messagebox.showinfo("Saved", "MachinaIQ Sync settings saved.")
 
     def _sync_now(self) -> None:
+        import threading
+
         cfg = self._build_config(paused=self.engine.config.paused)
         save_config(cfg)
         self.engine.update_config(cfg)
-        self.engine.sync_once(force=True)
+        threading.Thread(target=lambda: self.engine.sync_once(force=True), daemon=True).start()
 
     def _toggle_pause(self) -> None:
         new_paused = not self.engine.config.paused
@@ -142,6 +144,8 @@ class SyncControlWindow:
         self.delete_btn.configure(state="normal" if missing else "disabled")
 
         lines = []
+        if snap.get("last_info"):
+            lines.append(f"[INFO] {snap['last_info']}")
         if snap.get("last_error"):
             lines.append(f"[ERROR] {snap['last_error']}")
         for w in snap.get("execution_warnings") or []:

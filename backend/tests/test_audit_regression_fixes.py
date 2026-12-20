@@ -473,3 +473,123 @@ def test_production_openapi_docs_return_404_with_spa_dist_mounted(tmp_path):
             text=True,
         )
         assert res.returncode == 0, f"dist={dist_val}\nstdout={res.stdout}\nstderr={res.stderr}"
+
+
+def test_sync_engine_pushes_open_saved_excel_and_never_wipes_validation_errors(client, tmp_path):
+    """Verify: (1) saved edits push to website even while ~$ Excel lock exists (without overwriting open Excel),
+    and (2) validation errors NEVER get wiped by Step 4 pull on subsequent cycles or flip falsely to SYNCED."""
+    from sync_client.config import SyncConfig, load_config, save_config
+    from sync_client.sync_engine import SyncEngine
+    from tests.test_sync_engine_and_security import _TestClientSyncApi
+
+    h = auth_headers(client)
+    machines = client.get("/api/v1/machines", headers=h).json()
+    m1 = machines[0]
+    reg = client.post(
+        "/api/v1/sync/clients",
+        headers=h,
+        json={"client_name": "OpenExcelRegression", "device_name": "PC1"},
+    )
+    assert reg.status_code == 201
+    sync_token = reg.json()["sync_token"]
+
+    client.post(
+        "/api/v1/jobs",
+        headers=h,
+        json={
+            "job_number": "DEMO-1",
+            "serial_number": "1",
+            "tool_name": "Lower Die",
+            "required_hours": 30,
+            "assigned_machine_id": m1["id"],
+        },
+    )
+
+    wb_path = tmp_path / "Master_Schedule.xlsx"
+    cfg_path = tmp_path / "config.json"
+    cfg = SyncConfig(
+        server_url="https://machinemq.onrender.com",
+        sync_token=sync_token,
+        workbook_path=str(wb_path),
+        sync_interval_seconds=10,
+    )
+    save_config(cfg, cfg_path)
+    cfg_path.write_text("{corrupt", encoding="utf-8")
+    # Simulate atomic backup recovery across restart? First save twice to generate .bak then corrupt
+    save_config(cfg, cfg_path)
+    cfg.server_url = "https://machinemq.onrender.com"
+    save_config(cfg, cfg_path)
+    cfg_path.write_text("{corrupt-after-restart", encoding="utf-8")
+    recovered_cfg = load_config(cfg_path)
+    assert recovered_cfg.server_url == "https://machinemq.onrender.com"
+    assert recovered_cfg.workbook_path == str(wb_path)
+
+    store = LocalSyncStore(tmp_path / "sync_state.db")
+    engine = SyncEngine(
+        config=cfg,
+        store=store,
+        api_factory=lambda u, t: _TestClientSyncApi(client, t),
+    )
+
+    # Initial pull creates canonical workbook
+    snap_init = engine.sync_once(force=True)
+    assert snap_init["state"] == "SYNCED"
+    assert wb_path.exists()
+
+    # 1. Keep Excel OPEN (~$ lock present), modify DEMO-1 req 30 -> 35 and add DEMO-2 (12h), save file
+    lock_file = tmp_path / f"~${wb_path.name}"
+    lock_file.write_text("locked-open-excel", encoding="utf-8")
+    wb = openpyxl.load_workbook(wb_path)
+    ws = wb["Sheet1"]
+    ws.cell(3, 5, 35.0)
+    ws.append([2, "DEMO-2", "Open Save Job", 1, 12.0, 0.0, 12.0, "PENDING", m1["machine_name"]])
+    wb.save(wb_path)
+    wb.close()
+    open_saved_bytes = wb_path.read_bytes()
+
+    snap_open_push = engine.sync_once(force=True)
+    assert snap_open_push["state"] == "SYNCED"
+    assert "while excel is open" in snap_open_push.get("last_info", "").lower()
+    # Open file on disk MUST NOT be overwritten while Excel stays open!
+    assert wb_path.read_bytes() == open_saved_bytes
+    assert store.get_kv("server_pull_pending") == "true"
+
+    # Website MUST already reflect BOTH 35.0h edit AND new DEMO-2 while Excel stays open!
+    jobs_web = {j["job_number"]: j for j in client.get("/api/v1/jobs", headers=h).json()["items"]}
+    assert jobs_web["DEMO-1"]["required_hours"] == 35.0
+    assert "DEMO-2" in jobs_web and jobs_web["DEMO-2"]["required_hours"] == 12.0
+
+    # Close Excel (~$ removed) -> deferred writeback refreshes canonical formulas cleanly
+    lock_file.unlink()
+    snap_closed = engine.sync_once(force=True)
+    assert snap_closed["state"] == "SYNCED"
+    assert store.get_kv("server_pull_pending") == "false"
+
+    # 2. Save a row with invalid status 'jej' -> Step 4 must NEVER wipe Row 5 or flip to SYNCED!
+    wb = openpyxl.load_workbook(wb_path)
+    ws = wb["Sheet1"]
+    ws.append([3, "DEMO-3", "Test Plate", 1, 10.0, 0.0, 10.0, "jej", m1["machine_name"]])
+    wb.save(wb_path)
+    wb.close()
+
+    snap_err = engine.sync_once(force=True)
+    assert snap_err["state"] == "PARTIAL_ERROR"
+    # Run TWO idle cycles immediately afterwards -> DEMO-3 MUST still stay in local workbook & state stays PARTIAL_ERROR!
+    for _ in range(2):
+        snap_next = engine.sync_once(force=False)
+        assert snap_next["state"] == "PARTIAL_ERROR", snap_next
+
+    wb_check = openpyxl.load_workbook(wb_path, data_only=True)
+    row_orders = [wb_check["Sheet1"].cell(r, 2).value for r in range(3, 7)]
+    wb_check.close()
+    assert "DEMO-3" in row_orders, f"DEMO-3 was wiped after validation error! Found: {row_orders}"
+
+    # Fix 'jej' -> 'PENDING' -> next cycle succeeds and creates DEMO-3 on website
+    wb = openpyxl.load_workbook(wb_path)
+    wb["Sheet1"].cell(5, 8, "PENDING")
+    wb.save(wb_path)
+    wb.close()
+    snap_fixed = engine.sync_once(force=True)
+    assert snap_fixed["state"] == "SYNCED"
+    jobs_after = {j["job_number"]: j for j in client.get("/api/v1/jobs", headers=h).json()["items"]}
+    assert "DEMO-3" in jobs_after and jobs_after["DEMO-3"]["status"] in ("PENDING", "SCHEDULED")

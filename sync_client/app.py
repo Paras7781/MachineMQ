@@ -16,6 +16,35 @@ from sync_client.local_store import LocalSyncStore
 from sync_client.sync_engine import SyncEngine
 
 
+def _acquire_named_mutex() -> Optional[Any]:
+    """Acquire per-user Windows Named Mutex so two LOCALAPPDATA copies cannot silently race."""
+    if os.name != "nt" or os.environ.get("MACHINAIQ_SYNC_TEST_ISOLATION") == "1":
+        return True
+    try:
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        handle = k32.CreateMutexW(None, False, "Local\\MachinaIQ_Sync_SingleInstance_Mutex")
+        err = k32.GetLastError()
+        if not handle or err == 183:  # ERROR_ALREADY_EXISTS
+            if handle:
+                k32.CloseHandle(handle)
+            return None
+        return handle
+    except Exception:
+        return True
+
+
+def _release_named_mutex(handle: Optional[Any]) -> None:
+    if os.name == "nt" and isinstance(handle, int) and handle:
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+
+
 def _acquire_single_instance_lock(lock_path: Path) -> Optional[Any]:
     """Acquire an OS non-blocking lockfile so duplicate sync clients cannot corrupt local state."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,8 +113,11 @@ def run_desktop_app(argv: Optional[list[str]] = None) -> int:
         return 0
 
     data_dir = default_data_dir()
-    instance_lock = _acquire_single_instance_lock(data_dir / "sync.lock")
-    if instance_lock is None:
+    mutex_handle = _acquire_named_mutex()
+    instance_lock = _acquire_single_instance_lock(data_dir / "sync.lock") if mutex_handle else None
+    if not mutex_handle or instance_lock is None:
+        if mutex_handle:
+            _release_named_mutex(mutex_handle)
         msg = "Another MachinaIQ_Sync instance is already running for this data directory."
         print(msg, file=sys.stderr)
         if not args.sync_once:
@@ -155,6 +187,7 @@ def run_desktop_app(argv: Optional[list[str]] = None) -> int:
         return 0
     finally:
         _release_single_instance_lock(instance_lock)
+        _release_named_mutex(mutex_handle)
 
 
 if __name__ == "__main__":

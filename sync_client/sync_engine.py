@@ -19,7 +19,7 @@ from sync_client.local_store import LocalSyncStore
 from sync_client.workbook_io import (
     compute_file_checksum,
     is_excel_locked,
-    read_local_workbook,
+    read_local_workbook_snapshot,
     write_local_workbook_atomic,
 )
 
@@ -40,7 +40,12 @@ class _WorkbookEventHandler(FileSystemEventHandler):
             return
         src = Path(getattr(event, "src_path", ""))
         dest = Path(getattr(event, "dest_path", "")) if hasattr(event, "dest_path") else None
-        if src.name == target.name or (dest and dest.name == target.name):
+        lock_name = f"~${target.name}"
+        if (
+            src.name == target.name
+            or (dest and dest.name == target.name)
+            or (getattr(event, "event_type", "") == "deleted" and src.name == lock_name)
+        ):
             self.engine.request_soon()
 
 
@@ -69,6 +74,7 @@ class SyncEngine:
             "state": "PAUSED" if config.paused else "IDLE",
             "last_sync_at": store.get_kv("last_sync_at", "Never"),
             "last_error": "",
+            "last_info": "",
             "offline_queue_count": store.count_queue(),
             "conflicts": [],
             "missing_in_file_jobs": [],
@@ -151,7 +157,7 @@ class SyncEngine:
             self._wake_event.wait(timeout=wait_sec)
             self._wake_event.clear()
 
-    def _apply_server_state_to_local(self, wb_path: Path, state: Dict[str, Any]) -> bool:
+    def _apply_server_state_to_local(self, wb_path: Path, state: Dict[str, Any], *, defer_if_locked: bool = False) -> bool:
         rows = state.get("rows", [])
         machines = state.get("machines", [])
         server_checksum = str(state.get("state_checksum") or "")
@@ -162,12 +168,15 @@ class SyncEngine:
 
         locked, lock_msg = is_excel_locked(wb_path)
         if locked:
-            self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg)
+            self.store.set_kv("server_pull_pending", "true")
+            if not defer_if_locked:
+                self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg, last_info="")
             return False
 
         written_sha = write_local_workbook_atomic(wb_path, rows=rows, machines=machines)
         self.store.set_kv("last_written_file_checksum", written_sha)
         self.store.set_kv("last_synced_file_checksum", written_sha)
+        self.store.set_kv("server_pull_pending", "false")
         return True
 
     def _flush_offline_queue(self, api: SyncApiClient, wb_path: Path) -> Optional[Dict[str, Any]]:
@@ -250,39 +259,56 @@ class SyncEngine:
                     self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
                 return self.status_snapshot
 
-            # Step 3: Check whether local file changed outside of our own atomic writes
-            locked, lock_msg = is_excel_locked(wb_path)
-            if locked:
-                self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg)
-                return self.status_snapshot
-
+            # Step 3: Detect local edits FIRST via safe read-only snapshot (allows Ctrl+S while Excel stays open!)
             try:
                 current_sha = compute_file_checksum(wb_path)
             except (PermissionError, OSError) as exc:
-                self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy (will retry): {exc}")
+                self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy (will retry): {exc}", last_info="")
                 return self.status_snapshot
 
             last_written_sha = self.store.get_kv("last_written_file_checksum")
             last_synced_sha = self.store.get_kv("last_synced_file_checksum")
+            blocked_sha = self.store.get_kv("blocked_local_checksum")
+            blocked_reason = self.store.get_kv("blocked_reason")
             local_modified = bool(current_sha != last_synced_sha and current_sha != last_written_sha)
 
-            if local_modified:
+            if not local_modified:
+                locked, lock_msg = is_excel_locked(wb_path)
+                if locked:
+                    self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg, last_info="")
+                    return self.status_snapshot
+
+            if local_modified or (force and blocked_sha == current_sha and blocked_reason == "VALIDATION"):
                 try:
                     st1 = wb_path.stat()
                     time.sleep(0.15)
                     st2 = wb_path.stat()
                     if st2.st_size == 0 or (st1.st_size, st1.st_mtime_ns) != (st2.st_size, st2.st_mtime_ns):
-                        self._emit_status(state="EXCEL_LOCKED", last_error="File write in progress (waiting to settle)...")
+                        self._emit_status(state="EXCEL_LOCKED", last_error="File write in progress (waiting to settle)...", last_info="")
                         return self.status_snapshot
-                    rows, parse_errs = read_local_workbook(wb_path)
+                    snap_sha, rows, parse_errs = read_local_workbook_snapshot(wb_path)
+                    if snap_sha != current_sha:
+                        self._emit_status(state="EXCEL_LOCKED", last_error="File updated mid-read (will retry)...", last_info="")
+                        return self.status_snapshot
                 except (PermissionError, OSError) as exc:
-                    self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy while reading (will retry): {exc}")
+                    self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy while reading (will retry): {exc}", last_info="")
                     return self.status_snapshot
                 except Exception as exc:
-                    self._emit_status(state="VALIDATION_ERROR", last_error=f"Workbook read failed (will retry): {exc}")
+                    # Wait cleanly if Excel is still mid-flush (e.g. BadZipFile) rather than losing edits
+                    low_msg = str(exc).lower()
+                    if "zip" in low_msg or "eof" in low_msg:
+                        self._emit_status(state="EXCEL_LOCKED", last_error=f"Save still flushing in Excel (will retry): {exc}", last_info="")
+                    else:
+                        self.store.set_kv("blocked_local_checksum", current_sha)
+                        self.store.set_kv("blocked_reason", "VALIDATION")
+                        self.store.set_kv("last_synced_file_checksum", current_sha)
+                        self._emit_status(state="VALIDATION_ERROR", last_error=f"Workbook read failed (local edits preserved): {exc}", last_info="")
                     return self.status_snapshot
                 if parse_errs:
-                    self._emit_status(state="VALIDATION_ERROR", validation_errors=parse_errs, last_error=parse_errs[0]["message"])
+                    self.store.set_kv("blocked_local_checksum", current_sha)
+                    self.store.set_kv("blocked_reason", "VALIDATION")
+                    self.store.set_kv("last_synced_file_checksum", current_sha)
+                    self._emit_status(state="VALIDATION_ERROR", validation_errors=parse_errs, last_error=parse_errs[0]["message"], last_info="")
                     return self.status_snapshot
 
                 known_revs = self.store.get_known_revisions()
@@ -305,14 +331,27 @@ class SyncEngine:
                     warnings = res.get("execution_warnings", [])
 
                     state = res.get("state")
+                    created_c = int(res.get("created_count") or 0)
+                    updated_c = int(res.get("updated_count") or 0)
+                    info_msg = ""
                     if state and not conflicts and not v_errs and not missing:
-                        # Write canonical server workbook (fills computed Balance Hrs / server updates cleanly)
-                        self._apply_server_state_to_local(wb_path, state)
+                        self.store.set_kv("blocked_local_checksum", "")
+                        self.store.set_kv("blocked_reason", "")
+                        wrote_back = self._apply_server_state_to_local(wb_path, state, defer_if_locked=True)
+                        if wrote_back:
+                            info_msg = f"Pushed {created_c} created, {updated_c} updated; workbook refreshed."
+                        else:
+                            info_msg = f"Pushed {created_c} created, {updated_c} updated to website while Excel is open. Close Excel to refresh formulas & server updates."
                     elif state:
+                        reason_code = "CONFLICT" if conflicts else ("VALIDATION" if v_errs else "MISSING")
+                        self.store.set_kv("blocked_local_checksum", current_sha)
+                        self.store.set_kv("blocked_reason", reason_code)
                         rows_srv = state.get("rows", [])
                         rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows_srv}
                         self.store.replace_known_revisions(rev_map)
                         self.store.set_kv("last_server_checksum", str(state.get("state_checksum") or ""))
+                        if created_c or updated_c:
+                            info_msg = f"Partially synced ({created_c} created, {updated_c} updated); local file preserved to protect unaccepted row(s)."
 
                     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     self.store.set_kv("last_sync_at", now_str)
@@ -326,6 +365,7 @@ class SyncEngine:
                         state=final_state,
                         last_sync_at=now_str,
                         last_error=err_summary,
+                        last_info=info_msg,
                         conflicts=conflicts,
                         missing_in_file_jobs=missing,
                         validation_errors=v_errs,
@@ -334,28 +374,71 @@ class SyncEngine:
                 except SyncApiError as exc:
                     if exc.retryable:
                         self.store.enqueue_push(idem_key, current_sha, push_payload)
-                        self._emit_status(state="OFFLINE_QUEUED", last_error=f"Queued offline: {exc}")
+                        self._emit_status(state="OFFLINE_QUEUED", last_error=f"Queued offline: {exc}", last_info="")
                     else:
-                        self._emit_status(state="ERROR", last_error=str(exc))
+                        self._emit_status(state="ERROR", last_error=str(exc), last_info="")
                 except PermissionError as exc:
-                    self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
+                    self._emit_status(state="EXCEL_LOCKED", last_error=str(exc), last_info="")
                 return self.status_snapshot
 
-            # Step 4: No local modification -> check server updates or unresolved draft cleanup after conflict resolution
+            # Step 4: No local modification -> check server updates (NEVER overwrite blocked local edits!)
             try:
                 state = flushed_state or api.fetch_state()
                 server_sha = str(state.get("state_checksum") or "")
                 last_srv_sha = self.store.get_kv("last_server_checksum")
                 pending_conflicts = int(state.get("pending_conflicts_count") or 0)
-                needs_pull = (server_sha != last_srv_sha) or (current_sha != self.store.get_kv("last_written_file_checksum"))
+                pull_pending = self.store.get_kv("server_pull_pending") == "true"
+
+                if blocked_sha and blocked_sha == current_sha:
+                    # Only clear block automatically when server conflicts have all been resolved (pending_conflicts == 0)
+                    if blocked_reason == "CONFLICT" and pending_conflicts == 0:
+                        self.store.set_kv("blocked_local_checksum", "")
+                        self.store.set_kv("blocked_reason", "")
+                        self._apply_server_state_to_local(wb_path, state)
+                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        self.store.set_kv("last_sync_at", now_str)
+                        self._emit_status(
+                            state="SYNCED",
+                            last_sync_at=now_str,
+                            last_error="",
+                            last_info="Conflict resolved on server; local workbook updated.",
+                            conflicts=[],
+                            validation_errors=[],
+                            missing_in_file_jobs=[],
+                        )
+                    else:
+                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        self.store.set_kv("last_sync_at", now_str)
+                        preserved_state = (
+                            "CONFLICT"
+                            if (blocked_reason == "CONFLICT" or pending_conflicts > 0)
+                            else ("PARTIAL_ERROR" if blocked_reason == "VALIDATION" else self.status_snapshot.get("state", "PARTIAL_ERROR"))
+                        )
+                        self._emit_status(
+                            state=preserved_state,
+                            last_sync_at=now_str,
+                            last_info="Local file preserved (fix row error or resolve alert above; will not overwrite).",
+                        )
+                    return self.status_snapshot
+
+                needs_pull = (server_sha != last_srv_sha) or pull_pending or (current_sha != last_written_sha)
+                info_msg = ""
                 if needs_pull and pending_conflicts == 0:
-                    self._apply_server_state_to_local(wb_path, state)
+                    if self._apply_server_state_to_local(wb_path, state):
+                        info_msg = "Workbook updated from website."
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 self.store.set_kv("last_sync_at", now_str)
                 final_state = "CONFLICT" if pending_conflicts > 0 else "SYNCED"
-                self._emit_status(state=final_state, last_sync_at=now_str, last_error="" if pending_conflicts == 0 else f"{pending_conflicts} pending conflict(s) on server.")
+                self._emit_status(
+                    state=final_state,
+                    last_sync_at=now_str,
+                    last_error="" if pending_conflicts == 0 else f"{pending_conflicts} pending conflict(s) on server.",
+                    last_info=info_msg or self.status_snapshot.get("last_info", ""),
+                    conflicts=[] if pending_conflicts == 0 else self.status_snapshot.get("conflicts", []),
+                    validation_errors=[],
+                )
             except SyncApiError as exc:
-                self._emit_status(state="OFFLINE" if exc.retryable else "ERROR", last_error=str(exc))
+                self._emit_status(state="OFFLINE" if exc.retryable else "ERROR", last_error=str(exc), last_info="")
             except PermissionError as exc:
-                self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
+                self._emit_status(state="EXCEL_LOCKED", last_error=str(exc), last_info="")
             return self.status_snapshot

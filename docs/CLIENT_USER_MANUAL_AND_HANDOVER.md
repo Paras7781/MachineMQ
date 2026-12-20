@@ -3,7 +3,7 @@
 **Application Name:** MachinaIQ (Machine Capacity Planning & Production Scheduling System)  
 **Company Timezone:** `Asia/Kolkata` (`IST`)  
 **Website URL:** `https://machinemq.onrender.com`  
-**Desktop Companion:** `MachinaIQ_Sync.exe` (`18,263,308 bytes`, SHA-256 `8899E87D1E00C7AD757EBE74A3767AA6A728B97576FAF1226A5CDD0BA81DB1A3`)  
+**Desktop Companion:** `MachinaIQ_Sync.exe` (`18,271,271 bytes`, SHA-256 `9FD48C9FA784E76BF3AC914B6E52E28BF7084F0B166BEF9E965569708F895FCA`)  
 **Blank Client Schedule Templates:**
 - Excel (`.xlsx`): [Master_Schedule_Client_Template.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/templates/Master_Schedule_Client_Template.xlsx) *(also downloadable anytime from **Reports** inside MachinaIQ)*
 - CSV (`.csv`): [Master_Schedule_Client_Template.csv](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/templates/Master_Schedule_Client_Template.csv)
@@ -77,7 +77,7 @@
 
 ### Installation Steps
 1. Create a normal folder in your user profile, e.g., `%LOCALAPPDATA%\Programs\MachinaIQ_Sync\` (press `Win+R`, type `%LOCALAPPDATA%\Programs`, click **OK**, create folder `MachinaIQ_Sync`).
-2. Copy `MachinaIQ_Sync.exe` (`18,263,308 bytes`) into that folder. *(If Windows SmartScreen shows "Windows protected your PC" on first unsigned launch, click **More info** -> check publisher/file checksum -> **Run anyway**; do not disable Windows Defender.)*
+2. Copy `MachinaIQ_Sync.exe` (`18,271,271 bytes`) into that folder. *(If Windows SmartScreen shows "Windows protected your PC" on first unsigned launch, click **More info** -> check publisher/file checksum -> **Run anyway**; do not disable Windows Defender.)*
 3. Open `https://machinemq.onrender.com` -> **Settings** -> **Windows Desktop Two-Way Sync** -> enter a PC name -> click **Generate Sync Token**, and copy the `miq_sync_...` token immediately.
 4. Double-click `MachinaIQ_Sync.exe`:
    - **Server URL:** `https://machinemq.onrender.com`

@@ -98,16 +98,19 @@ def create_workbook_backup(path: Path, max_backups: int = 20) -> Optional[Path]:
     return dest
 
 
-def read_local_workbook(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def read_local_workbook_snapshot(path: Path) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
-    Read 9-column client XLSX or CSV into normalized row dictionaries for /api/v1/sync/push.
-    Returns (rows, local_parse_errors).
+    Read a consistent saved snapshot of a 9-column client XLSX or CSV safely even while Excel keeps
+    the file open (returns (snapshot_sha256, rows, local_parse_errors)).
     """
+    import tempfile
+
+    raw_bytes = path.read_bytes()
+    snap_sha = hashlib.sha256(raw_bytes).hexdigest()
     lower = path.name.lower()
     raw_rows: List[Tuple[int, List[Any]]] = []
 
     if lower.endswith(".csv"):
-        raw_bytes = path.read_bytes()
         if not raw_bytes or not raw_bytes.strip():
             raise ValueError("CSV file is empty or incomplete (in-progress write).")
         if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -122,13 +125,40 @@ def read_local_workbook(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str
         for idx, row in enumerate(csv.reader(io.StringIO(text_data)), start=1):
             raw_rows.append((idx, list(row)))
     else:
-        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        if not raw_bytes or not raw_bytes.strip():
+            raise ValueError("Excel workbook is empty or incomplete (in-progress write).")
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix="miq_snap_", suffix=".xlsx")
+        tmp_path = Path(tmp_name)
         try:
-            ws = wb["Sheet1"] if "Sheet1" in wb.sheetnames else wb[wb.sheetnames[0]]
-            for r_idx, row_vals in enumerate(ws.iter_rows(values_only=True), start=1):
-                raw_rows.append((r_idx, list(row_vals)))
+            with os.fdopen(tmp_fd, "wb") as tfh:
+                tfh.write(raw_bytes)
+            wb = openpyxl.load_workbook(tmp_path, data_only=True, read_only=True)
+            try:
+                ws = wb["Sheet1"] if "Sheet1" in wb.sheetnames else wb[wb.sheetnames[0]]
+                for r_idx, row_vals in enumerate(ws.iter_rows(values_only=True), start=1):
+                    raw_rows.append((r_idx, list(row_vals)))
+            finally:
+                wb.close()
         finally:
-            wb.close()
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    rows, errs = _parse_raw_rows(raw_rows)
+    return snap_sha, rows, errs
+
+
+def read_local_workbook(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Read 9-column client XLSX or CSV into normalized row dictionaries for /api/v1/sync/push.
+    Returns (rows, local_parse_errors).
+    """
+    _, rows, errs = read_local_workbook_snapshot(path)
+    return rows, errs
+
+
+def _parse_raw_rows(raw_rows: List[Tuple[int, List[Any]]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
 
     header_row_idx: Optional[int] = None
     header_vals: List[Any] = []
