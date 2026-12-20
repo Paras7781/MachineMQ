@@ -7,9 +7,10 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { CalendarClock, Plus, Search } from "lucide-react";
+import { CalendarClock, CheckCircle2, Plus, Search, Trash2 } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
+import { DeleteConfirmModal } from "../components/ui/DeleteConfirmModal";
 import { Modal } from "../components/ui/Modal";
 import { formatIstDateTime } from "../utils/time";
 import type { Machine, ToolJob } from "../types";
@@ -33,6 +34,9 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
   const [reattribStart, setReattribStart] = useState("");
   const [reattribEnd, setReattribEnd] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [deleteJobTarget, setDeleteJobTarget] = useState<ToolJob | null>(null);
+  const [deleteJobErr, setDeleteJobErr] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   const [jobNumber, setJobNumber] = useState("");
   const [serialNumber, setSerialNumber] = useState("");
@@ -256,6 +260,28 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
     },
   });
 
+  const deleteJobMut = useMutation({
+    mutationFn: (jobId: number) => apiFetch<any>(`/jobs/${jobId}`, { method: "DELETE" }),
+    onSuccess: (res) => {
+      setDeleteJobErr(null);
+      setDeleteJobTarget(null);
+      if (historyJobId === res.id) setHistoryJobId(null);
+      setFeedbackMsg(
+        `Job ${res.job_number} ${res.mode === "archived" ? "safely archived (completed hours & history preserved)" : "deleted"}.`
+      );
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
+      queryClient.invalidateQueries({ queryKey: ["planning"] });
+      queryClient.invalidateQueries({ queryKey: ["gantt"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["utilization"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-history"] });
+    },
+    onError: (e: any) => setDeleteJobErr(e?.message || "Failed to delete job"),
+  });
+
   const openScheduleModal = (job: ToolJob) => {
     setSchedJob(job);
     setSchedMachineId(job.assigned_machine_id || "");
@@ -403,6 +429,18 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
             >
               History
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteJobErr(null);
+                setDeleteJobTarget(row.original);
+              }}
+              aria-label={`Delete job ${row.original.job_number}`}
+              title={row.original.status === "RUNNING" ? "Stop/pause running job before deleting" : `Delete ${row.original.job_number}`}
+              className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
           </div>
         ),
       }),
@@ -439,6 +477,15 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
           <Plus className="h-3.5 w-3.5" /> Create Tool Job
         </button>
       </div>
+
+      {feedbackMsg && (
+        <div className="flex items-center justify-between rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <CheckCircle2 className="h-4 w-4" /> {feedbackMsg}
+          </span>
+          <button type="button" onClick={() => setFeedbackMsg(null)} className="text-[11px] underline">Dismiss</button>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
@@ -710,6 +757,26 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
       <Modal open={Boolean(historyJobId)} onClose={() => setHistoryJobId(null)} title={`Execution History — ${jobHistory?.job_number || ""}`} maxWidthClass="max-w-2xl">
         {jobHistory && (
           <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-800">
+              <span>
+                Status: <strong>{jobHistory.status}</strong> • Req: <strong>{jobHistory.required_hours}h</strong> • Done: <strong>{jobHistory.completed_hours}h</strong>
+              </span>
+              {(() => {
+                const matched = (jobsRes?.items || []).find((j) => j.id === historyJobId);
+                return matched ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteJobErr(null);
+                      setDeleteJobTarget(matched);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:border-red-900 dark:bg-slate-900 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-3 w-3" /> Delete Job
+                  </button>
+                ) : null;
+              })()}
+            </div>
             <div>
               <div className="mb-1.5 flex items-center justify-between">
                 <h4 className="font-semibold">Execution Sessions</h4>
@@ -827,6 +894,26 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
           </div>
         )}
       </Modal>
+
+      <DeleteConfirmModal
+        open={Boolean(deleteJobTarget)}
+        onClose={() => {
+          setDeleteJobTarget(null);
+          setDeleteJobErr(null);
+        }}
+        onConfirm={() => {
+          if (deleteJobTarget) deleteJobMut.mutate(deleteJobTarget.id);
+        }}
+        entityType={deleteJobTarget?.is_urgent || deleteJobTarget?.priority === "URGENT" ? "Urgent Job" : "Tool Job"}
+        entityLabel={deleteJobTarget ? `${deleteJobTarget.job_number} — ${deleteJobTarget.tool_name}` : ""}
+        consequences={
+          deleteJobTarget && deleteJobTarget.completed_hours > 0
+            ? `This job has ${deleteJobTarget.completed_hours}h of confirmed machining history. Deleting it will cancel future allocations, rebalance machine capacity, update synced Excel workbooks, and safely archive the historical hours.`
+            : "This unused job will be permanently deleted, future machine allocations rebalanced, and synced Excel workbooks updated."
+        }
+        errorMessage={deleteJobErr}
+        isPending={deleteJobMut.isPending}
+      />
     </div>
   );
 }

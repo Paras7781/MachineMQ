@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def _clean_optional(v: Optional[str]) -> Optional[str]:
@@ -33,9 +33,43 @@ class MachineCategoryOut(BaseModel):
     sort_order: int
 
 
+class MachineFamilyCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code_prefix: Optional[str] = Field(None, max_length=24)
+    description: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_family_name(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Machine family name cannot be empty")
+        return s
+
+    @field_validator("code_prefix", "description")
+    @classmethod
+    def strip_family_opt(cls, v: Optional[str]) -> Optional[str]:
+        return _clean_optional(v)
+
+
+class MachineFamilyOut(BaseModel):
+    id: int
+    name: str
+    code_prefix: str
+    name_prefix: str
+    next_sequence: int
+    suggested_code: str
+    suggested_name: str
+    machines_count: int = 0
+
+
 class MachineCreate(BaseModel):
-    machine_code: str = Field(..., min_length=1, max_length=32)
-    machine_name: str = Field(..., min_length=1, max_length=150)
+    machine_code: Optional[str] = Field(None, max_length=32)
+    machine_name: Optional[str] = Field(None, max_length=150)
+    machine_family_id: Optional[int] = None
+    new_family_name: Optional[str] = Field(None, max_length=120)
+    new_family_code_prefix: Optional[str] = Field(None, max_length=24)
+    auto_generate_code: bool = True
     category_id: Optional[int] = None
     category_name: Optional[str] = Field(None, max_length=120)
     manufacturer: Optional[str] = None
@@ -49,15 +83,11 @@ class MachineCreate(BaseModel):
     notes: Optional[str] = None
     sort_order: int = 0
 
-    @field_validator("machine_code", "machine_name")
-    @classmethod
-    def strip_required_machine(cls, v: str) -> str:
-        s = v.strip()
-        if not s:
-            raise ValueError("Field cannot be empty or whitespace")
-        return s
-
     @field_validator(
+        "machine_code",
+        "machine_name",
+        "new_family_name",
+        "new_family_code_prefix",
         "category_name",
         "manufacturer",
         "model",
@@ -71,9 +101,20 @@ class MachineCreate(BaseModel):
     def strip_optional_machine(cls, v: Optional[str]) -> Optional[str]:
         return _clean_optional(v)
 
+    @model_validator(mode="after")
+    def validate_code_or_family(self) -> "MachineCreate":
+        has_family = bool(self.machine_family_id or self.new_family_name)
+        if not has_family:
+            if not self.machine_code:
+                raise ValueError("Machine Code or Machine Type/Family is required")
+            if not self.machine_name:
+                raise ValueError("Machine Name or Machine Type/Family is required")
+        return self
+
 
 class MachineUpdate(BaseModel):
     machine_name: Optional[str] = Field(None, min_length=1, max_length=150)
+    machine_family_id: Optional[int] = None
     category_id: Optional[int] = None
     category_name: Optional[str] = Field(None, max_length=120)
     manufacturer: Optional[str] = None
@@ -120,6 +161,8 @@ class MachineOut(BaseModel):
     machine_name: str
     category_id: int
     category_name: str
+    machine_family_id: Optional[int] = None
+    machine_family_name: Optional[str] = None
     manufacturer: Optional[str] = None
     model: Optional[str] = None
     specifications: Optional[str] = None

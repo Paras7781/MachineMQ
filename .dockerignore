@@ -24,6 +24,7 @@ backend/storage
 testing_reports
 docs
 reference
+sync_client
 .env
 .env.*
 !.env.example

@@ -23,7 +23,10 @@ interface MonthlyMatrixResponse {
     is_overrun?: boolean;
     setup_hours?: number;
     outstanding_setup_hours?: number;
+    required_future_hours?: number;
     future_planned_hours?: number;
+    unallocated_hours?: number;
+    is_under_scheduled?: boolean;
     status: string;
     priority: string;
     is_urgent: boolean;
@@ -263,14 +266,15 @@ export function ProductionPlanningPage({
         <table className="border-collapse text-[11px]">
           <thead className="sticky top-0 z-20 bg-navy-950 text-white">
             <tr>
-              <th rowSpan={2} className="sticky left-0 z-30 min-w-[48px] border border-navy-800 bg-navy-950 px-2 py-2">S.No</th>
-              <th rowSpan={2} className="sticky left-[48px] z-30 min-w-[160px] border border-navy-800 bg-navy-950 px-2 py-2 text-left">Tool Name</th>
-              <th rowSpan={2} className="sticky left-[208px] z-30 min-w-[58px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Req</th>
-              <th rowSpan={2} className="sticky left-[266px] z-30 min-w-[58px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Comp</th>
-              <th rowSpan={2} className="sticky left-[324px] z-30 min-w-[58px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Bal</th>
-              <th rowSpan={2} className="border border-navy-800 bg-navy-950 px-2 py-2">Status</th>
-              <th rowSpan={2} className="border border-navy-800 bg-navy-950 px-2 py-2">Machine</th>
-              <th rowSpan={2} className="border border-navy-800 bg-navy-950 px-2 py-2 text-right">Future Plan</th>
+              <th rowSpan={2} className="md:sticky md:left-0 z-30 w-[48px] min-w-[48px] max-w-[48px] border border-navy-800 bg-navy-950 px-2 py-2">S.No</th>
+              <th rowSpan={2} className="md:sticky md:left-[48px] z-30 w-[160px] min-w-[160px] max-w-[160px] border border-navy-800 bg-navy-950 px-2 py-2 text-left">Tool Name</th>
+              <th rowSpan={2} className="md:sticky md:left-[208px] z-30 w-[58px] min-w-[58px] max-w-[58px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Req</th>
+              <th rowSpan={2} className="md:sticky md:left-[266px] z-30 w-[64px] min-w-[64px] max-w-[64px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Comp</th>
+              <th rowSpan={2} className="md:sticky md:left-[330px] z-30 w-[58px] min-w-[58px] max-w-[58px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Bal</th>
+              <th rowSpan={2} className="min-w-[82px] border border-navy-800 bg-navy-950 px-2 py-2">Status</th>
+              <th rowSpan={2} className="min-w-[74px] border border-navy-800 bg-navy-950 px-2 py-2">Machine</th>
+              <th rowSpan={2} className="min-w-[92px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Future Planned Hours</th>
+              <th rowSpan={2} className="min-w-[88px] border border-navy-800 bg-navy-950 px-2 py-2 text-right">Unallocated Hours</th>
               {matrix.dates.map((d) => {
                 const isSun = new Date(d + "T00:00:00").getDay() === 0;
                 return (
@@ -306,21 +310,31 @@ export function ProductionPlanningPage({
           </thead>
 
           <tbody>
-            {matrix.jobs.map((job) => (
-              <tr key={job.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                <td className="sticky left-0 z-10 border border-slate-200 bg-white px-2 py-1.5 text-center dark:border-slate-700 dark:bg-slate-900">
+            {matrix.jobs.map((job) => {
+              const outSetup = job.outstanding_setup_hours ?? 0;
+              const reqFut = job.required_future_hours ?? Math.max(0, job.remaining_hours + outSetup);
+              const futPlan = job.future_planned_hours ?? 0;
+              const unallocHrs = job.unallocated_hours ?? Math.max(0, Number((reqFut - futPlan).toFixed(2)));
+              const underScheduled = job.is_under_scheduled ?? (job.status !== "COMPLETED" && job.status !== "CANCELLED" && unallocHrs > 0);
+              const rowBg = underScheduled
+                ? "bg-amber-50/70 hover:bg-amber-100/60 dark:bg-amber-950/20 dark:hover:bg-amber-950/35"
+                : "hover:bg-slate-50 dark:hover:bg-slate-800/50";
+              const stickyCellBg = underScheduled ? "bg-amber-50 dark:bg-amber-950/40" : "bg-white dark:bg-slate-900";
+              return (
+              <tr key={job.id} className={rowBg}>
+                <td className={`md:sticky md:left-0 z-10 w-[48px] min-w-[48px] max-w-[48px] border border-slate-200 px-2 py-1.5 text-center dark:border-slate-700 ${stickyCellBg}`}>
                   {job.serial_number}
                 </td>
-                <td className="sticky left-[48px] z-10 border border-slate-200 bg-white px-2 py-1.5 font-medium dark:border-slate-700 dark:bg-slate-900">
-                  <div className="truncate max-w-[150px]" title={`${job.job_number} — ${job.tool_name}`}>
+                <td className={`md:sticky md:left-[48px] z-10 w-[160px] min-w-[160px] max-w-[160px] border border-slate-200 px-2 py-1.5 font-medium dark:border-slate-700 ${stickyCellBg}`}>
+                  <div className="truncate max-w-[144px]" title={`${job.job_number} — ${job.tool_name}`}>
                     {job.is_urgent && <span className="mr-1 font-bold text-orange-600">[URG]</span>}
                     {job.tool_name}
                   </div>
                 </td>
-                <td className="sticky left-[208px] z-10 border border-slate-200 bg-white px-2 py-1.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900">
+                <td className={`md:sticky md:left-[208px] z-10 w-[58px] min-w-[58px] max-w-[58px] border border-slate-200 px-2 py-1.5 text-right tabular-nums dark:border-slate-700 ${stickyCellBg}`}>
                   {job.required_hours}
                 </td>
-                <td className="sticky left-[266px] z-10 border border-slate-200 bg-white px-2 py-1.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900">
+                <td className={`md:sticky md:left-[266px] z-10 w-[64px] min-w-[64px] max-w-[64px] border border-slate-200 px-2 py-1.5 text-right tabular-nums dark:border-slate-700 ${stickyCellBg}`}>
                   <div>{job.completed_hours}</div>
                   {job.is_overrun && (
                     <div className="text-[10px] font-semibold text-red-600 dark:text-red-400">
@@ -328,7 +342,7 @@ export function ProductionPlanningPage({
                     </div>
                   )}
                 </td>
-                <td className="sticky left-[324px] z-10 border border-slate-200 bg-white px-2 py-1.5 text-right font-semibold tabular-nums dark:border-slate-700 dark:bg-slate-900">
+                <td className={`md:sticky md:left-[330px] z-10 w-[58px] min-w-[58px] max-w-[58px] border border-slate-200 px-2 py-1.5 text-right font-semibold tabular-nums dark:border-slate-700 ${stickyCellBg}`}>
                   {job.remaining_hours}
                 </td>
                 <td className="border border-slate-200 px-2 py-1.5 dark:border-slate-700">
@@ -337,8 +351,19 @@ export function ProductionPlanningPage({
                 <td className="border border-slate-200 px-2 py-1.5 text-center font-mono dark:border-slate-700">
                   {job.assigned_machine_code || "-"}
                 </td>
-                <td className="border border-slate-200 px-2 py-1.5 text-right tabular-nums dark:border-slate-700">
-                  {job.future_planned_hours ?? 0}h
+                <td
+                  className="border border-slate-200 px-2 py-1.5 text-right tabular-nums dark:border-slate-700"
+                  title={`Machining rem: ${job.remaining_hours}h + Outstanding setup: ${outSetup}h = ${reqFut}h required`}
+                >
+                  {futPlan}h
+                </td>
+                <td
+                  className={`border border-slate-200 px-2 py-1.5 text-right tabular-nums dark:border-slate-700 ${
+                    underScheduled ? "font-bold text-amber-800 dark:text-amber-300" : "text-slate-500"
+                  }`}
+                  title={underScheduled ? `${unallocHrs}h not yet allocated across future working days` : "Fully scheduled"}
+                >
+                  {unallocHrs > 0 ? `${unallocHrs}h` : "0h"}
                 </td>
                 {matrix.dates.map((d) =>
                   matrix.machines.map((m) => {
@@ -383,7 +408,8 @@ export function ProductionPlanningPage({
                   })
                 )}
               </tr>
-            ))}
+              );
+            })}
 
             {/* Summary Footer Rows */}
             {[
@@ -394,7 +420,7 @@ export function ProductionPlanningPage({
               { label: "Capacity Status", key: "capacity_status" },
             ].map((rowDef) => (
               <tr key={rowDef.key} className="bg-slate-100 font-semibold dark:bg-slate-800">
-                <td colSpan={8} className="sticky left-0 z-10 border border-slate-300 bg-slate-100 px-3 py-1.5 text-right dark:border-slate-700 dark:bg-slate-800">
+                <td colSpan={9} className="md:sticky md:left-0 z-10 border border-slate-300 bg-slate-100 px-3 py-1.5 text-right dark:border-slate-700 dark:bg-slate-800">
                   {rowDef.label}
                 </td>
                 {matrix.dates.map((d) =>
@@ -403,9 +429,12 @@ export function ProductionPlanningPage({
                     const v = ds ? (ds as any)[rowDef.key] : "";
                     const isOverload = ds?.capacity_status === "OVERLOAD";
                     const isHoliday = ds?.capacity_status === "HOLIDAY";
+                    const statusLabel =
+                      v === "AVAILABLE" ? "AVAIL" : v === "HOLIDAY" ? "HOLI" : v === "OVERLOAD" ? "OVER" : v;
                     return (
                       <td
                         key={`${rowDef.key}-${d}-${m.id}`}
+                        title={rowDef.key === "capacity_status" ? String(v || "") : undefined}
                         className={`border border-slate-300 px-1 py-1 text-center tabular-nums dark:border-slate-700 ${
                           isOverload && (rowDef.key === "balance_hours" || rowDef.key === "capacity_status" || rowDef.key === "planned_utilization_pct")
                             ? "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300"
@@ -414,7 +443,7 @@ export function ProductionPlanningPage({
                             : ""
                         }`}
                       >
-                        {v === null || v === undefined ? "N/A" : rowDef.key === "capacity_status" ? String(v).slice(0, 4) : v}
+                        {v === null || v === undefined ? "N/A" : rowDef.key === "capacity_status" ? statusLabel : v}
                       </td>
                     );
                   })

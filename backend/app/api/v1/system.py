@@ -4,17 +4,26 @@ import time
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db, get_session_factory
-from app.core.security import WorkspaceActor, get_workspace_actor
+from app.core.security import (
+    WorkspaceActor,
+    get_workspace_actor,
+    hash_workspace_passcode,
+    make_workspace_access_token,
+    verify_workspace_access,
+    write_rate_limiter,
+)
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
 from app.schemas.reporting import SettingsBatchUpdateRequest
 from app.services.audit_service import record_audit
-from app.services.realtime_service import broker
+from app.services.realtime_service import broker, emit_realtime_event
 
 router = APIRouter(tags=["System, Audit, Notifications & Real-time"])
 
@@ -102,6 +111,71 @@ def mark_all_read(
     return {"marked_read": len(rows)}
 
 
+@router.delete("/notifications/{notification_id}")
+def delete_notification(
+    notification_id: int,
+    actor: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    n = db.get(Notification, notification_id)
+    if not n:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+    title = n.title
+    cat = n.category
+    db.delete(n)
+    record_audit(
+        db,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="NOTIFICATION_DELETE",
+        entity_type="notification",
+        entity_id=notification_id,
+        previous_values={"title": title, "category": cat},
+    )
+    emit_realtime_event(
+        db,
+        event_type="notifications.updated",
+        entity_type="notification",
+        entity_id=notification_id,
+        payload={"deleted_id": notification_id},
+    )
+    db.commit()
+    return {"id": notification_id, "deleted": True}
+
+
+@router.delete("/notifications")
+def clear_notifications(
+    read_only: bool = Query(False),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Notification)
+    if read_only:
+        stmt = stmt.where(Notification.is_read.is_(True))
+    rows = db.scalars(stmt).all()
+    count = len(rows)
+    for row in rows:
+        db.delete(row)
+    record_audit(
+        db,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="NOTIFICATION_BULK_DELETE",
+        entity_type="notification",
+        entity_id=None,
+        updated_values={"deleted_count": count, "read_only": read_only},
+    )
+    emit_realtime_event(
+        db,
+        event_type="notifications.updated",
+        entity_type="notification",
+        entity_id=None,
+        payload={"cleared_count": count, "read_only": read_only},
+    )
+    db.commit()
+    return {"deleted_count": count, "read_only": read_only}
+
+
 @router.get("/audit-logs")
 def search_audit_logs(
     action: Optional[str] = Query(None),
@@ -146,7 +220,11 @@ def get_application_settings(
     _actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    rows = db.scalars(select(ApplicationSetting).order_by(ApplicationSetting.key)).all()
+    rows = db.scalars(
+        select(ApplicationSetting)
+        .where(ApplicationSetting.key != "workspace_passcode_hash")
+        .order_by(ApplicationSetting.key)
+    ).all()
     return [
         {"key": s.key, "value": s.value, "value_type": s.value_type, "description": s.description}
         for s in rows
@@ -161,6 +239,8 @@ def update_application_settings(
 ):
     prev = {}
     for k, v in payload.settings.items():
+        if k in ("workspace_passcode_hash", "workspace_passcode_enabled"):
+            continue
         row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == k))
         if row:
             prev[k] = row.value
@@ -176,10 +256,148 @@ def update_application_settings(
         action="SETTINGS_UPDATE",
         entity_type="application_setting",
         previous_values=prev,
-        updated_values=payload.settings,
+        updated_values={k: v for k, v in payload.settings.items() if k not in ("workspace_passcode_hash", "workspace_passcode_enabled")},
     )
     db.commit()
-    return {"updated": list(payload.settings.keys())}
+    return {"updated": [k for k in payload.settings.keys() if k not in ("workspace_passcode_hash", "workspace_passcode_enabled")]}
+
+
+class WorkspaceSecurityConfigRequest(BaseModel):
+    enabled: bool
+    passcode: Optional[str] = None
+
+
+class WorkspaceUnlockRequest(BaseModel):
+    passcode: str
+
+
+def _is_https_request(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    return proto == "https"
+
+
+@router.get("/workspace/security")
+def get_workspace_security_status(request: Request, db: Session = Depends(get_db)):
+    enabled = (
+        db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_enabled"))
+        or "false"
+    ).strip().lower() == "true"
+    has_hash = bool(
+        (db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or "").strip()
+    )
+    active = enabled and has_hash
+    token = request.headers.get("X-Workspace-Access") or request.cookies.get("machinaiq_ws_access")
+    unlocked = (not active) or verify_workspace_access(db, token)
+    return {"passcode_enabled": active, "unlocked": unlocked}
+
+
+@router.post("/workspace/unlock")
+def unlock_workspace(
+    payload: WorkspaceUnlockRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    import hmac
+
+    if get_settings().APP_ENV.lower() != "testing":
+        forwarded_for = request.headers.get("X-Forwarded-For", "")
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for.strip()
+            else (request.client.host if request.client else "unknown")
+        )
+        write_rate_limiter.check(f"unlock:{client_ip}")
+
+    enabled = (
+        db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_enabled"))
+        or "false"
+    ).strip().lower() == "true"
+    stored_hash = (
+        db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or ""
+    ).strip()
+    if not enabled or not stored_hash:
+        return {"unlocked": True, "access_token": ""}
+
+    candidate_hash = hash_workspace_passcode(payload.passcode.strip())
+    if not hmac.compare_digest(candidate_hash, stored_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid workspace passcode")
+    token = make_workspace_access_token(stored_hash)
+    response.set_cookie(
+        key="machinaiq_ws_access",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    return {"unlocked": True, "access_token": token}
+
+
+@router.post("/workspace/lock")
+def lock_workspace(response: Response):
+    response.delete_cookie(key="machinaiq_ws_access", path="/")
+    return {"locked": True}
+
+
+@router.put("/workspace/security")
+def configure_workspace_security(
+    payload: WorkspaceSecurityConfigRequest,
+    request: Request,
+    response: Response,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    if payload.enabled:
+        clean_pass = (payload.passcode or "").strip()
+        existing_hash = (
+            db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or ""
+        ).strip()
+        if not clean_pass and not existing_hash:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Passcode is required when enabling workspace protection",
+            )
+        if clean_pass and len(clean_pass) < 4:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Passcode must be at least 4 characters",
+            )
+        new_hash = hash_workspace_passcode(clean_pass) if clean_pass else existing_hash
+        for k, v in (("workspace_passcode_enabled", "true"), ("workspace_passcode_hash", new_hash)):
+            row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == k))
+            if row:
+                row.value = v
+                row.updated_by_id = current_user.id
+            else:
+                db.add(ApplicationSetting(key=k, value=v, updated_by_id=current_user.id))
+        token = make_workspace_access_token(new_hash)
+        response.set_cookie(
+            key="machinaiq_ws_access",
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            path="/",
+        )
+    else:
+        row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "workspace_passcode_enabled"))
+        if row:
+            row.value = "false"
+            row.updated_by_id = current_user.id
+        token = ""
+        response.delete_cookie(key="machinaiq_ws_access", path="/")
+
+    record_audit(
+        db,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        action="WORKSPACE_SECURITY_UPDATE",
+        entity_type="application_setting",
+        updated_values={"workspace_passcode_enabled": payload.enabled},
+    )
+    db.commit()
+    return {"passcode_enabled": payload.enabled, "access_token": token}
 
 
 @router.get("/events/since")

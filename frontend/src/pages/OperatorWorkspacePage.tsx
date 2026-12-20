@@ -33,6 +33,7 @@ export function OperatorWorkspacePage({
   const [pauseReason, setPauseReason] = useState("");
   const [safeStop, setSafeStop] = useState(false);
   const [resumeConfirm, setResumeConfirm] = useState(false);
+  const [physicalReadinessConfirmed, setPhysicalReadinessConfirmed] = useState(false);
   const [breakdownReason, setBreakdownReason] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
@@ -105,6 +106,7 @@ export function OperatorWorkspacePage({
             work_date: workDateMode === "single" && workDate ? workDate : undefined,
             work_date_start: workDateMode === "range" && workDateStart ? workDateStart : undefined,
             work_date_end: workDateMode === "range" && workDateEnd ? workDateEnd : undefined,
+            physical_readiness_confirmed: physicalReadinessConfirmed,
           }),
         });
       }
@@ -125,6 +127,7 @@ export function OperatorWorkspacePage({
       setPauseReason("");
       setSafeStop(false);
       setResumeConfirm(false);
+      setPhysicalReadinessConfirmed(false);
       setBreakdownReason("");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["dashboard", planningYear, planningMonth] }),
@@ -597,10 +600,29 @@ export function OperatorWorkspacePage({
 
             {modal === "complete" && (activeCard.current_job || resumeTarget) && (() => {
               const target = activeCard.current_job || resumeTarget!;
+              const interruptedWaiting = activeCard.paused_job || activeCard.awaiting_resume_job;
+              const isCompletingUrgent = target.priority === "URGENT";
               return (
-                <div className="rounded bg-teal-50 p-3 text-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
-                  <div><strong>Job:</strong> {target.job_number} — {target.tool_name}</div>
-                  <div><strong>Recorded so far:</strong> {target.completed_hours}h + {hoursVal}h final = {(target.completed_hours + Number(hoursVal || 0)).toFixed(2)}h</div>
+                <div className="space-y-2.5">
+                  <div className="rounded bg-teal-50 p-3 text-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
+                    <div><strong>Job:</strong> {target.job_number} — {target.tool_name}</div>
+                    <div><strong>Recorded so far:</strong> {target.completed_hours}h + {hoursVal}h final = {(target.completed_hours + Number(hoursVal || 0)).toFixed(2)}h</div>
+                  </div>
+                  {isCompletingUrgent && interruptedWaiting && (
+                    <label className="flex items-start gap-2 rounded border border-emerald-300 bg-emerald-50 p-2.5 font-medium text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={physicalReadinessConfirmed}
+                        onChange={(e) => setPhysicalReadinessConfirmed(e.target.checked)}
+                      />
+                      <span>
+                        Confirm physical machine readiness to automatically resume{" "}
+                        <strong>{interruptedWaiting.job_number} — {interruptedWaiting.tool_name}</strong> ({interruptedWaiting.remaining_hours}h rem) immediately on completion.
+                        (If unchecked, it will be placed next in queue as ready-to-resume without starting the timer.)
+                      </span>
+                    </label>
+                  )}
                 </div>
               );
             })()}

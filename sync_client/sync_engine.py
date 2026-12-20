@@ -1,0 +1,361 @@
+import json
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+try:
+    from watchdog.events import FileSystemEventHandler
+    from watchdog.observers import Observer
+except ImportError:  # Fallback to interval polling if watchdog is absent in lightweight test env
+    FileSystemEventHandler = object  # type: ignore[assignment,misc]
+    Observer = None  # type: ignore[assignment]
+
+from sync_client.api_client import SyncApiClient, SyncApiError
+from sync_client.config import SyncConfig
+from sync_client.local_store import LocalSyncStore
+from sync_client.workbook_io import (
+    compute_file_checksum,
+    is_excel_locked,
+    read_local_workbook,
+    write_local_workbook_atomic,
+)
+
+
+def _row_key(order_no: str, item_no: str) -> str:
+    return f"{str(order_no).strip().lower()}::{str(item_no).strip().lower()}"
+
+
+class _WorkbookEventHandler(FileSystemEventHandler):
+    def __init__(self, engine: "SyncEngine") -> None:
+        self.engine = engine
+
+    def on_any_event(self, event) -> None:  # type: ignore[override]
+        if event.is_directory:
+            return
+        target = self.engine.workbook_path
+        if not target:
+            return
+        src = Path(getattr(event, "src_path", ""))
+        dest = Path(getattr(event, "dest_path", "")) if hasattr(event, "dest_path") else None
+        if src.name == target.name or (dest and dest.name == target.name):
+            self.engine.request_soon()
+
+
+class SyncEngine:
+    """Two-way offline-resilient desktop synchronization engine for MachinaIQ."""
+
+    def __init__(
+        self,
+        *,
+        config: SyncConfig,
+        store: LocalSyncStore,
+        on_status: Optional[Callable[[Dict[str, Any]], None]] = None,
+        api_factory: Optional[Callable[[str, str], Any]] = None,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.on_status = on_status
+        self._api_factory = api_factory or (lambda url, tok: SyncApiClient(url, tok))
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._observer: Optional[Observer] = None
+        self._thread: Optional[threading.Thread] = None
+
+        self.status_snapshot: Dict[str, Any] = {
+            "state": "PAUSED" if config.paused else "IDLE",
+            "last_sync_at": store.get_kv("last_sync_at", "Never"),
+            "last_error": "",
+            "offline_queue_count": store.count_queue(),
+            "conflicts": [],
+            "missing_in_file_jobs": [],
+            "validation_errors": [],
+            "execution_warnings": [],
+        }
+
+    @property
+    def workbook_path(self) -> Optional[Path]:
+        if not self.config.workbook_path.strip():
+            return None
+        return Path(self.config.workbook_path.strip())
+
+    def update_config(self, cfg: SyncConfig) -> None:
+        with self._lock:
+            self.config = cfg
+        self._restart_watcher()
+        self._emit_status(state="PAUSED" if cfg.paused else "CONFIGURED")
+        self.request_soon()
+
+    def request_soon(self) -> None:
+        self._wake_event.set()
+
+    def _emit_status(self, **updates: Any) -> None:
+        self.status_snapshot.update(updates)
+        self.status_snapshot["offline_queue_count"] = self.store.count_queue()
+        if self.on_status:
+            try:
+                self.on_status(dict(self.status_snapshot))
+            except Exception:
+                pass
+
+    def _restart_watcher(self) -> None:
+        if self._observer:
+            try:
+                self._observer.stop()
+                self._observer.join(timeout=2.0)
+            except Exception:
+                pass
+            self._observer = None
+        wb_path = self.workbook_path
+        if Observer is not None and wb_path and wb_path.parent.exists():
+            try:
+                obs = Observer()
+                obs.schedule(_WorkbookEventHandler(self), str(wb_path.parent), recursive=False)
+                obs.start()
+                self._observer = obs
+            except Exception:
+                self._observer = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._restart_watcher()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="machinaiq-sync-loop")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        if self._observer:
+            try:
+                self._observer.stop()
+                self._observer.join(timeout=2.0)
+            except Exception:
+                pass
+            self._observer = None
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            if not self.config.paused:
+                try:
+                    self.sync_once(force=False)
+                except Exception as exc:
+                    self._emit_status(state="ERROR", last_error=f"Sync cycle error (retrying): {exc}")
+            wait_sec = max(5, int(self.config.sync_interval_seconds or 15))
+            self._wake_event.wait(timeout=wait_sec)
+            self._wake_event.clear()
+
+    def _apply_server_state_to_local(self, wb_path: Path, state: Dict[str, Any]) -> bool:
+        rows = state.get("rows", [])
+        machines = state.get("machines", [])
+        server_checksum = str(state.get("state_checksum") or "")
+
+        rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows}
+        self.store.replace_known_revisions(rev_map)
+        self.store.set_kv("last_server_checksum", server_checksum)
+
+        locked, lock_msg = is_excel_locked(wb_path)
+        if locked:
+            self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg)
+            return False
+
+        written_sha = write_local_workbook_atomic(wb_path, rows=rows, machines=machines)
+        self.store.set_kv("last_written_file_checksum", written_sha)
+        self.store.set_kv("last_synced_file_checksum", written_sha)
+        return True
+
+    def _flush_offline_queue(self, api: SyncApiClient, wb_path: Path) -> Optional[Dict[str, Any]]:
+        latest_state: Optional[Dict[str, Any]] = None
+        while True:
+            item = self.store.next_due_queue_item()
+            if not item:
+                break
+            payload = json.loads(item["payload_json"])
+            try:
+                res = api.push_rows(payload)
+                self.store.mark_queue_done(item["id"])
+                latest_state = res.get("state")
+                applied = False
+                if latest_state:
+                    rows = latest_state.get("rows", [])
+                    rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows}
+                    self.store.replace_known_revisions(rev_map)
+                    if not res.get("conflicts_created") and not res.get("validation_errors") and not res.get("missing_in_file_jobs"):
+                        if not is_excel_locked(wb_path)[0]:
+                            applied = self._apply_server_state_to_local(wb_path, latest_state)
+                if not applied and item.get("file_checksum"):
+                    self.store.set_kv("last_synced_file_checksum", item["file_checksum"])
+                self._emit_status(
+                    conflicts=res.get("conflicts_created", []),
+                    missing_in_file_jobs=res.get("missing_in_file_jobs", []),
+                    validation_errors=res.get("validation_errors", []),
+                    execution_warnings=res.get("execution_warnings", []),
+                )
+            except SyncApiError as exc:
+                if exc.retryable:
+                    backoff = self.store.mark_queue_retry(item["id"], str(exc))
+                    self._emit_status(state="RETRYING", last_error=f"{exc} (next retry in {int(backoff)}s)")
+                    return None
+                self.store.mark_queue_done(item["id"])
+                self._emit_status(state="ERROR", last_error=str(exc))
+                return None
+        return latest_state
+
+    def confirm_delete_missing(self, job_ids: List[int]) -> Dict[str, Any]:
+        with self._lock:
+            api = self._api_factory(self.config.server_url, self.config.sync_token)
+            res = api.confirm_delete(job_ids, "Confirmed deletion from local Excel workbook")
+            self._emit_status(missing_in_file_jobs=[])
+            self.request_soon()
+            return res
+
+    def sync_once(self, *, force: bool = False) -> Dict[str, Any]:
+        with self._lock:
+            if self.config.paused and not force:
+                self._emit_status(state="PAUSED")
+                return self.status_snapshot
+
+            if not self.config.server_url or not self.config.sync_token:
+                self._emit_status(state="UNCONFIGURED", last_error="Server URL and Sync Token are required.")
+                return self.status_snapshot
+
+            wb_path = self.workbook_path
+            if not wb_path:
+                self._emit_status(state="UNCONFIGURED", last_error="Select a local Excel (.xlsx or .csv) file.")
+                return self.status_snapshot
+
+            api = self._api_factory(self.config.server_url, self.config.sync_token)
+            self._emit_status(state="SYNCING", last_error="")
+
+            # Step 1: Flush offline retry queue first
+            flushed_state = self._flush_offline_queue(api, wb_path)
+
+            # Step 2: Check if local file exists; if missing, pull server state and create it
+            if not wb_path.exists():
+                try:
+                    state = flushed_state or api.fetch_state()
+                    self._apply_server_state_to_local(wb_path, state)
+                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    self.store.set_kv("last_sync_at", now_str)
+                    self._emit_status(state="SYNCED", last_sync_at=now_str, last_error="")
+                except SyncApiError as exc:
+                    self._emit_status(state="OFFLINE" if exc.retryable else "ERROR", last_error=str(exc))
+                except PermissionError as exc:
+                    self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
+                return self.status_snapshot
+
+            # Step 3: Check whether local file changed outside of our own atomic writes
+            locked, lock_msg = is_excel_locked(wb_path)
+            if locked:
+                self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg)
+                return self.status_snapshot
+
+            try:
+                current_sha = compute_file_checksum(wb_path)
+            except (PermissionError, OSError) as exc:
+                self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy (will retry): {exc}")
+                return self.status_snapshot
+
+            last_written_sha = self.store.get_kv("last_written_file_checksum")
+            last_synced_sha = self.store.get_kv("last_synced_file_checksum")
+            local_modified = bool(current_sha != last_synced_sha and current_sha != last_written_sha)
+
+            if local_modified:
+                try:
+                    st1 = wb_path.stat()
+                    time.sleep(0.15)
+                    st2 = wb_path.stat()
+                    if st2.st_size == 0 or (st1.st_size, st1.st_mtime_ns) != (st2.st_size, st2.st_mtime_ns):
+                        self._emit_status(state="EXCEL_LOCKED", last_error="File write in progress (waiting to settle)...")
+                        return self.status_snapshot
+                    rows, parse_errs = read_local_workbook(wb_path)
+                except (PermissionError, OSError) as exc:
+                    self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy while reading (will retry): {exc}")
+                    return self.status_snapshot
+                except Exception as exc:
+                    self._emit_status(state="VALIDATION_ERROR", last_error=f"Workbook read failed (will retry): {exc}")
+                    return self.status_snapshot
+                if parse_errs:
+                    self._emit_status(state="VALIDATION_ERROR", validation_errors=parse_errs, last_error=parse_errs[0]["message"])
+                    return self.status_snapshot
+
+                known_revs = self.store.get_known_revisions()
+                idem_key = f"push-{uuid.uuid4().hex}"
+                push_payload = {
+                    "idempotency_key": idem_key,
+                    "file_checksum": current_sha,
+                    "device_name": self.config.device_name,
+                    "workbook_path": str(wb_path),
+                    "base_revisions": known_revs,
+                    "known_keys": list(known_revs.keys()),
+                    "rows": rows,
+                }
+                try:
+                    res = api.push_rows(push_payload)
+                    self.store.set_kv("last_synced_file_checksum", current_sha)
+                    conflicts = res.get("conflicts_created", [])
+                    missing = res.get("missing_in_file_jobs", [])
+                    v_errs = res.get("validation_errors", [])
+                    warnings = res.get("execution_warnings", [])
+
+                    state = res.get("state")
+                    if state and not conflicts and not v_errs and not missing:
+                        # Write canonical server workbook (fills computed Balance Hrs / server updates cleanly)
+                        self._apply_server_state_to_local(wb_path, state)
+                    elif state:
+                        rows_srv = state.get("rows", [])
+                        rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows_srv}
+                        self.store.replace_known_revisions(rev_map)
+                        self.store.set_kv("last_server_checksum", str(state.get("state_checksum") or ""))
+
+                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    self.store.set_kv("last_sync_at", now_str)
+                    final_state = "CONFLICT" if conflicts else ("PARTIAL_ERROR" if v_errs else "SYNCED")
+                    err_summary = (
+                        f"{len(conflicts)} conflict(s) detected."
+                        if conflicts
+                        else (v_errs[0]["message"] if v_errs else "")
+                    )
+                    self._emit_status(
+                        state=final_state,
+                        last_sync_at=now_str,
+                        last_error=err_summary,
+                        conflicts=conflicts,
+                        missing_in_file_jobs=missing,
+                        validation_errors=v_errs,
+                        execution_warnings=warnings,
+                    )
+                except SyncApiError as exc:
+                    if exc.retryable:
+                        self.store.enqueue_push(idem_key, current_sha, push_payload)
+                        self._emit_status(state="OFFLINE_QUEUED", last_error=f"Queued offline: {exc}")
+                    else:
+                        self._emit_status(state="ERROR", last_error=str(exc))
+                except PermissionError as exc:
+                    self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
+                return self.status_snapshot
+
+            # Step 4: No local modification -> check server updates or unresolved draft cleanup after conflict resolution
+            try:
+                state = flushed_state or api.fetch_state()
+                server_sha = str(state.get("state_checksum") or "")
+                last_srv_sha = self.store.get_kv("last_server_checksum")
+                pending_conflicts = int(state.get("pending_conflicts_count") or 0)
+                needs_pull = (server_sha != last_srv_sha) or (current_sha != self.store.get_kv("last_written_file_checksum"))
+                if needs_pull and pending_conflicts == 0:
+                    self._apply_server_state_to_local(wb_path, state)
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                self.store.set_kv("last_sync_at", now_str)
+                final_state = "CONFLICT" if pending_conflicts > 0 else "SYNCED"
+                self._emit_status(state=final_state, last_sync_at=now_str, last_error="" if pending_conflicts == 0 else f"{pending_conflicts} pending conflict(s) on server.")
+            except SyncApiError as exc:
+                self._emit_status(state="OFFLINE" if exc.retryable else "ERROR", last_error=str(exc))
+            except PermissionError as exc:
+                self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
+            return self.status_snapshot

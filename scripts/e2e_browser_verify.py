@@ -280,7 +280,8 @@ def main() -> None:
             mgr_page.click('a[href="/planning"]')
             mgr_page.wait_for_selector("h1:has-text('Monthly Production Planning')", timeout=15000)
             mgr_page.wait_for_selector("table", timeout=10000)
-            mgr_page.wait_for_selector('th:has-text("Future Plan")', timeout=10000)
+            mgr_page.wait_for_selector('th:has-text("Future Planned Hours")', timeout=10000)
+            mgr_page.wait_for_selector('th:has-text("Unallocated Hours")', timeout=10000)
             mgr_page.click('button:has-text("Recalculate Schedule")')
             mgr_page.screenshot(path=str(shot_dir / "05_monthly_planning.png"), full_page=False)
 
@@ -292,6 +293,7 @@ def main() -> None:
 
             mgr_page.click('a[href="/reports"]')
             mgr_page.wait_for_selector("text=Reports & Master Schedule Exports", timeout=10000)
+            mgr_page.wait_for_selector("text=Client Schedule Format", timeout=10000)
 
             # Verify Shift & Calendar CRUD UI on /calendar (Create -> Auto Net Hours -> Edit -> Delete Confirm Dialog)
             mgr_page.click('a[href="/calendar"]')
@@ -377,12 +379,31 @@ def main() -> None:
                 ("/jobs", "Tool / Job Master"),
                 ("/paused", "Paused Jobs"),
                 ("/urgent", "Urgent Jobs"),
-                ("/import", "Excel Master Schedule Import Wizard"),
+                ("/import", "Master Schedule Import Wizard"),
                 ("/audit", "Immutable Audit Logs"),
                 ("/settings", "Application & Report Policy Settings"),
             ]:
                 op_page.goto(f"{base_url}{route}", wait_until="domcontentloaded")
                 op_page.wait_for_selector(f"text={marker}", timeout=10000)
+
+            # Verify Phase 2 Machine Family auto-code generation on /machines
+            op_page.goto(f"{base_url}/machines", wait_until="domcontentloaded")
+            op_page.click('button:has-text("Add Machine")')
+            op_page.click('button:has-text("+ New Machine Type")')
+            op_page.fill('input[aria-label="New machine type name"]', "Haas")
+            assert op_page.input_value('input[placeholder*="CNC-01"]') == "HAAS-01"
+            assert op_page.input_value('input[placeholder*="Mazak"]') == "Haas 1"
+            op_page.fill("#daily-available-hours", "18")
+            op_page.click('button:has-text("Save Machine")')
+            op_page.wait_for_selector("text=HAAS-01", timeout=10000)
+
+            # Verify Phase 5 Sync Token & Passcode UI on /settings
+            op_page.goto(f"{base_url}/settings", wait_until="domcontentloaded")
+            op_page.wait_for_selector("text=Windows Desktop Two-Way Sync", timeout=10000)
+            op_page.click('button:has-text("Generate Sync Token")')
+            op_page.wait_for_selector("text=Copy your new Sync Token", timeout=10000)
+            op_page.click('button:has-text("Revoke")')
+            op_page.wait_for_selector("text=REVOKED", timeout=10000)
 
             op_page.goto(f"{base_url}/users", wait_until="domcontentloaded")
             op_page.wait_for_url(f"{base_url}/", timeout=10000)

@@ -11,7 +11,7 @@ from app.api.v1 import api_v1_router
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory
 from app.core.logging import configure_logging, set_correlation_id
-from app.core.security import write_rate_limiter
+from app.core.security import verify_workspace_access, write_rate_limiter
 from app.services.bootstrap_service import ensure_system_baseline
 from app.workers.report_worker import ReportWorkerThread
 
@@ -32,6 +32,8 @@ async def lifespan(_app: FastAPI):
         Base.metadata.create_all(bind=get_engine())
     with get_session_factory()() as db:
         ensure_system_baseline(db)
+        from app.scheduling.engine import reconcile_overdue_schedules
+        reconcile_overdue_schedules(db, account_elapsed_today=False, trigger_reason="startup_reconciliation", commit=False)
         db.commit()
 
     report_worker.start()
@@ -56,20 +58,57 @@ app.add_middleware(
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Correlation-ID"],
+    allow_headers=["Authorization", "Content-Type", "X-Correlation-ID", "X-Sync-Token", "X-Workspace-Access"],
 )
 
 
 @app.middleware("http")
 async def correlation_middleware(request: Request, call_next):
     cid = set_correlation_id(request.headers.get("X-Correlation-ID"))
+    path = request.url.path
     if (
         settings.APP_ENV.lower() != "testing"
-        and request.url.path.startswith("/api/v1/")
+        and path.startswith("/api/v1/")
         and request.method in {"POST", "PUT", "PATCH", "DELETE"}
     ):
-        client_ip = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("X-Forwarded-For", "")
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for.strip()
+            else (request.client.host if request.client else "unknown")
+        )
         write_rate_limiter.check(client_ip)
+
+    if (
+        path.startswith("/api/v1/")
+        and request.method != "OPTIONS"
+        and not (request.method == "GET" and path == "/api/v1/workspace/security")
+        and not (request.method == "POST" and path in {"/api/v1/workspace/unlock", "/api/v1/workspace/lock"})
+        and path not in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"}
+    ):
+        token = request.headers.get("X-Workspace-Access") or request.cookies.get("machinaiq_ws_access")
+        with get_session_factory()() as db:
+            if not verify_workspace_access(db, token):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Workspace passcode required", "workspace_locked": True},
+                    headers={"X-Correlation-ID": cid},
+                )
+    elif path in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"} and request.method != "OPTIONS":
+        from fastapi import HTTPException
+        from app.services.sync_service import authenticate_sync_token
+
+        sync_token = request.headers.get("X-Sync-Token")
+        with get_session_factory()() as db:
+            try:
+                authenticate_sync_token(db, sync_token)
+            except HTTPException as exc:
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={"detail": exc.detail},
+                    headers={"X-Correlation-ID": cid},
+                )
+
     response = await call_next(request)
     response.headers["X-Correlation-ID"] = cid
     if request.url.path.startswith("/api/v1/"):
@@ -126,7 +165,12 @@ if _frontend_dist is not None:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def serve_spa(full_path: str):
-        if full_path == "api" or full_path.startswith("api/"):
+        normalized = full_path.strip("/")
+        if (
+            normalized == "api"
+            or normalized.startswith("api/")
+            or normalized in {"docs", "docs/oauth2-redirect", "redoc", "openapi.json"}
+        ):
             return JSONResponse(status_code=404, content={"detail": "Not found"})
         if full_path:
             target = (_frontend_dist / full_path).resolve()

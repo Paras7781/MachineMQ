@@ -950,7 +950,7 @@ def update_holiday(
     )
     emit_realtime_event(db, event_type="calendar.updated", entity_type="holiday", entity_id=h.id, payload={"holiday_id": h.id})
 
-    all_active = list(db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id, Machine.is_active.is_(True))).all())
+    all_active = list(db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id, Machine.is_active.is_(True), Machine.deleted_at.is_(None))).all())
     if old_mid is None or h.machine_id is None:
         target_mids = all_active
     else:
@@ -1006,7 +1006,7 @@ def delete_holiday(
     active_mids = (
         [target_mid]
         if target_mid
-        else list(db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id, Machine.is_active.is_(True))).all())
+        else list(db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id, Machine.is_active.is_(True), Machine.deleted_at.is_(None))).all())
     )
     _rebalance_company_machines_and_enqueue(
         db,
@@ -1447,7 +1447,7 @@ def capacity_preview(
     db: Session = Depends(get_db),
 ):
     tz_name = get_settings().COMPANY_TIMEZONE
-    machines = db.scalars(select(Machine).where(Machine.is_active.is_(True)).order_by(Machine.sort_order)).all()
+    machines = db.scalars(select(Machine).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order)).all()
     days = (end_date - start_date).days + 1
     if days > 62:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Preview range limited to 62 days")

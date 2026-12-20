@@ -18,8 +18,22 @@ from app.models.job import (
     ToolJob,
 )
 from app.models.machine import Machine
-from app.scheduling.calculations import build_capacity_context, get_machine_monthly_summary, minutes_to_hours
-from app.scheduling.engine import _job_outstanding_setup_minutes, auto_schedule_batch, auto_schedule_job, rebalance_machine_schedule, upsert_daily_allocation
+from app.models.system import ApplicationSetting
+from app.scheduling.calculations import (
+    build_capacity_context,
+    get_machine_current_day_remaining_minutes,
+    get_machine_monthly_summary,
+    minutes_to_hours,
+)
+from app.scheduling.engine import (
+    _job_outstanding_setup_minutes,
+    _normalize_machine_queue_positions,
+    auto_schedule_batch,
+    auto_schedule_job,
+    rebalance_machine_schedule,
+    reconcile_overdue_schedules,
+    upsert_daily_allocation,
+)
 from app.schemas.planning import (
     AutoScheduleRequest,
     BatchAutoScheduleRequest,
@@ -27,6 +41,7 @@ from app.schemas.planning import (
     DailyAllocationUpsertRequest,
     QueueReorderRequest,
     RebalanceScheduleRequest,
+    ReconcileScheduleRequest,
     SegmentRescheduleRequest,
 )
 from app.services.audit_service import record_audit
@@ -48,20 +63,36 @@ def get_monthly_planning_matrix(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
+    tz = ZoneInfo(settings.COMPANY_TIMEZONE)
+    now_local = datetime.now(tz)
+    today_dt = now_local.date()
+
+    # Lazily reconcile if local calendar rolled past last_reconciled_local_date (e.g. Render wake)
+    rec_setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "last_reconciled_local_date"))
+    if not rec_setting or rec_setting.value != today_dt.isoformat():
+        reconcile_overdue_schedules(
+            db,
+            actor=current_user,
+            now_local=now_local,
+            account_elapsed_today=False,
+            trigger_reason="rollover_on_planning_view",
+            commit=True,
+        )
+
     num_days = calendar.monthrange(year, month)[1]
     dates = [date(year, month, d) for d in range(1, num_days + 1)]
 
     m_stmt = (
         select(Machine)
         .options(joinedload(Machine.category))
-        .where(Machine.is_active.is_(True))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
         .order_by(Machine.sort_order, Machine.machine_code)
     )
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).unique().all()
 
-    j_stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.status != "CANCELLED")
+    j_stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
     if status_filter:
         j_stmt = j_stmt.where(ToolJob.status == status_filter)
     if priority:
@@ -90,7 +121,6 @@ def get_monthly_planning_matrix(
             locked_cells.append(k)
 
     from sqlalchemy import func as sa_func
-    today_dt = datetime.now(ZoneInfo(settings.COMPANY_TIMEZONE)).date()
     job_ids = [j.id for j in jobs]
     future_alloc_map: Dict[int, int] = {}
     if job_ids:
@@ -105,6 +135,11 @@ def get_monthly_planning_matrix(
     cap_ctx = build_capacity_context(db, machines[0].company_id, dates[0], dates[-1], settings.COMPANY_TIMEZONE) if machines else None
     for m in machines:
         m_sum = get_machine_monthly_summary(db, m, year, month, settings.COMPANY_TIMEZONE, ctx=cap_ctx)
+        today_rem_mins = (
+            get_machine_current_day_remaining_minutes(db, m, now_local, settings.COMPANY_TIMEZONE, ctx=cap_ctx)
+            if dates[0] <= today_dt <= dates[-1]
+            else None
+        )
         for d_res in m_sum["daily"]:
             daily_machine_totals.append(
                 {
@@ -112,6 +147,11 @@ def get_monthly_planning_matrix(
                     "machine_id": m.id,
                     "machine_code": m.machine_code,
                     "available_hours": minutes_to_hours(d_res.available_minutes),
+                    "current_day_remaining_hours": (
+                        minutes_to_hours(today_rem_mins)
+                        if (d_res.target_date == today_dt and today_rem_mins is not None)
+                        else None
+                    ),
                     "planned_hours": minutes_to_hours(d_res.planned_minutes),
                     "actual_hours": minutes_to_hours(d_res.actual_minutes),
                     "balance_hours": minutes_to_hours(d_res.balance_minutes),
@@ -148,8 +188,11 @@ def get_monthly_planning_matrix(
                 "overrun_hours": minutes_to_hours(j.overrun_minutes),
                 "is_overrun": j.is_overrun,
                 "setup_hours": minutes_to_hours(j.setup_minutes),
-                "outstanding_setup_hours": minutes_to_hours(_job_outstanding_setup_minutes(db, j)),
-                "future_planned_hours": minutes_to_hours(future_alloc_map.get(j.id, 0)),
+                "outstanding_setup_hours": minutes_to_hours(out_setup := _job_outstanding_setup_minutes(db, j)),
+                "required_future_hours": minutes_to_hours(req_fut := (max(0, j.remaining_minutes) + out_setup if j.status not in ("COMPLETED", "CANCELLED") else 0)),
+                "future_planned_hours": minutes_to_hours(fut_mins := future_alloc_map.get(j.id, 0)),
+                "unallocated_hours": minutes_to_hours(unalloc := max(0, req_fut - fut_mins)),
+                "is_under_scheduled": req_fut > 0 and fut_mins < req_fut,
                 "status": j.status,
                 "priority": j.priority,
                 "is_urgent": j.is_urgent,
@@ -221,8 +264,8 @@ def reorder_machine_queue(
     db: Session = Depends(get_db),
 ):
     machine = db.get(Machine, payload.machine_id)
-    if not machine:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
+    if not machine or machine.deleted_at is not None or not machine.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found or inactive")
 
     existing = db.scalars(
         select(MachineJobQueue).where(MachineJobQueue.machine_id == payload.machine_id)
@@ -260,6 +303,7 @@ def reorder_machine_queue(
         entity_id=payload.machine_id,
         payload={"machine_id": payload.machine_id, "ordered_job_ids": payload.ordered_job_ids},
     )
+    _normalize_machine_queue_positions(db, payload.machine_id)
     db.commit()
     if payload.approve_reschedule:
         rebalance_machine_schedule(
@@ -286,7 +330,7 @@ def get_gantt_schedule(
     win_start = datetime.combine(start_date, datetime.min.time(), tzinfo=tz)
     win_end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=tz)
 
-    m_stmt = select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True)).order_by(Machine.sort_order, Machine.machine_code)
+    m_stmt = select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_code)
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).unique().all()
@@ -386,6 +430,9 @@ def reschedule_segment(
     duration = seg.end_at - seg.start_at
     new_end = payload.new_start_at + duration
     target_machine_id = payload.new_machine_id or seg.machine_id
+    target_machine = db.get(Machine, target_machine_id)
+    if not target_machine or target_machine.deleted_at is not None or not target_machine.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target machine not found or inactive")
 
     # Check overlap conflicts
     conflicts = db.scalars(
@@ -487,13 +534,18 @@ def api_rebalance_schedule(
                     actor=current_user,
                     anchor_date=payload.start_date,
                     include_locked=payload.include_locked,
+                    account_elapsed_today=payload.account_elapsed_today,
                     trigger_reason="manual_rebalance",
                     commit=True,
                 )
             ]
         }
 
-    machine_ids = db.scalars(select(Machine.id).where(Machine.is_active.is_(True)).order_by(Machine.sort_order)).all()
+    machine_ids = db.scalars(
+        select(Machine.id)
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .order_by(Machine.sort_order)
+    ).all()
     results = [
         rebalance_machine_schedule(
             db,
@@ -501,11 +553,29 @@ def api_rebalance_schedule(
             actor=current_user,
             anchor_date=payload.start_date,
             include_locked=payload.include_locked,
+            account_elapsed_today=payload.account_elapsed_today,
             trigger_reason="manual_rebalance",
             commit=True,
         )
         for mid in machine_ids
     ]
     return {"machines": results}
+
+
+@router.post("/reconcile")
+def api_reconcile_schedule(
+    payload: ReconcileScheduleRequest,
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    """Automatically carry forward unfinished work from prior dates while respecting shifts, capacity, and priority."""
+    return reconcile_overdue_schedules(
+        db,
+        actor=current_user,
+        machine_id=payload.machine_id,
+        account_elapsed_today=payload.account_elapsed_today,
+        trigger_reason="manual_reconciliation",
+        commit=True,
+    )
 
 

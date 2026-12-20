@@ -6,12 +6,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppLayout } from "../src/layouts/AppLayout";
 import { CapacityDashboardPage } from "../src/pages/CapacityDashboardPage";
 import { CapacityCalendarPage } from "../src/pages/CapacityCalendarPage";
+import { CapacityCheckerPage } from "../src/pages/CapacityCheckerPage";
 import { MachinesPage } from "../src/pages/MachinesPage";
 import { ProductionPlanningPage } from "../src/pages/ProductionPlanningPage";
 import { JobsPage } from "../src/pages/JobsPage";
 import { OperatorWorkspacePage } from "../src/pages/OperatorWorkspacePage";
+import { ReportsPage } from "../src/pages/ReportsPage";
 import { SettingsPage } from "../src/pages/SettingsPage";
-import { formatIstDateTime, formatIstTime } from "../src/utils/time";
+import { formatIstDateTime, formatIstTime, toIstDatetimeLocalValue } from "../src/utils/time";
 import * as apiModule from "../src/services/api";
 import { StatusBadge, PriorityBadge, ProgressBar } from "../src/components/ui/Badges";
 import { LiveTimer, formatHms } from "../src/components/ui/LiveTimer";
@@ -31,6 +33,7 @@ vi.mock("../src/services/api", () => ({
     if (
       path === "/machines" ||
       path.startsWith("/machines?") ||
+      path === "/machines/families" ||
       path === "/machines/categories" ||
       path === "/calendar/shifts" ||
       path.startsWith("/calendar/holidays") ||
@@ -206,7 +209,10 @@ describe("MachinaIQ UI components", () => {
               remaining_hours: 70,
               overrun_hours: 0,
               is_overrun: false,
-              future_planned_hours: 70,
+              required_future_hours: 70,
+              future_planned_hours: 68.5,
+              unallocated_hours: 1.5,
+              is_under_scheduled: true,
               status: "PAUSED",
               priority: "NORMAL",
               is_urgent: false,
@@ -279,8 +285,11 @@ describe("MachinaIQ UI components", () => {
     );
 
     expect(await screen.findByRole("button", { name: /Recalculate Schedule/i })).toBeInTheDocument();
+    expect(screen.getByText("Future Planned Hours")).toBeInTheDocument();
+    expect(screen.getByText("Unallocated Hours")).toBeInTheDocument();
+    expect(screen.getByText("68.5h")).toBeInTheDocument();
+    expect(screen.getByText("1.5h")).toBeInTheDocument();
     expect(screen.getAllByText("+16h over").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("70h")).toBeInTheDocument();
     expect(screen.getByTitle("Locked manual allocation")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Complete" })).toBeInTheDocument();
     spy.mockRestore();
@@ -506,6 +515,348 @@ describe("MachinaIQ UI components", () => {
     expect(await screen.findByRole("button", { name: /Start Urgent Job/i })).toBeInTheDocument();
     expect(screen.getByText(/Resume is locked until urgent job/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Resume Job/i })).toBeDisabled();
+    spy.mockRestore();
+  });
+
+  it("auto-suggests unique machine code and name when selecting existing family or adding new machine type", async () => {
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string) => {
+      if (path.startsWith("/machines/families")) {
+        return Promise.resolve([
+          {
+            id: 1,
+            name: "Okuma",
+            code_prefix: "OKUMA",
+            name_prefix: "Okuma",
+            next_sequence: 3,
+            suggested_code: "OKUMA-03",
+            suggested_name: "Okuma 3",
+            machines_count: 2,
+          },
+          {
+            id: 2,
+            name: "SNK",
+            code_prefix: "SNK",
+            name_prefix: "SNK",
+            next_sequence: 2,
+            suggested_code: "SNK-02",
+            suggested_name: "SNK 2",
+            machines_count: 1,
+          },
+        ]);
+      }
+      if (path.startsWith("/machines/categories")) {
+        return Promise.resolve([{ id: 1, code: "FINISH", name: "Finish machining", sort_order: 1 }]);
+      }
+      if (path.startsWith("/machines")) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <MachinesPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Add Machine/i }));
+    expect(await screen.findByLabelText(/Machine Type \/ Family/i)).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("OKUMA-03")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Mazak VCN-530C")).toHaveValue("Okuma 3");
+
+    fireEvent.change(screen.getByLabelText(/Machine Type \/ Family/i), { target: { value: "2" } });
+    expect(screen.getByPlaceholderText("e.g., CNC-01")).toHaveValue("SNK-02");
+    expect(screen.getByPlaceholderText("Mazak VCN-530C")).toHaveValue("SNK 2");
+
+    fireEvent.click(screen.getByRole("button", { name: /\+ New Machine Type/i }));
+    fireEvent.change(screen.getByLabelText("New machine type name"), { target: { value: "Haas VMC" } });
+    expect(screen.getByPlaceholderText("e.g., CNC-01")).toHaveValue("HAAS-VMC-01");
+    expect(screen.getByPlaceholderText("Mazak VCN-530C")).toHaveValue("Haas VMC 1");
+    spy.mockRestore();
+  });
+
+  it("renders CapacityCheckerPage with Job Order label, searchable category/machine dropdowns, and category-filtered reset", async () => {
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string, opts?: any) => {
+      if (path.startsWith("/machines/categories")) {
+        return Promise.resolve([
+          { id: 10, code: "VMC", name: "5-Axis VMC", sort_order: 1 },
+          { id: 20, code: "TURN", name: "Turning Lathe", sort_order: 2 },
+        ]);
+      }
+      if (path.startsWith("/machines")) {
+        return Promise.resolve([
+          {
+            id: 1,
+            machine_code: "VMC-01",
+            machine_name: "Okuma 1",
+            category_id: 10,
+            category_name: "5-Axis VMC",
+            daily_available_hours: 20,
+            operational_status: "IDLE",
+            is_active: true,
+            supported_operations: [],
+            sort_order: 1,
+          },
+          {
+            id: 2,
+            machine_code: "TURN-01",
+            machine_name: "Mazak Turn",
+            category_id: 20,
+            category_name: "Turning Lathe",
+            daily_available_hours: 16,
+            operational_status: "IDLE",
+            is_active: true,
+            supported_operations: [],
+            sort_order: 2,
+          },
+        ]);
+      }
+      if (path === "/capacity/checker/evaluate" && opts?.method === "POST") {
+        const body = JSON.parse(opts.body);
+        return Promise.resolve({
+          job_order: body.job_order,
+          tool_name: body.job_order,
+          total_required_hours: 24.5,
+          delivery_deadline: body.delivery_deadline,
+          compatible_machines_count: 1,
+          can_accept_within_deadline: true,
+          recommended_machine: {
+            machine_id: 1,
+            machine_code: "VMC-01",
+            machine_name: "Okuma 1",
+            estimated_completion_date: body.delivery_deadline,
+          },
+          candidates: [
+            {
+              machine_id: 1,
+              machine_code: "VMC-01",
+              machine_name: "Okuma 1",
+              category_name: "5-Axis VMC",
+              operational_status: "IDLE",
+              window_net_capacity_hours: 100,
+              window_allocated_hours: 20,
+              window_available_hours: 80,
+              capacity_shortage_hours: 0,
+              earliest_slot_date: body.earliest_start_date,
+              estimated_completion_date: body.delivery_deadline,
+              current_utilization_pct: 20,
+              projected_utilization_pct: 44.5,
+              can_meet_deadline: true,
+              is_recommended: true,
+              unavailability_reasons: [],
+              proposed_allocations: [],
+            },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <CapacityCheckerPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByLabelText(/Job Order \*/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Tool Name/i)).not.toBeInTheDocument();
+
+    // Open Available Machines dropdown and verify both machines appear initially
+    fireEvent.click(await screen.findByRole("button", { name: "Available Machines" }));
+    expect(await screen.findByText(/VMC-01 — Okuma 1/i)).toBeInTheDocument();
+    expect(screen.getByText(/TURN-01 — Mazak Turn/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/TURN-01 — Mazak Turn/i));
+
+    // Change Required Specifications (Category) to 5-Axis VMC -> invalid TURN-01 auto-resets to All Eligible Machines
+    fireEvent.click(screen.getByRole("button", { name: "Required Specifications" }));
+    fireEvent.click(await screen.findByText("5-Axis VMC"));
+    expect(screen.getByRole("button", { name: "Available Machines" })).toHaveTextContent("All Eligible Machines");
+
+    // Select VMC-01 and evaluate
+    fireEvent.click(screen.getByRole("button", { name: "Available Machines" }));
+    expect(screen.queryByText(/TURN-01 — Mazak Turn/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText(/VMC-01 — Okuma 1/i));
+
+    fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-2026-999" } });
+    fireEvent.click(screen.getByRole("button", { name: /Check Capacity & Feasibility/i }));
+
+    expect(await screen.findByText(/JO-2026-999/i)).toBeInTheDocument();
+    expect(screen.getByText(/Planned Load:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Remaining Cap:/i)).toBeInTheDocument();
+    spy.mockRestore();
+  });
+
+  it("opens delete confirmation dialogs across MachinesPage, JobsPage, and ReportsPage", async () => {
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string, opts?: any) => {
+      if (opts?.method === "DELETE") {
+        return Promise.resolve({ deleted: true, mode: "deleted", machine_code: "M1", job_number: "J-1", file_name: "r.xlsx" });
+      }
+      if (path.startsWith("/machines/categories")) return Promise.resolve([{ id: 1, code: "FIN", name: "Finish", sort_order: 1 }]);
+      if (path.startsWith("/machines/families")) return Promise.resolve([{ id: 1, name: "Okuma", code_prefix: "OKUMA", name_prefix: "Okuma", next_sequence: 2, suggested_code: "OKUMA-02", suggested_name: "Okuma 2", machines_count: 1 }]);
+      if (path.startsWith("/machines")) {
+        return Promise.resolve([
+          { id: 1, machine_code: "M1", machine_name: "Okuma 1", category_id: 1, category_name: "Finish", daily_available_hours: 20, operational_status: "IDLE", is_active: true, supported_operations: [], sort_order: 1 },
+        ]);
+      }
+      if (path.startsWith("/jobs")) {
+        return Promise.resolve({
+          total: 1,
+          items: [
+            { id: 7, job_number: "J-1", serial_number: "1", tool_name: "Die", operation_type: "Milling", required_hours: 10, completed_hours: 0, remaining_hours: 10, setup_hours: 0, progress_pct: 0, is_overrun: false, overrun_hours: 0, assigned_machine_id: 1, assigned_machine_code: "M1", compatible_machine_ids: [1], priority: "NORMAL", status: "PENDING", awaiting_resume: false, is_urgent: false, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" },
+          ],
+        });
+      }
+      if (path.startsWith("/reports/history")) {
+        return Promise.resolve([{ id: 9, report_format: "XLSX", data_revision: 1, generation_trigger: "manual", file_size_bytes: 2048, status: "COMPLETED", generated_at: "2026-12-01T00:00:00Z" }]);
+      }
+      if (path.startsWith("/reports/status")) return Promise.resolve({ queue_status: "IDLE", latest_reports: {} });
+      if (path.startsWith("/analytics/reports")) return Promise.resolve({ rows: [] });
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount: unmountMachines } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><MachinesPage /></MemoryRouter>
+      </QueryClientProvider>
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Delete machine M1/i }));
+    expect(await screen.findByText(/Target: M1 — Okuma 1/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Delete/i }));
+    expect(await screen.findByText(/Machine M1 deleted/i)).toBeInTheDocument();
+    unmountMachines();
+
+    const { unmount: unmountJobs } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><JobsPage /></MemoryRouter>
+      </QueryClientProvider>
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Delete job J-1/i }));
+    expect(await screen.findByText(/Target: J-1 — Die/i)).toBeInTheDocument();
+    unmountJobs();
+
+    const { unmount: unmountReports } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><ReportsPage planningYear={2026} planningMonth={12} /></MemoryRouter>
+      </QueryClientProvider>
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Delete report XLSX v1/i }));
+    expect(await screen.findByText(/Target: XLSX \(Rev v1\)/i)).toBeInTheDocument();
+    unmountReports();
+
+    spy.mockRestore();
+  });
+
+  it("formats datetime-local strings strictly in IST and requires late confirmation in CapacityCheckerPage", async () => {
+    expect(toIstDatetimeLocalValue("2026-12-22T04:30:00Z")).toBe("2026-12-22T10:00");
+
+    let acceptedPayload: any = null;
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string, opts?: any) => {
+      if (path.startsWith("/machines/categories")) {
+        return Promise.resolve([{ id: 1, code: "FIN", name: "Finish Machining", sort_order: 1 }]);
+      }
+      if (path.startsWith("/machines")) {
+        return Promise.resolve([
+          { id: 1, machine_code: "OKUMA-01", machine_name: "Okuma 1", category_id: 1, category_name: "Finish Machining", daily_available_hours: 22, operational_status: "IDLE", is_active: true, supported_operations: [], sort_order: 1 },
+        ]);
+      }
+      if (path === "/capacity/checker/evaluate") {
+        return Promise.resolve({
+          job_order: "JO-TEST-001",
+          tool_name: "JO-TEST-001",
+          required_hours: 100,
+          setup_hours: 0.5,
+          total_required_hours: 100.5,
+          earliest_start_date: "2026-12-21",
+          delivery_deadline: "2026-12-27",
+          compatible_machines_count: 1,
+          can_accept_within_deadline: false,
+          recommended_machine: null,
+          best_available_machine: {
+            machine_id: 1,
+            machine_code: "OKUMA-01",
+            machine_name: "Okuma 1",
+            category_name: "Finish Machining",
+            operational_status: "IDLE",
+            window_net_capacity_hours: 128,
+            window_allocated_hours: 85,
+            window_available_hours: 43,
+            capacity_shortage_hours: 57.5,
+            can_meet_deadline: false,
+            deadline_status: "DEADLINE_MISSED",
+            expected_delay_days: 3,
+            earliest_slot_date: "2026-12-21",
+            estimated_completion_date: "2026-12-30",
+            current_utilization_pct: 66.4,
+            projected_utilization_pct: 100,
+            unavailability_reasons: ["Insufficient remaining capacity (57.5h shortfall)"],
+            proposed_allocations: [{ date: "2026-12-30", hours: 10.5, day_remaining_after_hours: 0 }],
+            is_recommended: false,
+            is_best_available_late: true,
+          },
+          candidates: [
+            {
+              machine_id: 1,
+              machine_code: "OKUMA-01",
+              machine_name: "Okuma 1",
+              category_name: "Finish Machining",
+              operational_status: "IDLE",
+              window_net_capacity_hours: 128,
+              window_allocated_hours: 85,
+              window_available_hours: 43,
+              capacity_shortage_hours: 57.5,
+              can_meet_deadline: false,
+              deadline_status: "DEADLINE_MISSED",
+              expected_delay_days: 3,
+              earliest_slot_date: "2026-12-21",
+              estimated_completion_date: "2026-12-30",
+              current_utilization_pct: 66.4,
+              projected_utilization_pct: 100,
+              unavailability_reasons: ["Insufficient remaining capacity (57.5h shortfall)"],
+              proposed_allocations: [{ date: "2026-12-30", hours: 10.5, day_remaining_after_hours: 0 }],
+              is_recommended: false,
+              is_best_available_late: true,
+            },
+          ],
+        });
+      }
+      if (path === "/capacity/checker/accept") {
+        acceptedPayload = JSON.parse(opts.body);
+        return Promise.resolve({ job_id: 11, job_number: "JOB-011", machine_code: "OKUMA-01", allocations_created: 1 });
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><CapacityCheckerPage /></MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-TEST-001" } });
+    fireEvent.click(screen.getByRole("button", { name: /Check Capacity & Feasibility/i }));
+
+    expect(await screen.findByText(/Best Available — Deadline Not Met/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^Recommended$/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/\+3d/i)).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole("button", { name: /Confirm & Schedule on OKUMA-01/i });
+    expect(confirmBtn).toBeDisabled();
+
+    const ackCheckbox = screen.getByRole("checkbox");
+    fireEvent.click(ackCheckbox);
+    expect(confirmBtn).toBeEnabled();
+
+    fireEvent.click(confirmBtn);
+    expect(await screen.findByText(/Confirmed and scheduled Job Order 'JO-TEST-001'/i)).toBeInTheDocument();
+    expect(acceptedPayload?.confirm_late_delivery).toBe(true);
     spy.mockRestore();
   });
 });

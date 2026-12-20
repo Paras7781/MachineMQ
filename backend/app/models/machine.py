@@ -1,5 +1,6 @@
+from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -16,8 +17,27 @@ class MachineCategory(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
     machines: Mapped[List["Machine"]] = relationship(back_populates="category")
+
+
+class MachineFamily(Base, TimestampMixin):
+    __tablename__ = "machine_families"
+    __table_args__ = (
+        UniqueConstraint("company_id", "code_prefix", name="uq_machine_family_prefix"),
+        UniqueConstraint("company_id", "name", name="uq_machine_family_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    code_prefix: Mapped[str] = mapped_column(String(24), nullable=False)
+    name_prefix: Mapped[str] = mapped_column(String(120), nullable=False)
+    next_sequence: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    machines: Mapped[List["Machine"]] = relationship(back_populates="family")
 
 
 class Machine(Base, TimestampMixin):
@@ -27,6 +47,9 @@ class Machine(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False, index=True)
     category_id: Mapped[int] = mapped_column(ForeignKey("machine_categories.id"), nullable=False, index=True)
+    machine_family_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("machine_families.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     machine_code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     machine_name: Mapped[str] = mapped_column(String(150), nullable=False)
     manufacturer: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
@@ -40,8 +63,10 @@ class Machine(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
     category: Mapped["MachineCategory"] = relationship(back_populates="machines")
+    family: Mapped[Optional["MachineFamily"]] = relationship(back_populates="machines")
     capabilities: Mapped[List["MachineCapability"]] = relationship(
         back_populates="machine", cascade="all, delete-orphan"
     )

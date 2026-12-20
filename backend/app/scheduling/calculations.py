@@ -332,7 +332,6 @@ def get_machine_daily_capacity_breakdown(
     # 3. Planned maintenance & breakdown (interval union prevents overlap double-counting)
     dt_total, maint_mins, bd_mins = _downtime_breakdown_for_day(db, machine.id, target_date, tz_name, ctx=ctx)
 
-    # If day is already a full holiday, downtime inside the holiday does not double-reduce capacity
     if is_holiday and holiday_unavailable >= gross_minutes:
         effective_unavailable = gross_minutes
         dt_mins_eff = 0
@@ -361,6 +360,93 @@ def get_machine_daily_capacity_breakdown(
         "is_working_day": is_working_day,
         "holiday_name": holiday_name,
     }
+
+
+def get_machine_current_day_remaining_minutes(
+    db: Session,
+    machine: Machine,
+    now_local: datetime,
+    tz_name: str = "Asia/Kolkata",
+    ctx: Optional[CapacityContext] = None,
+) -> int:
+    """
+    Compute remaining usable machining capacity for now_local.date(), accounting for:
+    - configured shift windows & overnight shift continuation
+    - elapsed shift/day hours prior to now_local
+    - breaks, holidays, exceptions, maintenance, and breakdowns
+    """
+    tz = ZoneInfo(tz_name)
+    local_dt = now_local.astimezone(tz) if now_local.tzinfo else now_local.replace(tzinfo=tz)
+    target_date = local_dt.date()
+    info = get_machine_daily_capacity_breakdown(db, machine, target_date, tz_name, ctx=ctx)
+    net_minutes = int(info["net_minutes"])
+    if net_minutes <= 0:
+        return 0
+
+    weekday = target_date.weekday()
+    prev_date = target_date - timedelta(days=1)
+    prev_weekday = prev_date.weekday()
+
+    if ctx is not None:
+        today_assignments = ctx.assignments_by_machine_weekday.get((machine.id, weekday), [])
+        prev_assignments = ctx.assignments_by_machine_weekday.get((machine.id, prev_weekday), [])
+    else:
+        today_assignments = db.scalars(
+            select(MachineShiftAssignment).where(
+                MachineShiftAssignment.machine_id == machine.id,
+                MachineShiftAssignment.day_of_week == weekday,
+            )
+        ).all()
+        prev_assignments = db.scalars(
+            select(MachineShiftAssignment).where(
+                MachineShiftAssignment.machine_id == machine.id,
+                MachineShiftAssignment.day_of_week == prev_weekday,
+            )
+        ).all()
+
+    active_today = [a for a in today_assignments if a.is_working]
+    has_any_shift = bool(active_today)
+    if not has_any_shift:
+        # Unshifted shop day: remaining time until local midnight capped by net_minutes
+        day_end = datetime.combine(target_date + timedelta(days=1), time.min, tzinfo=tz)
+        mins_left_in_day = max(0, int((day_end - local_dt).total_seconds() // 60))
+        return min(net_minutes, mins_left_in_day)
+
+    remaining_shift_mins = 0
+    for a in active_today:
+        shift = ctx.shifts_by_id.get(a.shift_id) if ctx is not None else db.get(Shift, a.shift_id)
+        if not shift or not shift.is_active:
+            continue
+        sh_start = datetime.combine(target_date, shift.start_time, tzinfo=tz)
+        sh_end = datetime.combine(
+            target_date + timedelta(days=1) if shift.is_overnight else target_date,
+            shift.end_time,
+            tzinfo=tz,
+        )
+        total_span_mins = max(1, int((sh_end - sh_start).total_seconds() // 60))
+        if local_dt >= sh_end:
+            continue
+        eff_start = max(local_dt, sh_start)
+        rem_span_mins = max(0, int((sh_end - eff_start).total_seconds() // 60))
+        net_ratio = shift.net_capacity_minutes / total_span_mins
+        remaining_shift_mins += int(round(rem_span_mins * net_ratio))
+
+    # Also account for yesterday's overnight shift tail continuing into early hours of today
+    for pa in prev_assignments:
+        if not pa.is_working:
+            continue
+        shift = ctx.shifts_by_id.get(pa.shift_id) if ctx is not None else db.get(Shift, pa.shift_id)
+        if not shift or not shift.is_active or not shift.is_overnight:
+            continue
+        tail_end = datetime.combine(target_date, shift.end_time, tzinfo=tz)
+        sh_start_yday = datetime.combine(prev_date, shift.start_time, tzinfo=tz)
+        total_span_mins = max(1, int((tail_end - sh_start_yday).total_seconds() // 60))
+        if local_dt < tail_end:
+            rem_tail = max(0, int((tail_end - local_dt).total_seconds() // 60))
+            net_ratio = shift.net_capacity_minutes / total_span_mins
+            remaining_shift_mins += int(round(rem_tail * net_ratio))
+
+    return min(net_minutes, max(0, remaining_shift_mins))
 
 
 def get_machine_daily_capacity_info(

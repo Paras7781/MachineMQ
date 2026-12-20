@@ -39,3 +39,23 @@ export function formatIstTime(iso?: string | null): string {
     }) + " IST"
   );
 }
+
+export function toIstDatetimeLocalValue(iso?: string | null): string {
+  const d = parseServerTimestamp(iso);
+  if (!d) return iso ? String(iso).slice(0, 16) : "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: COMPANY_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const byType: Record<string, string> = {};
+  for (const p of parts) {
+    byType[p.type] = p.value;
+  }
+  const hour = byType.hour === "24" ? "00" : byType.hour || "00";
+  return `${byType.year}-${byType.month}-${byType.day}T${hour}:${byType.minute || "00"}`;
+}

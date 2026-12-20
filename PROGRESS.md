@@ -1,28 +1,28 @@
 # MachinaIQ Development Progress
 
 ## Current Status
-- **Active Phase**: Comprehensive Audit Fixes, Live Render Verification & QA Reconciliation Complete (`https://machinemq.onrender.com` running `e291463`)
-- **Reference Workbook Status**: `reference/Master schedule for machine shop 20261118.xlsx` is preserved read-only (`SHA-256: CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`) as reference architecture only; application runs standalone without sample data or workbook dependency.
+- **Active Phase**: **Final Master Audit & Client Handover Package Complete** on `feat/client-requirements-upgrade` (**GO** — all pre-deployment technical gates passed; awaiting explicit owner approval to run the staged `cutover_decoy` → `production` deployment sequence; `main` untouched at `5bd6edc`)
+- **Reference Workbook Status**: Neither confidential client workbook is committed; anonymized synthetic test fixture committed at `backend/tests/fixtures/synthetic_client_schedule.xlsx`.
 
 ## Completed Phases
-- [x] Phase 1 — Analysis and architecture
-- [x] Phase 2 — Backend foundation
-- [x] Phase 3 — Master data & Capacity engine
-- [x] Phase 4 — Automatic & manual scheduling engine (`auto_schedule_job`, `auto_schedule_batch`, cross-month setup, urgent rebalance)
-- [x] Phase 5 — Unified 17-page shared frontend (`MachinaIQ`)
+- [x] Phase 1 — Analysis and architecture (incl. client `Master_Schedule_2026_12.xlsx` inspection)
+- [x] Phase 2 — Backend foundation & Machine Families / auto-generated codes (`a2fc60f`)
+- [x] Phase 3 — Master data, Capacity engine, Urgent auto-resume & carry-forward rollover (`59c2e59`)
+- [x] Phase 4 — Automatic & manual scheduling engine + Client 9-column Excel/CSV codec & templates (`dc2591e`)
+- [x] Phase 5 — Unified 17-page shared frontend, Two-Way Sync API, `MachinaIQ_Sync.exe` & optional workspace passcode (`961ad22`)
 - [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + concurrent lock + UUID temp files)
 - [x] Phase 7 — Analytics, Capacity Checker, and SSE live synchronization
-- [x] Phase 8 — Automated suites (`47/47` backend Pytest, `11/11` frontend Vitest, E2E `46s`) & live Render + Neon verification (`335/363` applicable verified, `0` failures)
-- [x] Phase 9 — Render Free Docker + Neon PostgreSQL staging deployment
+- [x] Phase 8 — Client Feedback Improvements, Full Audit & Two-Way `.xlsx`/`.csv` Sync + Zero-Window `WORKSPACE_PASSCODE` Bootstrap (`70/70` backend Pytest, `15/15` frontend Vitest, Vite build `12.50s`, Core Playwright E2E `1m6s`, PG `18.7` startup passcode bootstrap & 3-restart persistence PASS, `MachinaIQ_Sync.exe` `18,263,308 bytes` SHA-256 `8899E87D...`)
+- [x] Phase 9 — Neon `migration-test-20261220` (`g7c3d4e5f601` x2 + `8/8` PG suite PASS), Live Production Backup (`1,262,573 B` + `backup-prod-cutover-20261220` `EXACT MATCH`), and Client Handover Package ([CLIENT_USER_MANUAL_AND_HANDOVER.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/CLIENT_USER_MANUAL_AND_HANDOVER.md), `401/404` applicable matrix `99.26%`, `0` failures, `3` cutover/client-PC blocked)
 
-## Verified Live Production Evidence
-- Live URL: `https://machinemq.onrender.com` (`e291463`; `/api/health` 200, `/api/ready` 200 `database: connected`)
-- Latest QA & Handover Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md) and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
+## Verified Live & Feature Branch Evidence
+- Live URL (`main`): `https://machinemq.onrender.com` (`5bd6edc`; `/api/health` 200, `/api/ready` 200 `database: connected`)
+- Upgrade Branch: `feat/client-requirements-upgrade`, Desktop EXE: `sync_client/dist/MachinaIQ_Sync.exe` (`18,263,308 bytes`, SHA-256 `8899E87D1E00C7AD757EBE74A3767AA6A728B97576FAF1226A5CDD0BA81DB1A3`), Client Handover: [docs/CLIENT_USER_MANUAL_AND_HANDOVER.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/CLIENT_USER_MANUAL_AND_HANDOVER.md), Non-Destructive Smoke Script: [scripts/live_cutover_verify.py](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/scripts/live_cutover_verify.py)
+- Latest QA & Verification Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md), [testing_reports/DATABASE_VERIFICATION_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/DATABASE_VERIFICATION_REPORT.md), [testing_reports/PRODUCTION_READINESS_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/PRODUCTION_READINESS_REPORT.md), [testing_reports/BUG_FIX_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/BUG_FIX_REPORT.md), and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
 
-## Remaining Owner Actions Before Full Confidential Production Cutover
-1. Run `pg_dump` backup + isolated Neon test-branch `pg_restore` drill (Section 3 of `FINAL_QA_REPORT.md`).
-2. Run transactional Neon cleanup SQL after backup and verify empty state live (Section 4 & 5 of `FINAL_QA_REPORT.md`).
-3. Put company-wide access protection (Cloudflare Zero Trust Access / Render IP allowlist / proxy Basic Auth) in front of `https://machinemq.onrender.com` before uploading confidential schedules.
+## Remaining Owner Actions for Live Cutover
+1. Execute the staged fail-closed cutover procedure in [docs/PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/PRODUCTION_DEPLOYMENT_AND_ROLLBACK_PLAN.md) (`Auto-Deploy: Off`, **Suspend**, backup check, least-privilege `cutover_decoy`, `WORKSPACE_PASSCODE`, explicit `main` merge + `g7c3d4e5f601` migration, switch to `production`).
+2. Run [scripts/live_cutover_verify.py](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/scripts/live_cutover_verify.py) and test `MachinaIQ_Sync.exe` on the client's standalone Windows PC.
 
 ## Phase 1 — Inspect and Recover (2026-12-06)
 - [x] Inspected the master implementation prompt and existing project structure.

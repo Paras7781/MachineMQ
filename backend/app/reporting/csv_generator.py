@@ -89,7 +89,7 @@ def generate_monthly_planning_csv(
         db.scalars(
             select(Machine)
             .options(joinedload(Machine.category))
-            .where(Machine.is_active.is_(True))
+            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
             .order_by(Machine.sort_order, Machine.machine_code)
         )
         .unique()
@@ -100,7 +100,7 @@ def generate_monthly_planning_csv(
         db.scalars(
             select(ToolJob)
             .options(joinedload(ToolJob.assigned_machine))
-            .where(ToolJob.status != "CANCELLED")
+            .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
             .order_by(ToolJob.is_urgent.desc(), ToolJob.id)
         )
         .unique()
@@ -259,7 +259,7 @@ def generate_utilization_csv(
         db.scalars(
             select(Machine)
             .options(joinedload(Machine.category))
-            .where(Machine.is_active.is_(True))
+            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
             .order_by(Machine.sort_order, Machine.machine_code)
         )
         .unique()

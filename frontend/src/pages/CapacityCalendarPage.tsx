@@ -4,6 +4,7 @@ import { AlertTriangle, Calendar, CheckCircle, Pencil, Plus, Trash2 } from "luci
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 import { Modal } from "../components/ui/Modal";
+import { toIstDatetimeLocalValue } from "../utils/time";
 import type { Machine } from "../types";
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -88,11 +89,7 @@ function computeShiftTiming(start: string, end: string, isOvernight: boolean, br
 }
 
 function toDatetimeLocalValue(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return toIstDatetimeLocalValue(iso);
 }
 
 export function CapacityCalendarPage({ planningYear }: { planningYear: number }) {

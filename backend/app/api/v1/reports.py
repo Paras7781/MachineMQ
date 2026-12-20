@@ -12,9 +12,14 @@ from app.core.database import get_db
 from app.core.security import WorkspaceActor, get_workspace_actor
 from app.importing.excel_importer import preview_or_import_excel
 from app.models.reporting import GeneratedReport, ImportBatch, ImportError, ReportGenerationJob
+from app.reporting.client_schedule_codec import (
+    generate_client_schedule_csv,
+    generate_client_schedule_excel,
+)
 from app.reporting.report_runner import run_report_generation
 from app.schemas.reporting import GenerateReportRequest
 from app.services.audit_service import record_audit
+from app.services.realtime_service import emit_realtime_event
 
 router = APIRouter(tags=["Reports & Excel Import"])
 
@@ -93,7 +98,7 @@ def get_report_generation_status(
         .order_by(ReportGenerationJob.id.desc())
     )
     latest_reports = {}
-    for fmt in ("XLSX", "CSV_PLANNING", "CSV_UTILIZATION", "CSV_NORMALIZED"):
+    for fmt in ("XLSX", "CSV_PLANNING", "CSV_UTILIZATION", "CSV_NORMALIZED", "CLIENT_XLSX", "CLIENT_CSV"):
         rec = db.scalar(
             select(GeneratedReport)
             .where(
@@ -196,7 +201,7 @@ def download_latest_report(
         )
     media_type = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        if report_format == "XLSX"
+        if report_format in ("XLSX", "CLIENT_XLSX")
         else "text/csv; charset=utf-8"
     )
     if rec:
@@ -277,7 +282,7 @@ def download_report_by_id(
         path = Path(rec.file_path)
     media_type = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        if rec.report_format == "XLSX"
+        if rec.report_format in ("XLSX", "CLIENT_XLSX")
         else "text/csv; charset=utf-8"
     )
     if path.exists():
@@ -289,6 +294,85 @@ def download_report_by_id(
             headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
         )
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file missing")
+
+
+@router.delete("/reports/{report_id}")
+def delete_generated_report(
+    report_id: int,
+    reason: Optional[str] = Query(None),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    rec = db.get(GeneratedReport, report_id)
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report record not found")
+
+    file_name = Path(rec.file_path).name
+    fmt = rec.report_format
+    yr = rec.planning_year
+    mo = rec.planning_month
+    hist_path = Path(rec.history_path) if rec.history_path else None
+
+    db.delete(rec)
+    db.flush()
+
+    if hist_path and hist_path.exists():
+        # Only unlink historical snapshot file if no other report row points to it
+        still_used = db.scalar(select(GeneratedReport.id).where(GeneratedReport.history_path == str(hist_path)))
+        if not still_used:
+            try:
+                hist_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    record_audit(
+        db,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        action="REPORT_DELETE",
+        entity_type="generated_report",
+        entity_id=report_id,
+        previous_values={"file_name": file_name, "format": fmt, "year": yr, "month": mo},
+        reason=reason,
+    )
+    emit_realtime_event(
+        db,
+        event_type="report.deleted",
+        entity_type="generated_report",
+        entity_id=report_id,
+        payload={"report_id": report_id, "file_name": file_name},
+    )
+    db.commit()
+    return {"id": report_id, "deleted": True, "file_name": file_name}
+
+
+@router.get("/reports/templates/client-schedule")
+def download_client_schedule_template(
+    format: str = Query("xlsx"),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    """Download blank 9-column client schedule template with live active machine/status dropdowns."""
+    import tempfile
+
+    fmt = format.strip().lower()
+    if fmt not in ("xlsx", "csv"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Format must be xlsx or csv")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_path = Path(tmpdir) / f"Client_Schedule_Template.{fmt}"
+        if fmt == "xlsx":
+            generate_client_schedule_excel(db, output_path=out_path, blank_template=True)
+            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        else:
+            generate_client_schedule_csv(db, output_path=out_path, blank_template=True)
+            media_type = "text/csv; charset=utf-8"
+        raw = out_path.read_bytes()
+    return Response(
+        content=raw,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="Master_Schedule_Client_Template.{fmt}"'},
+    )
 
 
 @router.post("/imports/preview")

@@ -11,6 +11,8 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
+    inspect as sa_inspect,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -33,12 +35,16 @@ class ToolJob(Base, TimestampMixin):
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False, index=True)
     job_number: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     serial_number: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    job_order_no: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    item_no: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     tool_name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     tool_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     customer_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     project_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     operation_type: Mapped[str] = mapped_column(String(100), default="General machining", nullable=False)
+    sync_revision: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     required_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     completed_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -62,6 +68,7 @@ class ToolJob(Base, TimestampMixin):
     is_urgent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
     assigned_machine = relationship("Machine", foreign_keys=[assigned_machine_id])
     assigned_operator = relationship("User", foreign_keys=[assigned_operator_id])
@@ -248,4 +255,24 @@ class JobProgressEntry(Base):
     work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+_SYNC_TRACKED_JOB_FIELDS = (
+    "job_order_no",
+    "item_no",
+    "tool_name",
+    "required_minutes",
+    "completed_minutes",
+    "status",
+    "assigned_machine_id",
+)
+
+
+@event.listens_for(ToolJob, "before_update")
+def _auto_bump_job_sync_revision(_mapper, _connection, target: ToolJob) -> None:
+    insp = sa_inspect(target)
+    if insp.attrs.sync_revision.history.has_changes():
+        return
+    if any(getattr(insp.attrs, field).history.has_changes() for field in _SYNC_TRACKED_JOB_FIELDS):
+        target.sync_revision = int(target.sync_revision or 1) + 1
 

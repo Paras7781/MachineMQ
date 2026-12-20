@@ -1,5 +1,6 @@
 """Mandatory Final Acceptance Verification Tests A-F and 3-Machine Urgent Scenario (X, Y, Z)."""
 import csv
+from datetime import datetime
 from io import BytesIO
 from zoneinfo import ZoneInfo
 
@@ -71,7 +72,10 @@ def test_mandatory_capacity_tests_a_to_f(client):
 
     dash_a = client.get("/api/v1/capacity/dashboard?period=monthly&year=2026&month=11", headers=planner_h).json()
     sa = dash_a["summary"]
-    assert sa["total_daily_capacity_hours"] == 60.0  # 22 + 20 + 18
+    daily_mon = client.get("/api/v1/capacity/dashboard?period=daily&start_date=2026-11-02", headers=planner_h).json()
+    assert daily_mon["summary"]["net_available_capacity_hours"] == 60.0  # 22 + 20 + 18 on working day
+    ist_today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    assert sa["total_daily_capacity_hours"] == (0.0 if ist_today.weekday() == 6 else 60.0)
     assert sa["total_monthly_capacity_hours"] == 1500.0  # 25 * 60
     by_code = {r["machine_code"]: r for r in dash_a["machine_capacity_rows"]}
     assert by_code["X"]["net_capacity_hours"] == 550.0

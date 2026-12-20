@@ -4,12 +4,12 @@ from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
-from app.core.database import get_db
+from app.core.database import apply_row_lock, get_db
 from app.core.security import WorkspaceActor, get_workspace_actor
 from app.models.job import (
     DailyMachineAllocation,
@@ -23,6 +23,7 @@ from app.scheduling.calculations import (
     build_capacity_context,
     compute_balance_minutes,
     compute_utilization_pct,
+    get_machine_day_summary,
     get_machine_period_summary,
     hours_to_minutes,
     minutes_to_hours,
@@ -37,15 +38,26 @@ router = APIRouter(prefix="/capacity", tags=["Capacity Planning First"])
 
 
 class CapacityCheckRequest(BaseModel):
-    tool_name: str = Field(..., min_length=1, max_length=200)
+    job_order: Optional[str] = Field(None, max_length=200)
+    tool_name: Optional[str] = Field(None, max_length=200)
     required_hours: float = Field(..., gt=0)
     setup_hours: float = Field(0.0, ge=0)
     required_specifications: Optional[str] = None
     category_id: Optional[int] = None
+    selected_machine_id: Optional[int] = None
     compatible_machine_ids: List[int] = Field(default_factory=list)
     earliest_start_date: date
     delivery_deadline: date
     priority: str = "NORMAL"
+
+    @model_validator(mode="after")
+    def sync_job_order_and_tool_name(self) -> "CapacityCheckRequest":
+        val = (self.job_order or self.tool_name or "").strip()
+        if not val:
+            raise ValueError("Job Order is required")
+        self.job_order = val
+        self.tool_name = val
+        return self
 
 
 class ProposedAllocationItem(BaseModel):
@@ -55,8 +67,9 @@ class ProposedAllocationItem(BaseModel):
 
 class AcceptCheckedJobRequest(BaseModel):
     job_number: Optional[str] = None
+    job_order: Optional[str] = Field(None, max_length=200)
     serial_number: Optional[str] = None
-    tool_name: str = Field(..., min_length=1, max_length=200)
+    tool_name: Optional[str] = Field(None, max_length=200)
     operation_type: str = "General machining"
     required_hours: float = Field(..., gt=0)
     setup_hours: float = Field(0.0, ge=0)
@@ -67,6 +80,16 @@ class AcceptCheckedJobRequest(BaseModel):
     allocations: List[ProposedAllocationItem] = Field(default_factory=list)
     allow_overload: bool = False
     overload_reason: Optional[str] = None
+    confirm_late_delivery: bool = False
+
+    @model_validator(mode="after")
+    def sync_accept_job_order(self) -> "AcceptCheckedJobRequest":
+        val = (self.job_order or self.tool_name or "").strip()
+        if not val:
+            raise ValueError("Job Order is required")
+        self.job_order = val
+        self.tool_name = val
+        return self
 
 
 def _resolve_period_dates(
@@ -123,7 +146,7 @@ def get_capacity_dashboard(
         db.scalars(
             select(Machine)
             .options(joinedload(Machine.category), joinedload(Machine.capabilities))
-            .where(Machine.is_active.is_(True))
+            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
             .order_by(Machine.sort_order, Machine.machine_code)
         )
         .unique()
@@ -134,7 +157,7 @@ def get_capacity_dashboard(
         db.scalars(
             select(ToolJob)
             .options(joinedload(ToolJob.assigned_machine))
-            .where(ToolJob.status != "CANCELLED")
+            .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
         )
         .unique()
         .all()
@@ -330,7 +353,7 @@ def get_machine_wise_capacity(
     m_stmt = (
         select(Machine)
         .options(joinedload(Machine.category))
-        .where(Machine.is_active.is_(True))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
         .order_by(Machine.sort_order, Machine.machine_code)
     )
     if machine_id is not None:
@@ -404,11 +427,13 @@ def evaluate_capacity_for_new_job(
         )
     return evaluate_new_job_capacity(
         db,
+        job_order=payload.job_order,
         tool_name=payload.tool_name,
         required_hours=payload.required_hours,
         setup_hours=payload.setup_hours,
         required_specifications=payload.required_specifications,
         category_id=payload.category_id,
+        selected_machine_id=payload.selected_machine_id,
         compatible_machine_ids=payload.compatible_machine_ids or None,
         earliest_start_date=payload.earliest_start_date,
         delivery_deadline=payload.delivery_deadline,
@@ -422,15 +447,59 @@ def accept_and_schedule_checked_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    machine = db.get(Machine, payload.machine_id)
+    machine = db.scalar(
+        apply_row_lock(
+            select(Machine).where(
+                Machine.id == payload.machine_id,
+                Machine.deleted_at.is_(None),
+            ),
+            db,
+        )
+    )
     if not machine or not machine.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected machine not found or inactive")
 
-    tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
+    tz_name = get_settings().COMPANY_TIMEZONE
+    tz = ZoneInfo(tz_name)
     now_dt = datetime.now(tz)
-    gen_num = payload.job_number or f"JOB-{now_dt.strftime('%Y%m%d%H%M%S')}"
-    if db.scalar(select(ToolJob).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
+    order_label = (payload.job_order or payload.tool_name or "").strip()
+    gen_num = (payload.job_number or "").strip()
+    if not gen_num:
+        base_num = f"JOB-{now_dt.strftime('%Y%m%d%H%M%S')}"
+        gen_num = base_num
+        suffix = 1
+        while db.scalar(select(ToolJob.id).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
+            suffix += 1
+            gen_num = f"{base_num}-{suffix}"
+    elif db.scalar(select(ToolJob.id).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job number {gen_num} already exists")
+
+    # Revalidate real-time capacity and deadline conformance BEFORE creating any job record
+    if payload.allocations:
+        max_alloc_date = max(a.allocation_date for a in payload.allocations)
+        if max_alloc_date > payload.delivery_deadline and not payload.confirm_late_delivery and not payload.allow_overload:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Proposed finish date ({max_alloc_date.isoformat()}) exceeds delivery deadline "
+                    f"({payload.delivery_deadline.isoformat()}). Explicit late-delivery confirmation is required."
+                ),
+            )
+        per_day_req: dict[date, int] = {}
+        for alloc in payload.allocations:
+            per_day_req[alloc.allocation_date] = per_day_req.get(alloc.allocation_date, 0) + hours_to_minutes(alloc.hours)
+        for alloc_day, day_mins in per_day_req.items():
+            day_res = get_machine_day_summary(db, machine, alloc_day, tz_name)
+            free_mins = max(0, day_res.available_minutes - day_res.planned_minutes)
+            if day_mins > free_mins and not payload.allow_overload:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Capacity changed on {machine.machine_code} for {alloc_day.isoformat()}: "
+                        f"requested {minutes_to_hours(day_mins)}h exceeds remaining free {minutes_to_hours(free_mins)}h. "
+                        "Re-run Capacity Checker to refresh available slots."
+                    ),
+                )
 
     req_mins = hours_to_minutes(payload.required_hours)
     setup_mins = hours_to_minutes(payload.setup_hours)
@@ -440,7 +509,8 @@ def accept_and_schedule_checked_job(
         company_id=current_user.company_id,
         job_number=gen_num,
         serial_number=payload.serial_number or gen_num,
-        tool_name=payload.tool_name,
+        job_order_no=order_label,
+        tool_name=order_label,
         operation_type=payload.operation_type,
         required_minutes=req_mins,
         completed_minutes=0,
@@ -470,13 +540,18 @@ def accept_and_schedule_checked_job(
         action="CAPACITY_CHECKER_ACCEPT_JOB",
         entity_type="tool_job",
         entity_id=job.id,
-        updated_values={"job_number": job.job_number, "machine_code": machine.machine_code, "required_hours": payload.required_hours},
+        updated_values={
+            "job_number": job.job_number,
+            "machine_code": machine.machine_code,
+            "required_hours": payload.required_hours,
+            "confirm_late_delivery": payload.confirm_late_delivery,
+        },
     )
     emit_realtime_event(db, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     enqueue_report_regeneration(db, planning_year=now_dt.year, planning_month=now_dt.month, trigger_reason="capacity_checker_accept", triggered_by_id=current_user.id)
-    db.commit()
+    db.flush()
 
-    # Commit confirmed daily allocations using existing validated scheduling service
+    # Commit confirmed daily allocations atomically in the same transaction
     if payload.allocations:
         for alloc in payload.allocations:
             upsert_daily_allocation(
@@ -490,6 +565,7 @@ def accept_and_schedule_checked_job(
                 overload_reason=payload.overload_reason,
                 is_locked=False,
                 auto_rebalance=False,
+                commit=False,
             )
     else:
         rebalance_machine_schedule(
@@ -498,8 +574,10 @@ def accept_and_schedule_checked_job(
             actor=current_user,
             anchor_date=now_dt.date(),
             trigger_reason="capacity_checker_accept",
+            commit=False,
         )
 
+    db.commit()
     return {
         "job_id": job.id,
         "job_number": job.job_number,

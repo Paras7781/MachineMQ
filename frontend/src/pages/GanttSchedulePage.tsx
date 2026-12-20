@@ -21,6 +21,7 @@ export function GanttSchedulePage() {
   const [anchorDate, setAnchorDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [zoom, setZoom] = useState(1);
   const [machineFilter, setMachineFilter] = useState("");
+  const [ganttErr, setGanttErr] = useState<string | null>(null);
   const [dragConfirm, setDragConfirm] = useState<{
     segment: any;
     newStartIso: string;
@@ -53,6 +54,7 @@ export function GanttSchedulePage() {
     mutationFn: (payload: { segment_id: number; new_start_at: string; new_machine_id: number; confirm_changes: boolean }) =>
       apiFetch<any>("/planning/segments/reschedule", { method: "POST", body: JSON.stringify(payload) }),
     onSuccess: (res, vars) => {
+      setGanttErr(null);
       if (!vars.confirm_changes) {
         const seg = gantt?.segments?.find((s: any) => s.id === vars.segment_id);
         setDragConfirm({
@@ -66,6 +68,7 @@ export function GanttSchedulePage() {
         queryClient.invalidateQueries({ queryKey: ["gantt"] });
       }
     },
+    onError: (e: any) => setGanttErr(e?.message || "Failed to reschedule segment"),
   });
 
   const shiftAnchor = (deltaDays: number) => {
@@ -141,6 +144,9 @@ export function GanttSchedulePage() {
       </div>
 
       {/* Color Legend */}
+      {ganttErr && (
+        <div className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{ganttErr}</div>
+      )}
       <div className="flex flex-wrap items-center gap-3 rounded border border-slate-200 bg-white px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-900">
         {[
           ["Scheduled", "bg-blue-600"],

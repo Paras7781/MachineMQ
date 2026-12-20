@@ -42,6 +42,9 @@ backend/storage/
 testing_reports/logs/
 offline_bundle/
 *.webm
+sync_client/build/
+sync_client/dist/
+sync_client/*.spec
 
 # Logs & OS
 logs/
