@@ -1,6 +1,7 @@
 import io
 import os
 import subprocess
+import sys
 import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +10,10 @@ from zoneinfo import ZoneInfo
 import openpyxl
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from app.core.database import get_session_factory
 from app.main import app
