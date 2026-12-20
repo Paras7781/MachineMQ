@@ -78,16 +78,18 @@ VERIFIED_RANGE_CASES = {
     **{cid: ("PASS", "Multi-stage Docker deploy on Render, /api/health, /api/ready Neon connected, HTTPS TLS, post-restart report DB recovery verified.") for cid in (301, 302, 303, 304, 305, 313, 314)},
 }
 
-# Exact itemized Additional Test Cases (104 total beyond original 315)
+# Exact itemized Additional Test Cases (107 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Final Audit)", "PASSED (64 passed, 1 warning in 216.74s)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Final Audit + Two-Way CSV Sync)", "PASSED (66 passed, 1 warning)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
                 ("test_audit_regression_fixes.py", "test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasible"),
                 ("test_audit_regression_fixes.py", "test_deleted_record_guards_concurrent_urgent_and_importer_sync_safety"),
                 ("test_audit_regression_fixes.py", "test_desktop_sync_store_corruption_recovery_and_single_instance_lock"),
                 ("test_audit_regression_fixes.py", "test_security_headers_passcode_lock_and_scale_latency"),
+                ("test_csv_sync.py", "test_automatic_two_way_csv_sync_lifecycle"),
+                ("test_csv_sync.py", "test_csv_offline_queue_conflict_incomplete_writes_and_locking"),
                 ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
                 ("test_capacity_first.py", "test_capacity_dashboard_zero_full_overload_underutilized_and_cross_month"),
                 ("test_capacity_first.py", "test_new_job_capacity_checker_and_urgent_alternative_suggestion"),
@@ -176,7 +178,8 @@ ADDITIONAL_TEST_CASES = [
         )
     ],
     ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 10.63s", "frontend/package.json", "PASS"),
-    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (single-instance lock + corrupt DB recovery)", "One-file exe builds and exits 0", "PASSED: built 18,266,180 bytes, --check ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (CSV multiline/encoding/write-settle + single-instance lock)", "One-file exe builds and exits 0", "PASSED: built 18,263,308 bytes, --check ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("CSV-SYNC-E2E-01", "CSV Two-Way Sync", "Live MachinaIQ_Sync.exe continuous CSV sync: initial pull, text-editor edits/adds, website add/delete, Microsoft Excel 16.0 .csv edit/save/lock, quoted fields & Balance Hrs recalc", "All 2-way CSV sync flows succeed without manual upload", "PASSED: initial_pull_ok, text_editor_edit_and_add_ok, web_add_and_delete_to_csv_ok, excel_16_csv_edit_and_sync_ok, quoted_values_and_headers_preserved", "scratch/live_csv_sync_e2e.py", "PASS"),
     ("AUDIT-E2E-01", "Full 17-Page Audit", "Playwright 17-route empty+populated verification (0 console/5xx), dark theme, 390px mobile, late Best Available vs HARDFORD-01 feasible, IST datetime modal, 2-browser SSE & MachinaIQ_Sync.exe 2-way sync + duplicate lock", "All assertions pass", "PASSED: 17/17 routes clean, 0 errors, sync_exe_duplicate_blocked=true", "scratch/comprehensive_e2e_audit.py", "PASS"),
     ("COM-EXCEL-01", "Excel 16.0 COM", "Microsoft Excel 16.0 open + ~$ lockfile detection + COM Value2 cell edit & Save", "Lock detected and Excel COM saves cleanly", "PASSED: Excel 16.0, LOCK_SIDECAR_DETECTED=True, COM_EDIT_OK=True", "PowerShell Excel.Application probe", "PASS"),
     ("PHASE8-E2E-01", "Phase 8 Playwright", "Capacity Checker Job Order/category/machine filter, 2-browser SSE deletion sync, machine/category/report/notification deletes, Excel tombstone & conflict, Audit Logs & 390px mobile", "All steps pass with 0 console/page errors", "PASSED (9 screenshots captured, 0 mobile overflow)", "phase8_screenshots/", "PASS"),

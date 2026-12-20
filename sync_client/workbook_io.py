@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import io
 import os
 import re
 import shutil
@@ -107,11 +108,18 @@ def read_local_workbook(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str
 
     if lower.endswith(".csv"):
         raw_bytes = path.read_bytes()
-        try:
-            text_data = raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text_data = raw_bytes.decode("latin-1")
-        for idx, row in enumerate(csv.reader(text_data.splitlines()), start=1):
+        if not raw_bytes or not raw_bytes.strip():
+            raise ValueError("CSV file is empty or incomplete (in-progress write).")
+        if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text_data = raw_bytes.decode("utf-16")
+        else:
+            try:
+                text_data = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text_data = raw_bytes.decode("latin-1")
+        if "\x00" in text_data:
+            raise ValueError("CSV file contains null bytes or is still being written.")
+        for idx, row in enumerate(csv.reader(io.StringIO(text_data)), start=1):
             raw_rows.append((idx, list(row)))
     else:
         wb = openpyxl.load_workbook(path, data_only=True, read_only=True)

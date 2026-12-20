@@ -268,6 +268,12 @@ class SyncEngine:
 
             if local_modified:
                 try:
+                    st1 = wb_path.stat()
+                    time.sleep(0.15)
+                    st2 = wb_path.stat()
+                    if st2.st_size == 0 or (st1.st_size, st1.st_mtime_ns) != (st2.st_size, st2.st_mtime_ns):
+                        self._emit_status(state="EXCEL_LOCKED", last_error="File write in progress (waiting to settle)...")
+                        return self.status_snapshot
                     rows, parse_errs = read_local_workbook(wb_path)
                 except (PermissionError, OSError) as exc:
                     self._emit_status(state="EXCEL_LOCKED", last_error=f"File busy while reading (will retry): {exc}")

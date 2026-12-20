@@ -12,12 +12,12 @@
 - [x] Phase 5 — Unified 17-page shared frontend, Two-Way Sync API, `MachinaIQ_Sync.exe` & optional workspace passcode (`961ad22`)
 - [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + concurrent lock + UUID temp files)
 - [x] Phase 7 — Analytics, Capacity Checker, and SSE live synchronization
-- [x] Phase 8 — Client Feedback Improvements, Full Audit & Regression (`64/64` backend Pytest, `15/15` frontend Vitest, Vite build `10.63s`, core Playwright E2E `47s`, full 17-route + `MachinaIQ_Sync.exe` E2E audit `0` errors, `MachinaIQ_Sync.exe` `18,266,180 bytes` `--check` exit `0`, `381/391` applicable verified, `0` failures)
+- [x] Phase 8 — Client Feedback Improvements, Full Audit & Two-Way `.xlsx`/`.csv` Sync (`66/66` backend Pytest, `15/15` frontend Vitest, Vite build `10.63s`, core Playwright E2E `47s`, full 17-route + CSV + Excel 16.0 E2E `0` errors, `MachinaIQ_Sync.exe` `18,263,308 bytes` `--check` exit `0`, `384/394` applicable verified, `0` failures)
 - [x] Phase 9 — Render Free Docker + Neon PostgreSQL staging deployment (`e291463`)
 
 ## Verified Live & Feature Branch Evidence
 - Live URL (`main`): `https://machinemq.onrender.com` (`e291463`; `/api/health` 200, `/api/ready` 200 `database: connected`)
-- Upgrade Branch: `feat/client-requirements-upgrade`, Desktop EXE: `sync_client/dist/MachinaIQ_Sync.exe` (`18,266,180 bytes`), Guide: [docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md)
+- Upgrade Branch: `feat/client-requirements-upgrade`, Desktop EXE: `sync_client/dist/MachinaIQ_Sync.exe` (`18,263,308 bytes`), Guide: [docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md)
 - Latest QA & Bug-Fix Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md), [testing_reports/BUG_FIX_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/BUG_FIX_REPORT.md), and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
 
 ## Remaining Owner Actions Before Full Confidential Production Cutover
