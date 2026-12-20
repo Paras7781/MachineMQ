@@ -6,6 +6,8 @@ from pydantic import BaseModel, Field, field_validator
 class JobCreate(BaseModel):
     job_number: str = Field(..., min_length=1, max_length=64)
     serial_number: str = Field(..., min_length=1, max_length=64)
+    job_order_no: Optional[str] = Field(None, max_length=64)
+    item_no: Optional[str] = Field(None, max_length=64)
     tool_name: str = Field(..., min_length=1, max_length=200)
     tool_number: Optional[str] = None
     description: Optional[str] = None
@@ -75,6 +77,9 @@ class JobOut(BaseModel):
     id: int
     job_number: str
     serial_number: str
+    job_order_no: Optional[str] = None
+    item_no: Optional[str] = None
+    sync_revision: int = 1
     tool_name: str
     tool_number: Optional[str] = None
     description: Optional[str] = None

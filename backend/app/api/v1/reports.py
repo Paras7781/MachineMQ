@@ -12,6 +12,10 @@ from app.core.database import get_db
 from app.core.security import WorkspaceActor, get_workspace_actor
 from app.importing.excel_importer import preview_or_import_excel
 from app.models.reporting import GeneratedReport, ImportBatch, ImportError, ReportGenerationJob
+from app.reporting.client_schedule_codec import (
+    generate_client_schedule_csv,
+    generate_client_schedule_excel,
+)
 from app.reporting.report_runner import run_report_generation
 from app.schemas.reporting import GenerateReportRequest
 from app.services.audit_service import record_audit
@@ -93,7 +97,7 @@ def get_report_generation_status(
         .order_by(ReportGenerationJob.id.desc())
     )
     latest_reports = {}
-    for fmt in ("XLSX", "CSV_PLANNING", "CSV_UTILIZATION", "CSV_NORMALIZED"):
+    for fmt in ("XLSX", "CSV_PLANNING", "CSV_UTILIZATION", "CSV_NORMALIZED", "CLIENT_XLSX", "CLIENT_CSV"):
         rec = db.scalar(
             select(GeneratedReport)
             .where(
@@ -196,7 +200,7 @@ def download_latest_report(
         )
     media_type = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        if report_format == "XLSX"
+        if report_format in ("XLSX", "CLIENT_XLSX")
         else "text/csv; charset=utf-8"
     )
     if rec:
@@ -277,7 +281,7 @@ def download_report_by_id(
         path = Path(rec.file_path)
     media_type = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        if rec.report_format == "XLSX"
+        if rec.report_format in ("XLSX", "CLIENT_XLSX")
         else "text/csv; charset=utf-8"
     )
     if path.exists():
@@ -289,6 +293,35 @@ def download_report_by_id(
             headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
         )
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file missing")
+
+
+@router.get("/reports/templates/client-schedule")
+def download_client_schedule_template(
+    format: str = Query("xlsx"),
+    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    """Download blank 9-column client schedule template with live active machine/status dropdowns."""
+    import tempfile
+
+    fmt = format.strip().lower()
+    if fmt not in ("xlsx", "csv"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Format must be xlsx or csv")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_path = Path(tmpdir) / f"Client_Schedule_Template.{fmt}"
+        if fmt == "xlsx":
+            generate_client_schedule_excel(db, output_path=out_path, blank_template=True)
+            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        else:
+            generate_client_schedule_csv(db, output_path=out_path, blank_template=True)
+            media_type = "text/csv; charset=utf-8"
+        raw = out_path.read_bytes()
+    return Response(
+        content=raw,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="Master_Schedule_Client_Template.{fmt}"'},
+    )
 
 
 @router.post("/imports/preview")

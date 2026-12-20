@@ -76,7 +76,60 @@ export function ReportsPage({
       </div>
 
       {/* Download Cards */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-lg border border-navy-200 bg-navy-50/40 p-3.5 dark:border-navy-800 dark:bg-slate-900">
+          <div className="flex items-center gap-2 text-xs font-bold text-navy-900 dark:text-white">
+            <FileSpreadsheet className="h-4 w-4 text-navy-700" />
+            Client Schedule Format
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500">9-column client layout &amp; blank template</p>
+          <div className="mt-3 flex gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                apiDownload(
+                  `/reports/download/latest?year=${planningYear}&month=${planningMonth}&report_format=CLIENT_XLSX`,
+                  `Client_Schedule_${ym}.xlsx`
+                )
+              }
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-navy-800 py-1.5 text-[11px] font-semibold text-white hover:bg-navy-700"
+            >
+              <Download className="h-3 w-3" /> .xlsx
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                apiDownload(
+                  `/reports/download/latest?year=${planningYear}&month=${planningMonth}&report_format=CLIENT_CSV`,
+                  `Client_Schedule_${ym}.csv`
+                )
+              }
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-navy-700 py-1.5 text-[11px] font-semibold text-navy-800 hover:bg-navy-50 dark:text-blue-300"
+            >
+              <Download className="h-3 w-3" /> .csv
+            </button>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
+            <span>Blank Template:</span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => apiDownload("/reports/templates/client-schedule?format=xlsx", "Master_Schedule_Client_Template.xlsx")}
+                className="font-semibold text-navy-700 underline dark:text-blue-300"
+              >
+                .xlsx
+              </button>
+              <button
+                type="button"
+                onClick={() => apiDownload("/reports/templates/client-schedule?format=csv", "Master_Schedule_Client_Template.csv")}
+                className="font-semibold text-navy-700 underline dark:text-blue-300"
+              >
+                .csv
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center gap-2 text-xs font-bold text-navy-900 dark:text-white">
             <FileSpreadsheet className="h-4 w-4 text-emerald-700" />

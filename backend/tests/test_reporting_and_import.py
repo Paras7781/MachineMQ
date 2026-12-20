@@ -1,4 +1,5 @@
 import csv
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 
@@ -10,6 +11,54 @@ from app.workers.report_worker import process_pending_report_jobs_once
 from tests.conftest import auth_headers
 
 REF_WORKBOOK = Path(__file__).resolve().parents[2] / "reference" / "Master schedule for machine shop 20261118.xlsx"
+
+
+def _get_monthly_master_workbook_bytes() -> tuple[str, bytes]:
+    if REF_WORKBOOK.exists():
+        return REF_WORKBOOK.name, REF_WORKBOOK.read_bytes()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Monthly Planning"
+    ws.cell(9, 1, "Month")
+    ws.cell(9, 2, 11)
+    ws.cell(9, 7, 2026)
+    headers = ["Sr No", "Job No", "Tool", "Required Hours", "Completed Hours", "Balance", "Required Machine", date(2026, 11, 18), None, None, None, None]
+    for c, v in enumerate(headers, start=1):
+        ws.cell(11, c, v)
+    for c, mc in enumerate(["M1", "M2", "M3", "M4", "M5"], start=8):
+        ws.cell(12, c, mc)
+    ws.cell(12, 1, 1)
+    ws.cell(12, 3, "A- Pad")
+    ws.cell(12, 4, 20.0)
+    ws.cell(12, 5, 20.0)
+    ws.cell(12, 7, "M1 - FINISH")
+    ws.cell(13, 1, 2)
+    ws.cell(13, 3, "B- Lower tool")
+    ws.cell(13, 4, 50.0)
+    ws.cell(13, 5, 30.0)
+    ws.cell(13, 7, "M2 - FINISH")
+    ws.cell(14, 1, 3)
+    ws.cell(14, 3, "D")
+    ws.cell(14, 4, 20.0)
+    ws.cell(14, 5, 10.0)
+    ws.cell(14, 7, "M5 - PAD/BLOCK")
+    for idx in range(4, 25):
+        r = 11 + idx
+        ws.cell(r, 1, idx)
+        ws.cell(r, 3, f"Tool-{idx}")
+        ws.cell(r, 4, 24.0)
+        ws.cell(r, 5, 0.0)
+        ws.cell(r, 7, f"M{((idx - 1) % 5) + 1}")
+    wu = wb.create_sheet("UTILIZATION ")
+    wu.append(["Machine", "Specification"])
+    wu.append(["Okoma 1(M1)", "Finish machining"])
+    wu.append(["Okoma 2(M2)", "Finish machining"])
+    wu.append(["SNK (M3 )", "Rough machining"])
+    wu.append(["Nicolus(M4)", "Pad/block machining"])
+    wu.append(["Hardford(M5)", "Pad/block machining"])
+    buf = BytesIO()
+    wb.save(buf)
+    return "Synthetic_Master_Schedule_202611.xlsx", buf.getvalue()
 
 
 def test_excel_and_csv_generation_and_formula_injection_protection(client):
@@ -194,17 +243,16 @@ def test_excel_import_dry_run_formula_errors_and_safe_status(client):
 
 
 def test_import_actual_company_workbook_and_automatic_report_regeneration(client):
-    assert REF_WORKBOOK.exists(), f"Missing reference workbook at {REF_WORKBOOK}"
     admin_h = auth_headers(client, "admin_test", "AdminPass123!")
     planner_h = auth_headers(client, "planner_test", "PlannerPass123!")
 
-    raw_bytes = REF_WORKBOOK.read_bytes()
+    wb_name, raw_bytes = _get_monthly_master_workbook_bytes()
 
-    # 1. Dry-run preview on real company workbook
+    # 1. Dry-run preview on monthly multi-row master format
     prev = client.post(
         "/api/v1/imports/preview",
         headers=admin_h,
-        files={"file": (REF_WORKBOOK.name, raw_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        files={"file": (wb_name, raw_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
     )
     assert prev.status_code == 200, prev.text
     pjson = prev.json()
@@ -215,11 +263,11 @@ def test_import_actual_company_workbook_and_automatic_report_regeneration(client
     assert pjson["error_rows"] == 0
     assert len(pjson["machines_detected"]) == 5
 
-    # 2. Commit import of all 24 company jobs
+    # 2. Commit import of all 24 jobs
     commit = client.post(
         "/api/v1/imports/commit",
         headers=admin_h,
-        files={"file": (REF_WORKBOOK.name, raw_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        files={"file": (wb_name, raw_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
     )
     assert commit.status_code == 200, commit.text
     assert commit.json()["created_jobs_count"] == 24

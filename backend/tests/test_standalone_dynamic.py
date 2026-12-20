@@ -187,17 +187,19 @@ def test_shift_creation_and_machine_assignment_drive_capacity(client):
 
 
 def test_optional_excel_import_does_not_assume_machine_capacity(client):
+    from tests.test_reporting_and_import import _get_monthly_master_workbook_bytes
+
     _wipe_to_empty_production_state()
     admin_h = auth_headers(client, "admin_test", "AdminPass123!")
-    workbook_path = Path(__file__).resolve().parents[2] / "reference" / "Master schedule for machine shop 20261118.xlsx"
+    wb_name, wb_bytes = _get_monthly_master_workbook_bytes()
 
     response = client.post(
         "/api/v1/imports/commit",
         headers=admin_h,
         files={
             "file": (
-                workbook_path.name,
-                workbook_path.read_bytes(),
+                wb_name,
+                wb_bytes,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         },

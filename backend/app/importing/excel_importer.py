@@ -14,7 +14,9 @@ from app.core.security import WorkspaceActor
 from app.models.job import DailyMachineAllocation, JobMachineCompatibility, JobProgressEntry, MachineJobQueue, ToolJob
 from app.models.machine import Machine, MachineCategory
 from app.models.reporting import ImportBatch, ImportError
+from app.reporting.client_schedule_codec import parse_client_schedule_rows
 from app.scheduling.calculations import compute_remaining_minutes, hours_to_minutes
+from app.scheduling.engine import rebalance_machine_schedule
 from app.services.audit_service import record_audit
 from app.services.report_queue_service import enqueue_report_regeneration
 
@@ -91,26 +93,15 @@ def _extract_utilization_machines(wb: openpyxl.Workbook) -> List[Dict[str, str]]
     return list(machines_meta.values())
 
 
-def preview_or_import_excel(
+def _parse_legacy_workbook(
     db: Session,
     *,
-    filename: str,
     file_bytes: bytes,
     actor: WorkspaceActor,
-    dry_run: bool = True,
-    update_existing: bool = True,
-    create_missing_machines: bool = True,
-    machine_mapping_overrides: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
-    if not filename.lower().endswith(".xlsx"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .xlsx workbooks are supported")
-    if len(file_bytes) == 0 or len(file_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty or exceeds the 15 MB limit.",
-        )
-
-    checksum = hashlib.sha256(file_bytes).hexdigest()
+    dry_run: bool,
+    create_missing_machines: bool,
+    machine_mapping_overrides: Optional[Dict[str, str]],
+) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, str]], int, Optional[int], Optional[int]]:
     try:
         wb = openpyxl.load_workbook(BytesIO(file_bytes), data_only=True)
     except Exception as exc:
@@ -383,6 +374,77 @@ def preview_or_import_excel(
             }
         )
 
+    return sheet_name, parsed_rows, errors, extracted_machines, created_machines_count, plan_year, plan_month
+
+
+def preview_or_import_excel(
+    db: Session,
+    *,
+    filename: str,
+    file_bytes: bytes,
+    actor: WorkspaceActor,
+    dry_run: bool = True,
+    update_existing: bool = True,
+    create_missing_machines: bool = True,
+    machine_mapping_overrides: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    lower_name = filename.lower()
+    if not (lower_name.endswith(".xlsx") or lower_name.endswith(".csv")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .xlsx and .csv workbooks are supported")
+    if len(file_bytes) == 0 or len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty or exceeds the 15 MB limit.",
+        )
+
+    checksum = hashlib.sha256(file_bytes).hexdigest()
+    client_parsed = None
+    try:
+        client_parsed = parse_client_schedule_rows(
+            db,
+            filename=filename,
+            file_bytes=file_bytes,
+            company_id=actor.company_id,
+            machine_mapping_overrides=machine_mapping_overrides,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if lower_name.endswith(".csv"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid or corrupted .csv file: {exc}")
+
+    is_client_format = bool(client_parsed and client_parsed.get("detected"))
+    if is_client_format:
+        sheet_name = client_parsed["sheet_name"]
+        parsed_rows = client_parsed["parsed_rows"]
+        errors = client_parsed["errors"]
+        extracted_machines: List[Dict[str, str]] = []
+        created_machines_count = 0
+        plan_year: Optional[int] = None
+        plan_month: Optional[int] = None
+    elif lower_name.endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not detect expected client schedule columns in CSV file.",
+        )
+    else:
+        (
+            sheet_name,
+            parsed_rows,
+            errors,
+            extracted_machines,
+            created_machines_count,
+            plan_year,
+            plan_month,
+        ) = _parse_legacy_workbook(
+            db,
+            file_bytes=file_bytes,
+            actor=actor,
+            dry_run=dry_run,
+            create_missing_machines=create_missing_machines,
+            machine_mapping_overrides=machine_mapping_overrides,
+        )
+
     batch = ImportBatch(
         filename=filename,
         file_checksum=checksum,
@@ -420,26 +482,36 @@ def preview_or_import_excel(
     created_count = 0
     updated_count = 0
     touched_months: set[Tuple[int, int]] = set()
+    affected_machine_ids: set[int] = set()
     if plan_year and plan_month:
         touched_months.add((plan_year, plan_month))
 
     if not dry_run:
         for item in parsed_rows:
-            existing = db.scalar(
-                select(ToolJob).where(
-                    ToolJob.company_id == actor.company_id,
-                    ToolJob.job_number == item["job_number"],
+            existing = None
+            if item.get("existing_job_id"):
+                existing = db.get(ToolJob, item["existing_job_id"])
+            if not existing:
+                existing = db.scalar(
+                    select(ToolJob).where(
+                        ToolJob.company_id == actor.company_id,
+                        ToolJob.job_number == item["job_number"],
+                    )
                 )
-            )
             req_m = hours_to_minutes(item["required_hours"])
             comp_m = hours_to_minutes(item["completed_hours"])
             rem_m = compute_remaining_minutes(req_m, comp_m)
+            overrun_m = max(0, comp_m - req_m)
 
             if existing:
                 if not update_existing:
                     continue
                 existing.tool_name = item["tool_name"]
                 existing.serial_number = item["serial_number"]
+                if item.get("job_order_no"):
+                    existing.job_order_no = item["job_order_no"]
+                if item.get("item_no"):
+                    existing.item_no = item["item_no"]
                 existing.required_minutes = req_m
                 if comp_m > existing.completed_minutes:
                     delta_m = comp_m - existing.completed_minutes
@@ -457,10 +529,43 @@ def preview_or_import_excel(
                         )
                     )
                 existing.remaining_minutes = compute_remaining_minutes(existing.required_minutes, existing.completed_minutes)
+                existing_overrun = max(0, existing.completed_minutes - existing.required_minutes)
+                existing.is_overrun = existing_overrun > 0
+                existing.overrun_minutes = existing_overrun
                 if existing.status != "RUNNING":
                     existing.status = item["mapped_status"]
                 if item["machine_id"]:
+                    old_m_id = existing.assigned_machine_id
+                    if old_m_id and old_m_id != item["machine_id"]:
+                        affected_machine_ids.add(old_m_id)
+                        stale_q = db.scalars(
+                            select(MachineJobQueue).where(
+                                MachineJobQueue.job_id == existing.id,
+                                MachineJobQueue.machine_id != item["machine_id"],
+                            )
+                        ).all()
+                        for sq in stale_q:
+                            db.delete(sq)
                     existing.assigned_machine_id = item["machine_id"]
+                    compat = db.scalar(
+                        select(JobMachineCompatibility).where(
+                            JobMachineCompatibility.job_id == existing.id,
+                            JobMachineCompatibility.machine_id == item["machine_id"],
+                        )
+                    )
+                    if not compat:
+                        db.add(JobMachineCompatibility(job_id=existing.id, machine_id=item["machine_id"]))
+                    if existing.status not in ("COMPLETED", "CANCELLED"):
+                        q_row = db.scalar(
+                            select(MachineJobQueue).where(
+                                MachineJobQueue.machine_id == item["machine_id"],
+                                MachineJobQueue.job_id == existing.id,
+                            )
+                        )
+                        if not q_row:
+                            db.add(MachineJobQueue(machine_id=item["machine_id"], job_id=existing.id, queue_position=item["row_number"]))
+                    affected_machine_ids.add(item["machine_id"])
+                existing.sync_revision = int(getattr(existing, "sync_revision", 1) or 1) + 1
                 job_obj = existing
                 updated_count += 1
             else:
@@ -468,22 +573,28 @@ def preview_or_import_excel(
                     company_id=actor.company_id,
                     job_number=item["job_number"],
                     serial_number=item["serial_number"],
+                    job_order_no=item.get("job_order_no") or item["job_number"],
+                    item_no=item.get("item_no") or item["serial_number"],
                     tool_name=item["tool_name"],
                     required_minutes=req_m,
                     completed_minutes=comp_m,
                     remaining_minutes=rem_m,
+                    is_overrun=overrun_m > 0,
+                    overrun_minutes=overrun_m,
                     assigned_machine_id=item["machine_id"],
                     priority="NORMAL",
                     status=item["mapped_status"],
                     created_by_id=actor.id,
+                    sync_revision=1,
                     notes=f"Imported from {filename} (batch #{batch.id})",
                 )
                 db.add(job_obj)
                 db.flush()
                 if item["machine_id"]:
                     db.add(JobMachineCompatibility(job_id=job_obj.id, machine_id=item["machine_id"]))
-                    if item["mapped_status"] != "COMPLETED":
+                    if item["mapped_status"] not in ("COMPLETED", "CANCELLED"):
                         db.add(MachineJobQueue(machine_id=item["machine_id"], job_id=job_obj.id, queue_position=item["row_number"]))
+                    affected_machine_ids.add(item["machine_id"])
                 if comp_m > 0:
                     db.add(
                         JobProgressEntry(
@@ -524,6 +635,21 @@ def preview_or_import_excel(
 
         batch.created_jobs_count = created_count
         batch.updated_jobs_count = updated_count
+
+        if is_client_format:
+            db.flush()
+            for m_id in sorted(affected_machine_ids):
+                rebalance_machine_schedule(
+                    db,
+                    machine_id=m_id,
+                    actor=actor,
+                    trigger_reason=f"client_import_batch_{batch.id}",
+                    account_elapsed_today=True,
+                    commit=False,
+                )
+            if not touched_months:
+                today_d = date.today()
+                touched_months.add((today_d.year, today_d.month))
 
         for yr, mo in touched_months:
             enqueue_report_regeneration(

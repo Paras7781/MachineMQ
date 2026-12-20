@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Upload } from "lucide-react";
-import { apiFetch } from "../services/api";
+import { AlertTriangle, CheckCircle2, Download, Upload } from "lucide-react";
+import { apiDownload, apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 import { formatIstDateTime } from "../utils/time";
 
@@ -19,7 +19,7 @@ export function ExcelImportPage() {
 
   const runMut = useMutation({
     mutationFn: async (commit: boolean) => {
-      if (!file) throw new Error("Please select an .xlsx file first");
+      if (!file) throw new Error("Please select an .xlsx or .csv file first");
       const form = new FormData();
       form.append("file", file);
       if (commit) form.append("update_existing", String(updateExisting));
@@ -41,11 +41,29 @@ export function ExcelImportPage() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-lg font-bold text-navy-950 dark:text-white">Excel Master Schedule Import Wizard</h1>
-        <p className="text-xs text-slate-500">
-          Validate workbooks safely via dry-run preview before committing. Partially completed jobs are mapped to PAUSED (never auto-RUNNING).
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-bold text-navy-950 dark:text-white">Excel &amp; CSV Master Schedule Import Wizard</h1>
+          <p className="text-xs text-slate-500">
+            Supports 9-column Client Schedule (.xlsx/.csv) and detailed Monthly Master Schedule (.xlsx). Partially completed jobs map safely to PAUSED.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => apiDownload("/reports/templates/client-schedule?format=xlsx", "Master_Schedule_Client_Template.xlsx")}
+            className="inline-flex items-center gap-1 rounded border border-navy-700 px-2.5 py-1.5 text-xs font-semibold text-navy-800 hover:bg-navy-50 dark:text-blue-300"
+          >
+            <Download className="h-3.5 w-3.5" /> Client Template (.xlsx)
+          </button>
+          <button
+            type="button"
+            onClick={() => apiDownload("/reports/templates/client-schedule?format=csv", "Master_Schedule_Client_Template.csv")}
+            className="inline-flex items-center gap-1 rounded border border-slate-400 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300"
+          >
+            <Download className="h-3.5 w-3.5" /> Client Template (.csv)
+          </button>
+        </div>
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -54,7 +72,7 @@ export function ExcelImportPage() {
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <input
             type="file"
-            accept=".xlsx"
+            accept=".xlsx,.csv"
             onChange={(e) => {
               setFile(e.target.files?.[0] || null);
               setPreview(null);

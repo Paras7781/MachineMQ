@@ -12,7 +12,7 @@ from app.models.job import (
     MachineJobQueue,
     ToolJob,
 )
-from app.models.machine import Machine, MachineCapability, MachineCategory
+from app.models.machine import Machine, MachineCapability, MachineCategory, MachineFamily
 from app.models.reporting import (
     GeneratedReport,
     ImportBatch,
@@ -20,6 +20,7 @@ from app.models.reporting import (
     ReportGenerationJob,
     ReportTemplate,
 )
+from app.models.sync import SyncClient, SyncConflict, SyncOperationLog
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
 
 __all__ = [
@@ -30,6 +31,7 @@ __all__ = [
     "User",
     "UserRole",
     "MachineCategory",
+    "MachineFamily",
     "Machine",
     "MachineCapability",
     "ToolJob",
@@ -52,6 +54,9 @@ __all__ = [
     "GeneratedReport",
     "ImportBatch",
     "ImportError",
+    "SyncClient",
+    "SyncConflict",
+    "SyncOperationLog",
     "Notification",
     "AuditLog",
     "ApplicationSetting",

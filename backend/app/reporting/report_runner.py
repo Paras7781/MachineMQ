@@ -10,6 +10,10 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models.reporting import GeneratedReport, ReportGenerationJob, ReportTemplate
 from app.models.system import ApplicationSetting
+from app.reporting.client_schedule_codec import (
+    generate_client_schedule_csv,
+    generate_client_schedule_excel,
+)
 from app.reporting.csv_generator import (
     generate_monthly_planning_csv,
     generate_normalized_allocations_csv,
@@ -81,12 +85,16 @@ def _run_report_generation_locked(
     csv_plan_multi_latest = latest_dir / f"Monthly_Planning_{planning_year:04d}_{planning_month:02d}_MultiRow.csv"
     csv_util_latest = latest_dir / f"Utilization_{planning_year:04d}_{planning_month:02d}.csv"
     csv_norm_latest = latest_dir / f"Normalized_Allocations_{planning_year:04d}_{planning_month:02d}.csv"
+    client_excel_latest = latest_dir / f"Client_Schedule_{planning_year:04d}_{planning_month:02d}.xlsx"
+    client_csv_latest = latest_dir / f"Client_Schedule_{planning_year:04d}_{planning_month:02d}.csv"
 
     excel_hist = history_dir / f"Master_Schedule_{planning_year:04d}_{planning_month:02d}_v{data_revision}_{ts_tag}.xlsx"
     csv_plan_hist = history_dir / f"Monthly_Planning_{planning_year:04d}_{planning_month:02d}_v{data_revision}_{ts_tag}.csv"
     csv_plan_multi_hist = history_dir / f"Monthly_Planning_{planning_year:04d}_{planning_month:02d}_MultiRow_v{data_revision}_{ts_tag}.csv"
     csv_util_hist = history_dir / f"Utilization_{planning_year:04d}_{planning_month:02d}_v{data_revision}_{ts_tag}.csv"
     csv_norm_hist = history_dir / f"Normalized_Allocations_{planning_year:04d}_{planning_month:02d}_v{data_revision}_{ts_tag}.csv"
+    client_excel_hist = history_dir / f"Client_Schedule_{planning_year:04d}_{planning_month:02d}_v{data_revision}_{ts_tag}.xlsx"
+    client_csv_hist = history_dir / f"Client_Schedule_{planning_year:04d}_{planning_month:02d}_v{data_revision}_{ts_tag}.csv"
 
     try:
         generate_master_schedule_excel(
@@ -116,6 +124,12 @@ def _run_report_generation_locked(
         generate_normalized_allocations_csv(db, planning_year=planning_year, planning_month=planning_month, output_path=csv_norm_latest)
         shutil.copy2(csv_norm_latest, csv_norm_hist)
 
+        generate_client_schedule_excel(db, output_path=client_excel_latest)
+        shutil.copy2(client_excel_latest, client_excel_hist)
+
+        generate_client_schedule_csv(db, output_path=client_csv_latest)
+        shutil.copy2(client_csv_latest, client_csv_hist)
+
         # Optional network share mirror
         share_setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "optional_network_share_path"))
         share_root = (share_setting.value.strip() if share_setting and share_setting.value else settings.OPTIONAL_NETWORK_SHARE_PATH.strip())
@@ -123,7 +137,7 @@ def _run_report_generation_locked(
             try:
                 share_dir = Path(share_root) / f"{planning_year:04d}" / f"{planning_month:02d}"
                 share_dir.mkdir(parents=True, exist_ok=True)
-                for src in (excel_latest, csv_plan_latest, csv_plan_multi_latest, csv_util_latest):
+                for src in (excel_latest, csv_plan_latest, csv_plan_multi_latest, csv_util_latest, client_excel_latest, client_csv_latest):
                     shutil.copy2(src, share_dir / src.name)
             except Exception:
                 pass  # Network share failure should not invalidate central server report
@@ -134,6 +148,8 @@ def _run_report_generation_locked(
             "CSV_PLANNING_MULTI_ROW": (csv_plan_multi_latest, csv_plan_multi_hist),
             "CSV_UTILIZATION": (csv_util_latest, csv_util_hist),
             "CSV_NORMALIZED": (csv_norm_latest, csv_norm_hist),
+            "CLIENT_XLSX": (client_excel_latest, client_excel_hist),
+            "CLIENT_CSV": (client_csv_latest, client_csv_hist),
         }
         records: Dict[str, GeneratedReport] = {}
         for fmt, (l_path, h_path) in artifacts.items():
