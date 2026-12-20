@@ -3,7 +3,7 @@
 **Target Release:** `feat/client-requirements-upgrade` -> `main`  
 **Current Live `main`:** `e291463` (`https://machinemq.onrender.com`)  
 **Database:** Neon Free PostgreSQL (`neondb`, AWS Singapore, current live Alembic revision `d4b9f2c1a801`)  
-**New Migrations:** `e5a1b2c3d401` (`machine_families`) -> `f6b2c3d4e501` (`job_order_no`, `item_no`, `sync_revision`, `sync_clients`, `sync_operation_logs`, `sync_conflicts`)
+**New Migrations:** `e5a1b2c3d401` (`machine_families`) -> `f6b2c3d4e501` (`job_order_no`, `item_no`, `sync_revision`, `sync_clients`, `sync_operation_logs`, `sync_conflicts`) -> `g7c3d4e5f601` (`deleted_at` columns + `sync_deleted_jobs` tombstones)
 
 ---
 

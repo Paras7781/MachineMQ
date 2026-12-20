@@ -23,7 +23,7 @@ from app.core.security import (
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
 from app.schemas.reporting import SettingsBatchUpdateRequest
 from app.services.audit_service import record_audit
-from app.services.realtime_service import broker
+from app.services.realtime_service import broker, emit_realtime_event
 
 router = APIRouter(tags=["System, Audit, Notifications & Real-time"])
 
@@ -109,6 +109,71 @@ def mark_all_read(
         n.read_at = now
     db.commit()
     return {"marked_read": len(rows)}
+
+
+@router.delete("/notifications/{notification_id}")
+def delete_notification(
+    notification_id: int,
+    actor: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    n = db.get(Notification, notification_id)
+    if not n:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+    title = n.title
+    cat = n.category
+    db.delete(n)
+    record_audit(
+        db,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="NOTIFICATION_DELETE",
+        entity_type="notification",
+        entity_id=notification_id,
+        previous_values={"title": title, "category": cat},
+    )
+    emit_realtime_event(
+        db,
+        event_type="notifications.updated",
+        entity_type="notification",
+        entity_id=notification_id,
+        payload={"deleted_id": notification_id},
+    )
+    db.commit()
+    return {"id": notification_id, "deleted": True}
+
+
+@router.delete("/notifications")
+def clear_notifications(
+    read_only: bool = Query(False),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Notification)
+    if read_only:
+        stmt = stmt.where(Notification.is_read.is_(True))
+    rows = db.scalars(stmt).all()
+    count = len(rows)
+    for row in rows:
+        db.delete(row)
+    record_audit(
+        db,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="NOTIFICATION_BULK_DELETE",
+        entity_type="notification",
+        entity_id=None,
+        updated_values={"deleted_count": count, "read_only": read_only},
+    )
+    emit_realtime_event(
+        db,
+        event_type="notifications.updated",
+        entity_type="notification",
+        entity_id=None,
+        payload={"cleared_count": count, "read_only": read_only},
+    )
+    db.commit()
+    return {"deleted_count": count, "read_only": read_only}
 
 
 @router.get("/audit-logs")

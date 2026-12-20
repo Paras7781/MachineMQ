@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
-from app.models.machine import Machine
+from app.models.machine import Machine, MachineCategory
 from app.scheduling.calculations import (
     compute_utilization_pct,
     get_machine_day_summary,
@@ -44,11 +44,13 @@ def _matches_specifications(
 def evaluate_new_job_capacity(
     db: Session,
     *,
-    tool_name: str,
+    job_order: Optional[str] = None,
+    tool_name: Optional[str] = None,
     required_hours: float,
     setup_hours: float = 0.0,
     required_specifications: Optional[str] = None,
     category_id: Optional[int] = None,
+    selected_machine_id: Optional[int] = None,
     compatible_machine_ids: Optional[List[int]] = None,
     earliest_start_date: date,
     delivery_deadline: date,
@@ -58,22 +60,33 @@ def evaluate_new_job_capacity(
     settings = get_settings()
     tz_name = settings.COMPANY_TIMEZONE
     needed_minutes = hours_to_minutes(required_hours) + hours_to_minutes(setup_hours)
+    job_order_label = (job_order or tool_name or "").strip()
+
+    category_name: Optional[str] = None
+    if category_id is not None:
+        cat = db.scalar(select(MachineCategory).where(MachineCategory.id == category_id, MachineCategory.deleted_at.is_(None)))
+        category_name = cat.name if cat else None
+
+    effective_machine_ids = list(compatible_machine_ids or [])
+    if selected_machine_id is not None:
+        effective_machine_ids = [selected_machine_id]
 
     machines = (
         db.scalars(
             select(Machine)
             .options(joinedload(Machine.category), joinedload(Machine.capabilities))
-            .where(Machine.is_active.is_(True))
+            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
             .order_by(Machine.sort_order, Machine.machine_code)
         )
         .unique()
         .all()
     )
+    machines = [m for m in machines if not (m.category and m.category.deleted_at is not None)]
 
     compatible = [
         m
         for m in machines
-        if _matches_specifications(m, required_specifications, category_id, compatible_machine_ids)
+        if _matches_specifications(m, required_specifications, category_id, effective_machine_ids or None)
     ]
 
     horizon_end = max(delivery_deadline, earliest_start_date) + timedelta(days=60)
@@ -84,6 +97,10 @@ def evaluate_new_job_capacity(
         window_net_mins = 0
         window_planned_mins = 0
         window_free_mins = 0
+        window_maint_mins = 0
+        window_breakdown_mins = 0
+        window_holiday_days = 0
+        window_total_days = 0
 
         remaining_to_place = needed_minutes
         earliest_slot_date: Optional[date] = None
@@ -95,9 +112,14 @@ def evaluate_new_job_capacity(
             free_mins = max(0, day_res.available_minutes - day_res.planned_minutes)
 
             if cursor <= delivery_deadline:
+                window_total_days += 1
                 window_net_mins += day_res.available_minutes
                 window_planned_mins += day_res.planned_minutes
                 window_free_mins += free_mins
+                window_maint_mins += day_res.maintenance_minutes
+                window_breakdown_mins += day_res.breakdown_minutes
+                if day_res.is_holiday:
+                    window_holiday_days += 1
 
             if remaining_to_place > 0 and free_mins > 0:
                 if earliest_slot_date is None:
@@ -126,11 +148,29 @@ def evaluate_new_job_capacity(
         projected_util = compute_utilization_pct(window_planned_mins + min(needed_minutes, window_free_mins + shortage_mins), window_net_mins)
         overload_risk = shortage_mins > 0 or (projected_util is not None and projected_util >= 90.0)
 
+        unavailability_reasons: List[str] = []
+        if m.operational_status in ("BREAKDOWN", "MAINTENANCE", "OFFLINE"):
+            unavailability_reasons.append(f"Machine currently marked {m.operational_status}")
+        if window_breakdown_mins > 0:
+            unavailability_reasons.append(f"{minutes_to_hours(window_breakdown_mins)}h breakdown downtime in window")
+        if window_maint_mins > 0:
+            unavailability_reasons.append(f"{minutes_to_hours(window_maint_mins)}h planned maintenance in window")
+        if window_net_mins == 0:
+            if window_holiday_days == window_total_days and window_total_days > 0:
+                unavailability_reasons.append("Selected dates fall entirely on holidays/non-working days")
+            else:
+                unavailability_reasons.append("Zero working shift/calendar capacity in selected window")
+        elif window_free_mins == 0:
+            unavailability_reasons.append("Machine is fully utilized (100% allocated) in selected window")
+        elif shortage_mins > 0:
+            unavailability_reasons.append(f"Insufficient remaining capacity ({minutes_to_hours(shortage_mins)}h shortfall)")
+
         candidates.append(
             {
                 "machine_id": m.id,
                 "machine_code": m.machine_code,
                 "machine_name": m.machine_name,
+                "category_id": m.category_id,
                 "category_name": m.category.name if m.category else "",
                 "specifications": m.specifications,
                 "operational_status": m.operational_status,
@@ -145,6 +185,7 @@ def evaluate_new_job_capacity(
                 "estimated_completion_date": estimated_completion_date.isoformat() if estimated_completion_date else None,
                 "current_utilization_pct": current_util,
                 "projected_utilization_pct": projected_util,
+                "unavailability_reasons": unavailability_reasons,
                 "proposed_allocations": proposed_allocations,
                 "is_recommended": False,
             }
@@ -164,7 +205,11 @@ def evaluate_new_job_capacity(
 
     any_feasible = any(c["can_meet_deadline"] for c in candidates)
     return {
-        "tool_name": tool_name,
+        "job_order": job_order_label,
+        "tool_name": job_order_label,
+        "category_id": category_id,
+        "category_name": category_name,
+        "selected_machine_id": selected_machine_id,
         "required_hours": required_hours,
         "setup_hours": setup_hours,
         "total_required_hours": minutes_to_hours(needed_minutes),

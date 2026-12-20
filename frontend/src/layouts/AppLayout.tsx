@@ -22,6 +22,7 @@ import {
   PauseCircle,
   Settings,
   Sun,
+  Trash2,
   Upload,
   Wrench,
   Zap,
@@ -106,6 +107,16 @@ export function AppLayout({
 
   const markReadMut = useMutation({
     mutationFn: () => apiFetch("/notifications/read-all", { method: "POST" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
+  });
+
+  const deleteNotifMut = useMutation({
+    mutationFn: (id: number) => apiFetch(`/notifications/${id}`, { method: "DELETE" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
+  });
+
+  const clearNotifsMut = useMutation({
+    mutationFn: (readOnly: boolean) => apiFetch(`/notifications?read_only=${readOnly}`, { method: "DELETE" }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
   });
 
@@ -254,28 +265,50 @@ export function AppLayout({
                 )}
               </button>
               {showNotifs && (
-                <div className="absolute right-0 z-40 mt-2 w-80 rounded-lg border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                <div className="absolute right-0 z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
                   <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-700">
                     <span className="text-xs font-semibold">Notifications</span>
-                    <button
-                      type="button"
-                      onClick={() => markReadMut.mutate()}
-                      className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
-                    >
-                      Mark all read
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => markReadMut.mutate()}
+                        className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        Mark all read
+                      </button>
+                      {notifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => clearNotifsMut.mutate(false)}
+                          className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
+                        >
+                          Clear all
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
                     {notifications.length === 0 ? (
                       <div className="p-4 text-center text-xs text-slate-500">No notifications</div>
                     ) : (
                       notifications.map((n) => (
-                        <div key={n.id} className={`p-2.5 text-xs ${n.is_read ? "opacity-70" : "bg-blue-50/40 dark:bg-navy-900/40"}`}>
-                          <div className="flex items-center gap-1.5 font-semibold">
-                            {n.severity === "CRITICAL" && <AlertTriangle className="h-3.5 w-3.5 text-red-600" />}
-                            <span>{n.title}</span>
+                        <div key={n.id} className={`flex items-start justify-between gap-2 p-2.5 text-xs ${n.is_read ? "opacity-70" : "bg-blue-50/40 dark:bg-navy-900/40"}`}>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 font-semibold">
+                              {n.severity === "CRITICAL" && <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-600" />}
+                              <span className="truncate">{n.title}</span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">{n.message}</p>
                           </div>
-                          <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">{n.message}</p>
+                          <button
+                            type="button"
+                            onClick={() => deleteNotifMut.mutate(n.id)}
+                            aria-label={`Delete notification ${n.title}`}
+                            title="Delete notification"
+                            className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       ))
                     )}

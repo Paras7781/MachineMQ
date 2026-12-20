@@ -18,6 +18,7 @@ from app.models.job import (
     JobExecutionSession,
     JobInterruption,
     JobMachineCompatibility,
+    JobOperation,
     JobProgressEntry,
     JobScheduleSegment,
     JobStatusHistory,
@@ -25,6 +26,7 @@ from app.models.job import (
     ToolJob,
 )
 from app.models.machine import Machine
+from app.models.sync import SyncConflict, SyncDeletedJob
 from app.models.system import ApplicationSetting
 from app.scheduling.calculations import (
     build_capacity_context,
@@ -132,6 +134,7 @@ def _blocking_urgent_job_on_machine(
         .where(
             ToolJob.assigned_machine_id == machine_id,
             ToolJob.id != paused_job.id,
+            ToolJob.deleted_at.is_(None),
             (ToolJob.priority == "URGENT") | (ToolJob.is_urgent.is_(True)),
             ToolJob.status.in_(["PENDING", "SCHEDULED", "RUNNING"]),
         )
@@ -2245,6 +2248,7 @@ def rebalance_machine_schedule(
     active_jobs = db.scalars(
         select(ToolJob).where(
             ToolJob.assigned_machine_id == machine.id,
+            ToolJob.deleted_at.is_(None),
             ToolJob.status.in_(["PENDING", "SCHEDULED", "RUNNING", "PAUSED"]),
         )
     ).all()
@@ -2418,7 +2422,7 @@ def reconcile_overdue_schedules(
     cur_local = (now_local.astimezone(tz) if now_local and now_local.tzinfo else (now_local.replace(tzinfo=tz) if now_local else datetime.now(tz)))
     today = cur_local.date()
 
-    m_stmt = select(Machine).where(Machine.is_active.is_(True)).order_by(Machine.sort_order)
+    m_stmt = select(Machine).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order)
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).all()
@@ -2428,6 +2432,7 @@ def reconcile_overdue_schedules(
         active_jobs = db.scalars(
             select(ToolJob).where(
                 ToolJob.assigned_machine_id == m.id,
+                ToolJob.deleted_at.is_(None),
                 ToolJob.status.in_(["PENDING", "SCHEDULED", "RUNNING", "PAUSED"]),
             )
         ).all()
@@ -3099,6 +3104,7 @@ def auto_schedule_batch(
     priority_rank = {"URGENT": 0, "HIGH": 1, "NORMAL": 2, "LOW": 3}
     stmt = select(ToolJob).where(
         ToolJob.assigned_machine_id.is_not(None),
+        ToolJob.deleted_at.is_(None),
         ToolJob.status.in_(["PENDING", "SCHEDULED", "PAUSED"]),
         ToolJob.remaining_minutes > 0,
     )
@@ -3203,5 +3209,234 @@ def auto_schedule_batch(
             )
         )
     return {"preview": False, "count": len(applied), "jobs": applied}
+
+
+def delete_job_safely(
+    db: Session,
+    *,
+    job_id: int,
+    actor: WorkspaceActor,
+    reason: Optional[str] = None,
+    source: str = "WEBSITE",
+) -> Dict[str, Any]:
+    """
+    Safely delete or archive a job (normal or urgent), protecting running execution sessions,
+    preserving historical machining hours, unblocking interrupted jobs if an urgent job is deleted,
+    recording SyncDeletedJob tombstones, rebalancing capacity, and logging audits/SSE/reports.
+    """
+    with _JOB_STATE_LOCK:
+        job = _lock_job(db, job_id)
+        if job.deleted_at is not None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+
+        running_sess = _active_session_for_job(db, job.id)
+        if job.status == "RUNNING" or running_sess is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot delete running job {job.job_number}. Pause or stop its active execution session first.",
+            )
+
+        tz_name = get_settings().COMPANY_TIMEZONE
+        tz = ZoneInfo(tz_name)
+        now_utc = _now()
+        today = _local_today(tz_name)
+        today_dt = datetime.combine(today, datetime.min.time(), tzinfo=tz)
+
+        job_number = job.job_number
+        tool_name = job.tool_name
+        order_no = (job.job_order_no or job.job_number or "").strip()
+        item_no = (job.item_no or job.serial_number or "1").strip() or "1"
+        assigned_machine_id = job.assigned_machine_id
+        prev_status = job.status
+        is_urgent_job = bool(job.is_urgent or job.priority == "URGENT")
+
+        snapshot_dict = {
+            "job_id": job.id,
+            "job_number": job.job_number,
+            "job_order_no": order_no,
+            "item_no": item_no,
+            "tool_name": job.tool_name,
+            "required_hours": minutes_to_hours(job.required_minutes),
+            "completed_hours": minutes_to_hours(job.completed_minutes),
+            "work_status": job.status,
+            "machine_id": job.assigned_machine_id,
+            "priority": job.priority,
+            "sync_revision": int(job.sync_revision or 1),
+        }
+
+        # Record/update sync tombstone so stale offline Excel files cannot resurrect this job
+        existing_tombstone = db.scalar(
+            select(SyncDeletedJob).where(
+                SyncDeletedJob.company_id == job.company_id,
+                func.lower(SyncDeletedJob.job_order_no) == order_no.lower(),
+                func.lower(SyncDeletedJob.item_no) == item_no.lower(),
+            )
+        )
+        if existing_tombstone:
+            existing_tombstone.job_number = job_number
+            existing_tombstone.deleted_revision = int(job.sync_revision or 1) + 1
+            existing_tombstone.deleted_source = source
+            existing_tombstone.reason = reason or existing_tombstone.reason
+            existing_tombstone.server_snapshot_json = json.dumps(snapshot_dict)
+            existing_tombstone.deleted_at = now_utc
+        else:
+            db.add(
+                SyncDeletedJob(
+                    company_id=job.company_id,
+                    job_order_no=order_no,
+                    item_no=item_no,
+                    job_number=job_number,
+                    deleted_revision=int(job.sync_revision or 1) + 1,
+                    deleted_source=source,
+                    reason=reason,
+                    server_snapshot_json=json.dumps(snapshot_dict),
+                    deleted_at=now_utc,
+                )
+            )
+
+        # Unblock any paused job that was waiting specifically on this interrupting urgent job
+        open_as_interrupter = db.scalars(
+            select(JobInterruption).where(
+                JobInterruption.interrupting_job_id == job.id,
+                JobInterruption.resumed_at.is_(None),
+            )
+        ).all()
+        unblocked_job_ids: List[int] = []
+        for intr in open_as_interrupter:
+            intr.resumed_at = now_utc
+            intr.resume_notes = f"Interrupting urgent job {job_number} deleted ({reason or 'user action'})"
+            paused_target = db.get(ToolJob, intr.interrupted_job_id)
+            if paused_target and paused_target.deleted_at is None and paused_target.status == "PAUSED":
+                other_blocker = _blocking_urgent_job_on_machine(db, paused_target.assigned_machine_id, paused_target) if paused_target.assigned_machine_id else None
+                if not other_blocker or other_blocker.id == job.id:
+                    paused_target.awaiting_resume = True
+                    unblocked_job_ids.append(paused_target.id)
+
+        # Close any open interruptions where this job itself was the interrupted job
+        for intr in db.scalars(
+            select(JobInterruption).where(
+                JobInterruption.interrupted_job_id == job.id,
+                JobInterruption.resumed_at.is_(None),
+            )
+        ).all():
+            intr.resumed_at = now_utc
+            intr.resume_notes = f"Interrupted job {job_number} deleted"
+
+        # Resolve any open pending sync conflicts tied to this deleted job cleanly
+        for conflict in db.scalars(
+            select(SyncConflict).where(SyncConflict.job_id == job.id, SyncConflict.status == "PENDING")
+        ).all():
+            conflict.status = "RESOLVED_KEEP_SERVER"
+            conflict.resolution_note = f"Job deleted ({reason or source})"
+            conflict.resolved_at = now_utc
+
+        # Remove queue entries
+        for q in db.scalars(select(MachineJobQueue).where(MachineJobQueue.job_id == job.id)).all():
+            db.delete(q)
+
+        # Determine if historical machining records exist
+        has_history = any(
+            [
+                job.completed_minutes > 0,
+                db.scalar(select(func.count(JobExecutionSession.id)).where(JobExecutionSession.job_id == job.id)) or 0,
+                db.scalar(select(func.count(JobProgressEntry.id)).where(JobProgressEntry.job_id == job.id)) or 0,
+                db.scalar(
+                    select(func.count(DailyMachineAllocation.id)).where(
+                        DailyMachineAllocation.job_id == job.id,
+                        DailyMachineAllocation.allocation_date < today,
+                    )
+                )
+                or 0,
+                db.scalar(
+                    select(func.count(JobScheduleSegment.id)).where(
+                        JobScheduleSegment.job_id == job.id,
+                        JobScheduleSegment.is_actual.is_(True),
+                    )
+                )
+                or 0,
+            ]
+        )
+
+        if has_history:
+            mode = "archived"
+            job.status = "CANCELLED"
+            job.awaiting_resume = False
+            job.deleted_at = now_utc
+            job.sync_revision = int(job.sync_revision or 1) + 1
+            _clear_future_job_allocations(db, job=job, from_date=today, include_locked=True)
+            for seg in db.scalars(
+                select(JobScheduleSegment).where(
+                    JobScheduleSegment.job_id == job.id,
+                    JobScheduleSegment.is_actual.is_(False),
+                    JobScheduleSegment.start_at >= today_dt,
+                )
+            ).all():
+                db.delete(seg)
+            _record_status_change(db, job, prev_status, "CANCELLED", actor.id, reason or f"Archived/deleted ({source})")
+        else:
+            mode = "deleted"
+            for alloc in db.scalars(select(DailyMachineAllocation).where(DailyMachineAllocation.job_id == job.id)).all():
+                db.delete(alloc)
+            for seg in db.scalars(select(JobScheduleSegment).where(JobScheduleSegment.job_id == job.id)).all():
+                db.delete(seg)
+            for comp in db.scalars(select(JobMachineCompatibility).where(JobMachineCompatibility.job_id == job.id)).all():
+                db.delete(comp)
+            for op in db.scalars(select(JobOperation).where(JobOperation.job_id == job.id)).all():
+                db.delete(op)
+            for hist in db.scalars(select(JobStatusHistory).where(JobStatusHistory.job_id == job.id)).all():
+                db.delete(hist)
+            for intr in db.scalars(
+                select(JobInterruption).where(
+                    (JobInterruption.interrupted_job_id == job.id) | (JobInterruption.interrupting_job_id == job.id)
+                )
+            ).all():
+                db.delete(intr)
+            db.flush()
+            db.delete(job)
+
+        record_audit(
+            db,
+            actor_user_id=actor.id,
+            actor_username=actor.username,
+            action="URGENT_JOB_DELETE" if is_urgent_job else "JOB_DELETE",
+            entity_type="tool_job",
+            entity_id=job_id,
+            previous_values=snapshot_dict,
+            updated_values={"mode": mode, "deleted_source": source, "unblocked_job_ids": unblocked_job_ids},
+            reason=reason,
+        )
+        _enqueue_for_date(db, today, "job_deleted", actor.id)
+        emit_realtime_event(
+            db,
+            event_type="job.deleted",
+            entity_type="tool_job",
+            entity_id=job_id,
+            payload={
+                "job_id": job_id,
+                "job_number": job_number,
+                "mode": mode,
+                "unblocked_job_ids": unblocked_job_ids,
+            },
+        )
+        if assigned_machine_id:
+            rebalance_machine_schedule(
+                db,
+                machine_id=assigned_machine_id,
+                actor=actor,
+                anchor_date=today,
+                trigger_reason="job_deleted",
+                commit=False,
+            )
+            _normalize_machine_queue_positions(db, assigned_machine_id)
+        db.commit()
+        return {
+            "id": job_id,
+            "job_number": job_number,
+            "tool_name": tool_name,
+            "deleted": True,
+            "mode": mode,
+            "unblocked_job_ids": unblocked_job_ids,
+        }
+
 
 

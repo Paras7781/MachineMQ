@@ -19,6 +19,8 @@ export function useRealtimeSync(enabled: boolean) {
       queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
       queryClient.invalidateQueries({ queryKey: ["machines"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-families"] });
       queryClient.invalidateQueries({ queryKey: ["machine-queue"] });
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
       queryClient.invalidateQueries({ queryKey: ["job-history"] });
@@ -34,6 +36,7 @@ export function useRealtimeSync(enabled: boolean) {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["reports-status"] });
       queryClient.invalidateQueries({ queryKey: ["reports-history"] });
+      queryClient.invalidateQueries({ queryKey: ["audit"] });
     };
 
     const scheduleReconnect = () => {
@@ -70,10 +73,12 @@ export function useRealtimeSync(enabled: boolean) {
         "job.resumed",
         "job.completed",
         "job.cancelled",
+        "job.deleted",
         "job.progress_updated",
         "job.urgent_inserted",
         "machine.created",
         "machine.updated",
+        "machine.deleted",
         "machine.status_changed",
         "schedule.allocation_updated",
         "schedule.queue_reordered",
@@ -82,6 +87,8 @@ export function useRealtimeSync(enabled: boolean) {
         "downtime.updated",
         "calendar.updated",
         "report.generated",
+        "report.deleted",
+        "notifications.updated",
       ]) {
         es.addEventListener(evtName, refreshAll);
       }

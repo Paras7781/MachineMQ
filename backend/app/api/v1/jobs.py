@@ -27,6 +27,7 @@ from app.scheduling.engine import (
     _job_outstanding_setup_minutes,
     auto_schedule_job,
     complete_job,
+    delete_job_safely,
     insert_urgent_job,
     pause_job,
     reattribute_progress_entry,
@@ -165,7 +166,7 @@ def list_jobs(
         joinedload(ToolJob.assigned_machine),
         joinedload(ToolJob.assigned_operator),
         joinedload(ToolJob.compatible_machines),
-    )
+    ).where(ToolJob.company_id == current_user.company_id, ToolJob.deleted_at.is_(None))
     if search:
         pattern = f"%{search.strip()}%"
         stmt = stmt.where(
@@ -238,9 +239,18 @@ def create_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    if db.scalar(
-        select(ToolJob).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == payload.job_number)
-    ):
+    existing_same_num = db.scalar(
+        select(ToolJob).where(
+            ToolJob.company_id == current_user.company_id,
+            ToolJob.job_number == payload.job_number,
+        )
+    )
+    if existing_same_num:
+        if existing_same_num.deleted_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Job number belongs to an archived historical job. Use a new job number to preserve history.",
+            )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Job number already exists")
 
     req_mins = hours_to_minutes(payload.required_hours)
@@ -250,7 +260,7 @@ def create_job(
 
     if payload.assigned_machine_id:
         machine = db.get(Machine, payload.assigned_machine_id)
-        if not machine or not machine.is_active:
+        if not machine or not machine.is_active or machine.deleted_at is not None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or inactive assigned machine")
         if payload.compatible_machine_ids and payload.assigned_machine_id not in payload.compatible_machine_ids:
             raise HTTPException(
@@ -337,7 +347,7 @@ def get_job(
     job = db.scalar(
         select(ToolJob)
         .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
-        .where(ToolJob.id == job_id)
+        .where(ToolJob.id == job_id, ToolJob.deleted_at.is_(None))
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
@@ -353,7 +363,7 @@ def update_job(
     db: Session = Depends(get_db),
 ):
     job = db.scalar(
-        select(ToolJob).options(joinedload(ToolJob.compatible_machines)).where(ToolJob.id == job_id)
+        select(ToolJob).options(joinedload(ToolJob.compatible_machines)).where(ToolJob.id == job_id, ToolJob.deleted_at.is_(None))
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
@@ -715,6 +725,16 @@ def api_cancel_job(
         _clear_future_job_allocations(db, job=job, from_date=today, include_locked=True)
     db.commit()
     return {"job_id": job.id, "status": "CANCELLED"}
+
+
+@router.delete("/{job_id}")
+def api_delete_job(
+    job_id: int,
+    reason: Optional[str] = Query(None),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    return delete_job_safely(db, job_id=job_id, actor=current_user, reason=reason, source="WEBSITE")
 
 
 @router.post("/urgent/insert")

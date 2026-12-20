@@ -74,11 +74,11 @@ def get_dashboard_overview(
     plan_month = month or today.month
 
     machines = db.scalars(
-        select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True)).order_by(Machine.sort_order, Machine.machine_code)
+        select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_code)
     ).unique().all()
 
     jobs = db.scalars(
-        select(ToolJob).options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator)).where(ToolJob.status != "CANCELLED")
+        select(ToolJob).options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator)).where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
     ).unique().all()
 
     total_machines = len(machines)
@@ -530,7 +530,7 @@ def get_utilization_report(
         e_date = date(year, month, calendar.monthrange(year, month)[1])
 
     machines = db.scalars(
-        select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True)).order_by(Machine.sort_order, Machine.machine_code)
+        select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_code)
     ).unique().all()
 
     machine_rows = []
@@ -655,7 +655,7 @@ def get_operational_analytics(
         ]}
 
     # Default job-centric operational reports: planned_vs_actual, pending, paused, urgent, completed, delays
-    stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine))
+    stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.deleted_at.is_(None))
     if machine_id is not None:
         stmt = stmt.where(ToolJob.assigned_machine_id == machine_id)
     jobs = db.scalars(stmt.order_by(ToolJob.created_at.desc())).unique().all()

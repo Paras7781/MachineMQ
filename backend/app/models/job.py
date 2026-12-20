@@ -68,6 +68,7 @@ class ToolJob(Base, TimestampMixin):
     is_urgent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
     assigned_machine = relationship("Machine", foreign_keys=[assigned_machine_id])
     assigned_operator = relationship("User", foreign_keys=[assigned_operator_id])

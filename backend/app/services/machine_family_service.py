@@ -303,7 +303,13 @@ def list_machine_families_with_suggestions(db: Session, company_id: int) -> List
     for fam in fams:
         seq = next_available_sequence(db, fam)
         count = int(
-            db.scalar(select(func.count(Machine.id)).where(Machine.machine_family_id == fam.id)) or 0
+            db.scalar(
+                select(func.count(Machine.id)).where(
+                    Machine.machine_family_id == fam.id,
+                    Machine.deleted_at.is_(None),
+                )
+            )
+            or 0
         )
         out.append(
             {

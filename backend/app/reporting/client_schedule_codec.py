@@ -113,6 +113,7 @@ def canonical_job_number(
     existing = db.scalar(
         select(ToolJob).where(
             ToolJob.company_id == company_id,
+            ToolJob.deleted_at.is_(None),
             func.lower(ToolJob.job_order_no) == clean_order.lower(),
             func.lower(func.coalesce(ToolJob.item_no, ToolJob.serial_number)) == clean_item.lower(),
         )
@@ -124,6 +125,7 @@ def canonical_job_number(
     legacy = db.scalar(
         select(ToolJob).where(
             ToolJob.company_id == company_id,
+            ToolJob.deleted_at.is_(None),
             func.lower(ToolJob.job_number) == clean_order.lower(),
         )
     )
@@ -132,19 +134,28 @@ def canonical_job_number(
         if legacy.job_order_no is None and legacy_item.lower() == clean_item.lower():
             return legacy, legacy.job_number
 
-    # Compound key if job_order_no already used by a different item_no
+    # Compound key if job_order_no already used (even archived)
+    any_legacy = db.scalar(
+        select(ToolJob.id).where(
+            ToolJob.company_id == company_id,
+            func.lower(ToolJob.job_number) == clean_order.lower(),
+        )
+    )
     compound = f"{clean_order}-{clean_item}"
     existing_comp = db.scalar(
         select(ToolJob).where(
             ToolJob.company_id == company_id,
+            ToolJob.deleted_at.is_(None),
             func.lower(ToolJob.job_number) == compound.lower(),
         )
     )
     if existing_comp:
         return existing_comp, existing_comp.job_number
 
-    if legacy is None:
+    if any_legacy is None:
         return None, clean_order
+    if db.scalar(select(ToolJob.id).where(ToolJob.company_id == company_id, func.lower(ToolJob.job_number) == compound.lower())):
+        return None, f"{compound}-R"
     return None, compound
 
 
@@ -152,7 +163,7 @@ def build_client_schedule_rows(db: Session, company_id: Optional[int] = None) ->
     stmt = (
         select(ToolJob)
         .options(joinedload(ToolJob.assigned_machine))
-        .where(ToolJob.status != "CANCELLED")
+        .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
         .order_by(ToolJob.is_urgent.desc(), ToolJob.id.asc())
     )
     if company_id is not None:
@@ -257,7 +268,7 @@ def generate_client_schedule_excel(
         max_validation_row = max(500, 2 + len(rows) + 100)
 
     # Dynamic active machine validation dropdown list + status validation list
-    m_stmt = select(Machine).where(Machine.is_active.is_(True)).order_by(Machine.sort_order, Machine.machine_name)
+    m_stmt = select(Machine).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_name)
     if company_id is not None:
         m_stmt = m_stmt.where(Machine.company_id == company_id)
     active_machines = db.scalars(m_stmt).all()
@@ -409,10 +420,10 @@ def parse_client_schedule_rows(
     col_mach = _find(["machine_name", "machine_code", "machine"])
 
     machines = db.scalars(select(Machine).where(Machine.company_id == company_id)).all()
-    active_by_name = {m.machine_name.strip().upper(): m for m in machines if m.is_active}
-    active_by_code = {m.machine_code.strip().upper(): m for m in machines if m.is_active}
-    inactive_names = {m.machine_name.strip().upper() for m in machines if not m.is_active} | {
-        m.machine_code.strip().upper() for m in machines if not m.is_active
+    active_by_name = {m.machine_name.strip().upper(): m for m in machines if m.is_active and m.deleted_at is None}
+    active_by_code = {m.machine_code.strip().upper(): m for m in machines if m.is_active and m.deleted_at is None}
+    inactive_names = {m.machine_name.strip().upper() for m in machines if not m.is_active or m.deleted_at is not None} | {
+        m.machine_code.strip().upper() for m in machines if not m.is_active or m.deleted_at is not None
     }
     overrides = {k.strip().upper(): v.strip().upper() for k, v in (machine_mapping_overrides or {}).items()}
 

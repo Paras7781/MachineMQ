@@ -85,14 +85,14 @@ def get_monthly_planning_matrix(
     m_stmt = (
         select(Machine)
         .options(joinedload(Machine.category))
-        .where(Machine.is_active.is_(True))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
         .order_by(Machine.sort_order, Machine.machine_code)
     )
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).unique().all()
 
-    j_stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.status != "CANCELLED")
+    j_stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
     if status_filter:
         j_stmt = j_stmt.where(ToolJob.status == status_filter)
     if priority:
@@ -330,7 +330,7 @@ def get_gantt_schedule(
     win_start = datetime.combine(start_date, datetime.min.time(), tzinfo=tz)
     win_end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=tz)
 
-    m_stmt = select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True)).order_by(Machine.sort_order, Machine.machine_code)
+    m_stmt = select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_code)
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).unique().all()

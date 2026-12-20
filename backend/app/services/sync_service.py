@@ -19,7 +19,7 @@ from app.models.job import (
     ToolJob,
 )
 from app.models.machine import Machine
-from app.models.sync import SyncClient, SyncConflict, SyncOperationLog
+from app.models.sync import SyncClient, SyncConflict, SyncDeletedJob, SyncOperationLog
 from app.reporting.client_schedule_codec import (
     CLIENT_STATUS_ALIASES,
     VALID_CLIENT_WORK_STATUSES,
@@ -27,7 +27,7 @@ from app.reporting.client_schedule_codec import (
     canonical_job_number,
 )
 from app.scheduling.calculations import compute_remaining_minutes, hours_to_minutes, minutes_to_hours
-from app.scheduling.engine import rebalance_machine_schedule
+from app.scheduling.engine import delete_job_safely, rebalance_machine_schedule
 from app.services.audit_service import record_audit
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
@@ -123,8 +123,13 @@ def get_sync_state(db: Session, *, company_id: int, sync_client: Optional[SyncCl
     rows = build_client_schedule_rows(db, company_id=company_id)
     machines = db.scalars(
         select(Machine)
-        .where(Machine.company_id == company_id, Machine.is_active.is_(True))
+        .where(Machine.company_id == company_id, Machine.is_active.is_(True), Machine.deleted_at.is_(None))
         .order_by(Machine.sort_order, Machine.machine_name)
+    ).all()
+    tombstones = db.scalars(
+        select(SyncDeletedJob)
+        .where(SyncDeletedJob.company_id == company_id)
+        .order_by(SyncDeletedJob.id.asc())
     ).all()
     pending_conflicts = int(
         db.scalar(
@@ -135,9 +140,22 @@ def get_sync_state(db: Session, *, company_id: int, sync_client: Optional[SyncCl
         )
         or 0
     )
-    canonical_digest = json.dumps(rows, sort_keys=True)
+    machines_list = [{"id": m.id, "machine_code": m.machine_code, "machine_name": m.machine_name} for m in machines]
+    tombstone_list = [
+        {
+            "job_order_no": t.job_order_no,
+            "item_no": t.item_no,
+            "deleted_revision": int(t.deleted_revision or 1),
+            "deleted_source": t.deleted_source,
+        }
+        for t in tombstones
+    ]
+    canonical_digest = json.dumps(
+        {"rows": rows, "machines": machines_list, "tombstones": tombstone_list},
+        sort_keys=True,
+    )
     state_checksum = hashlib.sha256(canonical_digest.encode("utf-8")).hexdigest()
-    server_rev = sum(int(r["sync_revision"]) for r in rows) + len(rows)
+    server_rev = sum(int(r["sync_revision"]) for r in rows) + len(rows) + sum(int(t["deleted_revision"]) for t in tombstone_list)
 
     if sync_client is not None:
         sync_client.last_seen_at = _utcnow()
@@ -148,7 +166,8 @@ def get_sync_state(db: Session, *, company_id: int, sync_client: Optional[SyncCl
         "server_revision": server_rev,
         "state_checksum": state_checksum,
         "pending_conflicts_count": pending_conflicts,
-        "machines": [{"id": m.id, "machine_code": m.machine_code, "machine_name": m.machine_name} for m in machines],
+        "machines": machines_list,
+        "deleted_tombstones": tombstone_list,
         "valid_statuses": VALID_CLIENT_WORK_STATUSES,
         "rows": rows,
     }
@@ -253,11 +272,19 @@ def push_sync_rows(
             sync_client.workbook_path_hint = workbook_path.strip()
 
         machines = db.scalars(select(Machine).where(Machine.company_id == sync_client.company_id)).all()
-        active_by_name = {m.machine_name.strip().upper(): m for m in machines if m.is_active}
-        active_by_code = {m.machine_code.strip().upper(): m for m in machines if m.is_active}
-        inactive_names = {m.machine_name.strip().upper() for m in machines if not m.is_active} | {
-            m.machine_code.strip().upper() for m in machines if not m.is_active
+        active_by_name = {m.machine_name.strip().upper(): m for m in machines if m.is_active and m.deleted_at is None}
+        active_by_code = {m.machine_code.strip().upper(): m for m in machines if m.is_active and m.deleted_at is None}
+        deleted_names = {m.machine_name.strip().upper() for m in machines if m.deleted_at is not None} | {
+            m.machine_code.strip().upper() for m in machines if m.deleted_at is not None
         }
+        inactive_names = {m.machine_name.strip().upper() for m in machines if not m.is_active and m.deleted_at is None} | {
+            m.machine_code.strip().upper() for m in machines if not m.is_active and m.deleted_at is None
+        }
+
+        tombstones = db.scalars(
+            select(SyncDeletedJob).where(SyncDeletedJob.company_id == sync_client.company_id)
+        ).all()
+        tombstone_by_key = {sync_key(t.job_order_no, t.item_no): t for t in tombstones}
 
         norm_base_revs = {k.strip().lower(): int(v) for k, v in (base_revisions or {}).items() if v is not None}
 
@@ -342,12 +369,16 @@ def push_sync_rows(
                 mk = raw_mach.upper()
                 matched_machine = active_by_name.get(mk) or active_by_code.get(mk)
                 if not matched_machine:
-                    hint = " (machine is deactivated)" if mk in inactive_names else ""
+                    hint = (
+                        " (machine was deleted on website)"
+                        if mk in deleted_names
+                        else (" (machine is deactivated)" if mk in inactive_names else "")
+                    )
                     validation_errors.append(
                         {
                             "row_number": row_num,
                             "column_name": "Machine name",
-                            "message": f"Unknown Machine name '{raw_mach}'{hint}. Configure the machine in MachinaIQ first.",
+                            "message": f"Unknown Machine name '{raw_mach}'{hint}. Assign an active machine in MachinaIQ first.",
                         }
                     )
                     continue
@@ -563,6 +594,76 @@ def push_sync_rows(
                     reason=f"Sync client {sync_client.client_name}",
                 )
             else:
+                if key in tombstone_by_key:
+                    tomb = tombstone_by_key[key]
+                    snap = json.loads(tomb.server_snapshot_json) if tomb.server_snapshot_json else {}
+                    changed_vs_tomb: List[str] = []
+                    if snap:
+                        if str(snap.get("tool_name") or "").strip() != item_desc:
+                            changed_vs_tomb.append("item_description")
+                        if abs(float(snap.get("required_hours", req_h)) - round(req_h, 2)) >= 0.02:
+                            changed_vs_tomb.append("required_hr")
+                        if abs(float(snap.get("completed_hours", comp_h)) - round(comp_h, 2)) >= 0.02:
+                            changed_vs_tomb.append("completed_hrs")
+                    if changed_vs_tomb or not snap:
+                        existing_pending_t = db.scalar(
+                            select(SyncConflict).where(
+                                SyncConflict.company_id == sync_client.company_id,
+                                SyncConflict.job_id.is_(None),
+                                SyncConflict.job_order_no == order_no,
+                                SyncConflict.item_no == item_no,
+                                SyncConflict.status == "PENDING",
+                            )
+                        )
+                        server_deleted_snap = {
+                            "deleted_on_server": True,
+                            "deleted_source": tomb.deleted_source,
+                            "deleted_at": tomb.deleted_at.isoformat() if tomb.deleted_at else None,
+                            "reason": tomb.reason,
+                            "job_order_no": order_no,
+                            "item_no": item_no,
+                            **snap,
+                        }
+                        fields = ["deleted_on_server", *changed_vs_tomb]
+                        msg = f"Job {order_no} (Item {item_no}) was deleted on the website while modified or present locally."
+                        if existing_pending_t:
+                            existing_pending_t.local_payload_json = json.dumps(local_payload)
+                            existing_pending_t.server_payload_json = json.dumps(server_deleted_snap)
+                            existing_pending_t.conflicting_fields_json = json.dumps(fields)
+                            existing_pending_t.resolution_note = msg
+                            c_obj = existing_pending_t
+                        else:
+                            c_obj = SyncConflict(
+                                company_id=sync_client.company_id,
+                                sync_client_id=sync_client.id,
+                                job_id=None,
+                                job_order_no=order_no,
+                                item_no=item_no,
+                                local_payload_json=json.dumps(local_payload),
+                                server_payload_json=json.dumps(server_deleted_snap),
+                                conflicting_fields_json=json.dumps(fields),
+                                status="PENDING",
+                                resolution_note=msg,
+                            )
+                            db.add(c_obj)
+                            db.flush()
+                        conflicts_created.append(
+                            {
+                                "conflict_id": c_obj.id,
+                                "job_id": None,
+                                "job_order_no": order_no,
+                                "item_no": item_no,
+                                "conflicting_fields": fields,
+                                "reason": msg,
+                            }
+                        )
+                        execution_warnings.append(f"{order_no} (Item {item_no}): {msg}")
+                    else:
+                        execution_warnings.append(
+                            f"{order_no} (Item {item_no}): Skipped stale row deleted on website ({tomb.deleted_source})."
+                        )
+                    continue
+
                 if canon_job_no.lower() in allocated_job_numbers:
                     canon_job_no = f"{order_no}-{item_no}"
                 allocated_job_numbers.add(canon_job_no.lower())
@@ -635,7 +736,11 @@ def push_sync_rows(
         missing_in_file_jobs: List[Dict[str, Any]] = []
         if keys_to_check:
             active_jobs = db.scalars(
-                select(ToolJob).where(ToolJob.company_id == sync_client.company_id, ToolJob.status != "CANCELLED")
+                select(ToolJob).where(
+                    ToolJob.company_id == sync_client.company_id,
+                    ToolJob.status != "CANCELLED",
+                    ToolJob.deleted_at.is_(None),
+                )
             ).all()
             for aj in active_jobs:
                 k = sync_key(aj.job_order_no or aj.job_number, aj.item_no or aj.serial_number)
@@ -785,7 +890,101 @@ def resolve_sync_conflict(
             return {"conflict_id": conflict.id, "status": conflict.status}
 
         if not job:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Target job no longer exists")
+            # Handle deleted_on_server conflict recovery if APPLY_LOCAL or MERGED was chosen explicitly
+            local_payload = json.loads(conflict.local_payload_json)
+            chosen = {**local_payload, **(merged_values or {})} if res == "MERGED" else local_payload
+            order_no = conflict.job_order_no
+            item_no = conflict.item_no
+            tomb = db.scalar(
+                select(SyncDeletedJob).where(
+                    SyncDeletedJob.company_id == actor.company_id,
+                    func.lower(SyncDeletedJob.job_order_no) == order_no.lower(),
+                    func.lower(SyncDeletedJob.item_no) == item_no.lower(),
+                )
+            )
+            if tomb:
+                db.delete(tomb)
+            req_h = float(chosen.get("required_hr", 1.0))
+            comp_h = float(chosen.get("completed_hrs", 0.0))
+            req_m = hours_to_minutes(req_h)
+            comp_m = hours_to_minutes(comp_h)
+            rem_m = compute_remaining_minutes(req_m, comp_m)
+            mach_name = str(chosen.get("machine_name") or "").strip()
+            target_machine = None
+            if mach_name:
+                machines = db.scalars(
+                    select(Machine).where(Machine.company_id == actor.company_id, Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+                ).all()
+                target_machine = {m.machine_name.strip().upper(): m for m in machines}.get(mach_name.upper()) or {
+                    m.machine_code.strip().upper(): m for m in machines
+                }.get(mach_name.upper())
+            archived_job = db.scalar(
+                select(ToolJob).where(
+                    ToolJob.company_id == actor.company_id,
+                    ToolJob.deleted_at.is_not(None),
+                    func.lower(func.coalesce(ToolJob.job_order_no, ToolJob.job_number)) == order_no.lower(),
+                    func.lower(func.coalesce(ToolJob.item_no, ToolJob.serial_number)) == item_no.lower(),
+                )
+            )
+            raw_stat = str(chosen.get("work_status") or "").strip().upper()
+            mapped_stat = CLIENT_STATUS_ALIASES.get(raw_stat, "PAUSED" if comp_m > 0 else ("SCHEDULED" if target_machine else "PENDING"))
+            if mapped_stat == "RUNNING":
+                mapped_stat = "PAUSED" if comp_m > 0 else ("SCHEDULED" if target_machine else "PENDING")
+            if archived_job:
+                archived_job.deleted_at = None
+                archived_job.tool_name = str(chosen.get("item_description") or archived_job.tool_name).strip()
+                archived_job.required_minutes = req_m
+                archived_job.completed_minutes = comp_m
+                archived_job.remaining_minutes = rem_m
+                archived_job.is_overrun = comp_m > req_m
+                archived_job.overrun_minutes = max(0, comp_m - req_m)
+                archived_job.status = mapped_stat
+                archived_job.assigned_machine_id = target_machine.id if target_machine else None
+                archived_job.sync_revision = int(archived_job.sync_revision or 1) + 1
+                restored_job = archived_job
+            else:
+                _, canon_no = canonical_job_number(db, company_id=actor.company_id, job_order_no=order_no, item_no=item_no)
+                restored_job = ToolJob(
+                    company_id=actor.company_id,
+                    job_number=canon_no,
+                    serial_number=item_no,
+                    job_order_no=order_no,
+                    item_no=item_no,
+                    tool_name=str(chosen.get("item_description") or order_no).strip(),
+                    required_minutes=req_m,
+                    completed_minutes=comp_m,
+                    remaining_minutes=rem_m,
+                    is_overrun=comp_m > req_m,
+                    overrun_minutes=max(0, comp_m - req_m),
+                    assigned_machine_id=target_machine.id if target_machine else None,
+                    priority="NORMAL",
+                    status=mapped_stat,
+                    sync_revision=1,
+                    last_synced_at=_utcnow(),
+                )
+                db.add(restored_job)
+                db.flush()
+            if target_machine:
+                if not db.scalar(select(MachineJobQueue).where(MachineJobQueue.machine_id == target_machine.id, MachineJobQueue.job_id == restored_job.id)):
+                    db.add(MachineJobQueue(machine_id=target_machine.id, job_id=restored_job.id, queue_position=1))
+                rebalance_machine_schedule(db, machine_id=target_machine.id, actor=actor, trigger_reason=f"sync_conflict_{conflict.id}", commit=False)
+            conflict.job_id = restored_job.id
+            conflict.status = f"RESOLVED_{res}"
+            conflict.resolution_note = resolution_note
+            conflict.resolved_at = _utcnow()
+            record_audit(
+                db,
+                actor_user_id=actor.id,
+                actor_username=actor.username,
+                action="SYNC_CONFLICT_RESOLVE",
+                entity_type="sync_conflict",
+                entity_id=conflict.id,
+                updated_values={"restored_job": _build_server_snapshot(restored_job)},
+                reason=resolution_note,
+            )
+            emit_realtime_event(db, event_type="job.updated", entity_type="tool_job", entity_id=restored_job.id, payload={"conflict_resolved": conflict.id})
+            db.commit()
+            return {"conflict_id": conflict.id, "status": conflict.status, "job": _build_server_snapshot(restored_job)}
 
         local_payload = json.loads(conflict.local_payload_json)
         chosen = {**local_payload, **(merged_values or {})} if res == "MERGED" else local_payload
@@ -806,7 +1005,7 @@ def resolve_sync_conflict(
         mach_name = str(chosen.get("machine_name") or "").strip()
         target_machine: Optional[Machine] = None
         if mach_name:
-            machines = db.scalars(select(Machine).where(Machine.company_id == actor.company_id, Machine.is_active.is_(True))).all()
+            machines = db.scalars(select(Machine).where(Machine.company_id == actor.company_id, Machine.is_active.is_(True), Machine.deleted_at.is_(None))).all()
             by_name = {m.machine_name.strip().upper(): m for m in machines}
             by_code = {m.machine_code.strip().upper(): m for m in machines}
             target_machine = by_name.get(mach_name.upper()) or by_code.get(mach_name.upper())
@@ -902,61 +1101,19 @@ def confirm_delete_missing_jobs(
     job_ids: List[int],
     reason: str,
 ) -> Dict[str, Any]:
-    with _SYNC_LOCK:
-        actor = WorkspaceActor(company_id=sync_client.company_id, username=f"sync:{sync_client.client_name}")
-        cancelled_ids: List[int] = []
-        skipped_running_ids: List[int] = []
-        affected_machines: set[int] = set()
-        today = date.today()
-
-        for jid in job_ids:
-            job = db.get(ToolJob, jid)
-            if not job or job.company_id != sync_client.company_id or job.status == "CANCELLED":
-                continue
-            if job.status == "RUNNING":
-                skipped_running_ids.append(job.id)
-                continue
-            prev_status = job.status
-            job.status = "CANCELLED"
-            job.sync_revision = int(job.sync_revision or 1) + 1
-            db.add(JobStatusHistory(job_id=job.id, from_status=prev_status, to_status="CANCELLED", reason=reason))
-            if job.assigned_machine_id:
-                affected_machines.add(job.assigned_machine_id)
+    actor = WorkspaceActor(company_id=sync_client.company_id, username=f"sync:{sync_client.client_name}")
+    cancelled_ids: List[int] = []
+    skipped_running_ids: List[int] = []
+    for jid in job_ids:
+        job = db.get(ToolJob, jid)
+        if not job or job.company_id != sync_client.company_id or job.deleted_at is not None:
+            continue
+        try:
+            delete_job_safely(db, job_id=jid, actor=actor, reason=reason, source="EXCEL_SYNC_CONFIRM")
+            cancelled_ids.append(jid)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                skipped_running_ids.append(jid)
             else:
-                for alloc in db.scalars(
-                    select(DailyMachineAllocation).where(
-                        DailyMachineAllocation.job_id == job.id,
-                        DailyMachineAllocation.allocation_date >= today,
-                    )
-                ).all():
-                    db.delete(alloc)
-            record_audit(
-                db,
-                actor_user_id=None,
-                actor_username=actor.username,
-                action="SYNC_CONFIRM_DELETE",
-                entity_type="tool_job",
-                entity_id=job.id,
-                previous_values={"status": prev_status},
-                updated_values={"status": "CANCELLED"},
-                reason=reason,
-            )
-            cancelled_ids.append(job.id)
-
-        db.flush()
-        for m_id in sorted(affected_machines):
-            rebalance_machine_schedule(
-                db,
-                machine_id=m_id,
-                actor=actor,
-                anchor_date=today,
-                trigger_reason="sync_confirm_delete",
-                commit=False,
-            )
-
-        if cancelled_ids:
-            enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="sync_confirm_delete")
-            emit_realtime_event(db, event_type="job.cancelled", entity_type="tool_job", entity_id=cancelled_ids[0], payload={"cancelled_ids": cancelled_ids})
-
-        db.commit()
-        return {"cancelled_ids": cancelled_ids, "skipped_running_ids": skipped_running_ids}
+                raise
+    return {"cancelled_ids": cancelled_ids, "skipped_running_ids": skipped_running_ids}

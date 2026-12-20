@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Edit2, Plus, Power } from "lucide-react";
+import { CheckCircle2, Edit2, FolderCog, Plus, Power, Trash2 } from "lucide-react";
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
+import { DeleteConfirmModal } from "../components/ui/DeleteConfirmModal";
 import { Modal } from "../components/ui/Modal";
 import type { Machine, MachineCategory, MachineFamily } from "../types";
 
@@ -17,6 +18,15 @@ export function MachinesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Machine | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [showTaxonomy, setShowTaxonomy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    kind: "machine" | "category" | "family";
+    id: number;
+    label: string;
+    consequences: string;
+  } | null>(null);
+  const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -158,6 +168,35 @@ export function MachinesPage() {
     },
   });
 
+  const deleteMut = useMutation({
+    mutationFn: (target: { kind: "machine" | "category" | "family"; id: number }) => {
+      if (target.kind === "machine") return apiFetch<any>(`/machines/${target.id}`, { method: "DELETE" });
+      if (target.kind === "category") return apiFetch<any>(`/machines/categories/${target.id}`, { method: "DELETE" });
+      return apiFetch<any>(`/machines/families/${target.id}`, { method: "DELETE" });
+    },
+    onSuccess: (res, vars) => {
+      setDeleteErr(null);
+      setDeleteTarget(null);
+      const label =
+        vars.kind === "machine"
+          ? `Machine ${res.machine_code || ""} ${res.mode === "archived" ? "archived (history preserved)" : "deleted"}`
+          : vars.kind === "category"
+          ? `Category '${res.name || ""}' ${res.mode === "archived" ? "archived" : "deleted"}`
+          : `Machine family '${res.name || ""}' deleted`;
+      setFeedbackMsg(label);
+      queryClient.invalidateQueries({ queryKey: ["machines"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-categories"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-families"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["planning"] });
+      queryClient.invalidateQueries({ queryKey: ["utilization"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-history"] });
+    },
+    onError: (e: any) => setDeleteErr(e?.message || "Failed to delete record"),
+  });
+
   const openCreate = () => {
     setEditing(null);
     setCodeManuallyEdited(false);
@@ -220,11 +259,18 @@ export function MachinesPage() {
           <h1 className="text-lg font-bold text-navy-950 dark:text-white">Machine Master</h1>
           <p className="text-xs text-slate-500">Configure machining centers, daily capacities, specifications, and operational status.</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <label className="flex items-center gap-1.5 text-xs">
             <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
             Show deactivated
           </label>
+          <button
+            type="button"
+            onClick={() => setShowTaxonomy((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
+          >
+            <FolderCog className="h-3.5 w-3.5" /> Categories &amp; Families
+          </button>
           <button
             type="button"
             onClick={openCreate}
@@ -234,6 +280,88 @@ export function MachinesPage() {
           </button>
         </div>
       </div>
+
+      {feedbackMsg && (
+        <div className="flex items-center justify-between rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <CheckCircle2 className="h-4 w-4" /> {feedbackMsg}
+          </span>
+          <button type="button" onClick={() => setFeedbackMsg(null)} className="text-[11px] underline">Dismiss</button>
+        </div>
+      )}
+
+      {showTaxonomy && (
+        <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-3.5 text-xs dark:border-slate-800 dark:bg-slate-900 lg:grid-cols-2">
+          <div>
+            <h2 className="mb-2 font-bold">Machine Categories ({categories.length})</h2>
+            {categories.length === 0 ? (
+              <p className="text-slate-500">No categories created yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+                {categories.map((cat) => (
+                  <div key={cat.id} className="flex items-center justify-between px-2.5 py-2">
+                    <div>
+                      <span className="font-semibold">{cat.name}</span>
+                      <span className="ml-2 font-mono text-[10px] text-slate-500">{cat.code}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteErr(null);
+                        setDeleteTarget({
+                          kind: "category",
+                          id: cat.id,
+                          label: cat.name,
+                          consequences: "Unused categories are deleted permanently. Categories still assigned to active machines cannot be deleted until machines are reassigned.",
+                        });
+                      }}
+                      className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/40"
+                      title={`Delete category ${cat.name}`}
+                      aria-label={`Delete category ${cat.name}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <h2 className="mb-2 font-bold">Machine Families ({families.length})</h2>
+            {families.length === 0 ? (
+              <p className="text-slate-500">No machine families yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+                {families.map((fam) => (
+                  <div key={fam.id} className="flex items-center justify-between px-2.5 py-2">
+                    <div>
+                      <span className="font-semibold">{fam.name}</span>
+                      <span className="ml-2 font-mono text-[10px] text-slate-500">{fam.code_prefix} • {fam.machines_count} machine(s)</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteErr(null);
+                        setDeleteTarget({
+                          kind: "family",
+                          id: fam.id,
+                          label: `${fam.name} (${fam.code_prefix})`,
+                          consequences: "Families with no remaining active machines are removed safely while preserving retired machine code history.",
+                        });
+                      }}
+                      className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/40"
+                      title={`Delete family ${fam.name}`}
+                      aria-label={`Delete family ${fam.name}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <table className="w-full border-collapse text-left text-xs">
@@ -288,6 +416,23 @@ export function MachinesPage() {
                       title={m.is_active ? "Deactivate" : "Reactivate"}
                     >
                       <Power className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteErr(null);
+                        setDeleteTarget({
+                          kind: "machine",
+                          id: m.id,
+                          label: `${m.machine_code} — ${m.machine_name}`,
+                          consequences: "Machines with active/pending jobs cannot be deleted until jobs are reassigned or removed. Unused machines are permanently deleted; machines with historical machining hours are archived safely.",
+                        });
+                      }}
+                      className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/40"
+                      title={`Delete ${m.machine_code}`}
+                      aria-label={`Delete machine ${m.machine_code}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </td>
@@ -473,6 +618,28 @@ export function MachinesPage() {
           </div>
         </div>
       </Modal>
+
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteErr(null);
+        }}
+        onConfirm={() => {
+          if (deleteTarget) deleteMut.mutate({ kind: deleteTarget.kind, id: deleteTarget.id });
+        }}
+        entityType={
+          deleteTarget?.kind === "category"
+            ? "Machine Category"
+            : deleteTarget?.kind === "family"
+            ? "Machine Family"
+            : "Machine"
+        }
+        entityLabel={deleteTarget?.label || ""}
+        consequences={deleteTarget?.consequences}
+        errorMessage={deleteErr}
+        isPending={deleteMut.isPending}
+      />
     </div>
   );
 }

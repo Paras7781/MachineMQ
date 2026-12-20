@@ -58,3 +58,23 @@ class SyncConflict(Base, TimestampMixin):
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     job = relationship("ToolJob")
+
+
+class SyncDeletedJob(Base):
+    """Tombstone markers preventing stale offline Excel rows from recreating deleted jobs."""
+
+    __tablename__ = "sync_deleted_jobs"
+    __table_args__ = (
+        UniqueConstraint("company_id", "job_order_no", "item_no", name="uq_sync_deleted_order_item"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False, index=True)
+    job_order_no: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    item_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    job_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    deleted_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    deleted_source: Mapped[str] = mapped_column(String(32), default="WEBSITE", nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    server_snapshot_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

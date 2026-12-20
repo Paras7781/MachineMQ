@@ -181,12 +181,15 @@ class SyncEngine:
                 res = api.push_rows(payload)
                 self.store.mark_queue_done(item["id"])
                 latest_state = res.get("state")
+                applied = False
                 if latest_state:
                     rows = latest_state.get("rows", [])
                     rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows}
                     self.store.replace_known_revisions(rev_map)
-                    self.store.set_kv("last_server_checksum", str(latest_state.get("state_checksum") or ""))
-                if item.get("file_checksum"):
+                    if not res.get("conflicts_created") and not res.get("validation_errors") and not res.get("missing_in_file_jobs"):
+                        if not is_excel_locked(wb_path)[0]:
+                            applied = self._apply_server_state_to_local(wb_path, latest_state)
+                if not applied and item.get("file_checksum"):
                     self.store.set_kv("last_synced_file_checksum", item["file_checksum"])
                 self._emit_status(
                     conflicts=res.get("conflicts_created", []),
@@ -332,16 +335,19 @@ class SyncEngine:
                     self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
                 return self.status_snapshot
 
-            # Step 4: No local modification -> check server updates to pull down to local workbook
+            # Step 4: No local modification -> check server updates or unresolved draft cleanup after conflict resolution
             try:
                 state = flushed_state or api.fetch_state()
                 server_sha = str(state.get("state_checksum") or "")
                 last_srv_sha = self.store.get_kv("last_server_checksum")
-                if server_sha != last_srv_sha:
+                pending_conflicts = int(state.get("pending_conflicts_count") or 0)
+                needs_pull = (server_sha != last_srv_sha) or (current_sha != self.store.get_kv("last_written_file_checksum"))
+                if needs_pull and pending_conflicts == 0:
                     self._apply_server_state_to_local(wb_path, state)
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 self.store.set_kv("last_sync_at", now_str)
-                self._emit_status(state="SYNCED", last_sync_at=now_str, last_error="")
+                final_state = "CONFLICT" if pending_conflicts > 0 else "SYNCED"
+                self._emit_status(state=final_state, last_sync_at=now_str, last_error="" if pending_conflicts == 0 else f"{pending_conflicts} pending conflict(s) on server.")
             except SyncApiError as exc:
                 self._emit_status(state="OFFLINE" if exc.retryable else "ERROR", last_error=str(exc))
             except PermissionError as exc:

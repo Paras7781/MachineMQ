@@ -4,7 +4,7 @@ from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -37,15 +37,26 @@ router = APIRouter(prefix="/capacity", tags=["Capacity Planning First"])
 
 
 class CapacityCheckRequest(BaseModel):
-    tool_name: str = Field(..., min_length=1, max_length=200)
+    job_order: Optional[str] = Field(None, max_length=200)
+    tool_name: Optional[str] = Field(None, max_length=200)
     required_hours: float = Field(..., gt=0)
     setup_hours: float = Field(0.0, ge=0)
     required_specifications: Optional[str] = None
     category_id: Optional[int] = None
+    selected_machine_id: Optional[int] = None
     compatible_machine_ids: List[int] = Field(default_factory=list)
     earliest_start_date: date
     delivery_deadline: date
     priority: str = "NORMAL"
+
+    @model_validator(mode="after")
+    def sync_job_order_and_tool_name(self) -> "CapacityCheckRequest":
+        val = (self.job_order or self.tool_name or "").strip()
+        if not val:
+            raise ValueError("Job Order is required")
+        self.job_order = val
+        self.tool_name = val
+        return self
 
 
 class ProposedAllocationItem(BaseModel):
@@ -55,8 +66,9 @@ class ProposedAllocationItem(BaseModel):
 
 class AcceptCheckedJobRequest(BaseModel):
     job_number: Optional[str] = None
+    job_order: Optional[str] = Field(None, max_length=200)
     serial_number: Optional[str] = None
-    tool_name: str = Field(..., min_length=1, max_length=200)
+    tool_name: Optional[str] = Field(None, max_length=200)
     operation_type: str = "General machining"
     required_hours: float = Field(..., gt=0)
     setup_hours: float = Field(0.0, ge=0)
@@ -67,6 +79,15 @@ class AcceptCheckedJobRequest(BaseModel):
     allocations: List[ProposedAllocationItem] = Field(default_factory=list)
     allow_overload: bool = False
     overload_reason: Optional[str] = None
+
+    @model_validator(mode="after")
+    def sync_accept_job_order(self) -> "AcceptCheckedJobRequest":
+        val = (self.job_order or self.tool_name or "").strip()
+        if not val:
+            raise ValueError("Job Order is required")
+        self.job_order = val
+        self.tool_name = val
+        return self
 
 
 def _resolve_period_dates(
@@ -123,7 +144,7 @@ def get_capacity_dashboard(
         db.scalars(
             select(Machine)
             .options(joinedload(Machine.category), joinedload(Machine.capabilities))
-            .where(Machine.is_active.is_(True))
+            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
             .order_by(Machine.sort_order, Machine.machine_code)
         )
         .unique()
@@ -134,7 +155,7 @@ def get_capacity_dashboard(
         db.scalars(
             select(ToolJob)
             .options(joinedload(ToolJob.assigned_machine))
-            .where(ToolJob.status != "CANCELLED")
+            .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
         )
         .unique()
         .all()
@@ -330,7 +351,7 @@ def get_machine_wise_capacity(
     m_stmt = (
         select(Machine)
         .options(joinedload(Machine.category))
-        .where(Machine.is_active.is_(True))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
         .order_by(Machine.sort_order, Machine.machine_code)
     )
     if machine_id is not None:
@@ -404,11 +425,13 @@ def evaluate_capacity_for_new_job(
         )
     return evaluate_new_job_capacity(
         db,
+        job_order=payload.job_order,
         tool_name=payload.tool_name,
         required_hours=payload.required_hours,
         setup_hours=payload.setup_hours,
         required_specifications=payload.required_specifications,
         category_id=payload.category_id,
+        selected_machine_id=payload.selected_machine_id,
         compatible_machine_ids=payload.compatible_machine_ids or None,
         earliest_start_date=payload.earliest_start_date,
         delivery_deadline=payload.delivery_deadline,
@@ -423,11 +446,12 @@ def accept_and_schedule_checked_job(
     db: Session = Depends(get_db),
 ):
     machine = db.get(Machine, payload.machine_id)
-    if not machine or not machine.is_active:
+    if not machine or not machine.is_active or machine.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected machine not found or inactive")
 
     tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
     now_dt = datetime.now(tz)
+    order_label = (payload.job_order or payload.tool_name or "").strip()
     gen_num = payload.job_number or f"JOB-{now_dt.strftime('%Y%m%d%H%M%S')}"
     if db.scalar(select(ToolJob).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job number {gen_num} already exists")
@@ -440,7 +464,8 @@ def accept_and_schedule_checked_job(
         company_id=current_user.company_id,
         job_number=gen_num,
         serial_number=payload.serial_number or gen_num,
-        tool_name=payload.tool_name,
+        job_order_no=order_label,
+        tool_name=order_label,
         operation_type=payload.operation_type,
         required_minutes=req_mins,
         completed_minutes=0,

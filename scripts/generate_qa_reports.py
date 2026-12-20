@@ -81,7 +81,7 @@ VERIFIED_RANGE_CASES = {
 # Exact itemized Additional Test Cases (90 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (post pre-deploy fixes)", "PASSED (56 passed, 1 warning)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Phase 8)", "PASSED (60 passed, 1 warning in 166.06s)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
                 ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
@@ -107,6 +107,10 @@ ADDITIONAL_TEST_CASES = [
                 ("test_machine_families.py", "test_machine_family_empty_db_returns_no_hardcoded_families"),
                 ("test_machine_families.py", "test_machine_family_discovery_auto_code_editable_name_new_type_and_retired_skip"),
                 ("test_machine_families.py", "test_concurrent_machine_creation_in_same_family_assigns_unique_codes"),
+                ("test_phase8_deletions_checker_and_sync.py", "test_job_deletion_unused_historical_running_guard_and_urgent_unblock"),
+                ("test_phase8_deletions_checker_and_sync.py", "test_machine_category_family_report_notification_and_calendar_deletions"),
+                ("test_phase8_deletions_checker_and_sync.py", "test_capacity_checker_job_order_category_machine_filter_and_readonly_behavior"),
+                ("test_phase8_deletions_checker_and_sync.py", "test_sync_tombstones_website_deletion_propagation_simultaneous_conflict_and_machine_lists"),
                 ("test_realtime_broker.py", "test_publish_from_worker_thread_wakes_subscriber_event_loop"),
                 ("test_realtime_broker.py", "test_job_event_reaches_subscriber_after_database_commit"),
                 ("test_remaining_hours_planning.py", "test_remaining_hours_100_req_30_comp_distributes_22_22_22_4_and_preserves_past"),
@@ -145,7 +149,7 @@ ADDITIONAL_TEST_CASES = [
         )
     ],
     *[
-        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (12 passed in 924ms / 5.26s)", "frontend/tests/app.test.tsx", "PASS")
+        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (14 passed in 2891ms / 15.75s)", "frontend/tests/app.test.tsx", "PASS")
         for i, desc in enumerate(
             [
                 "Unified AppLayout with all 17 routes & zero auth/user-role links",
@@ -160,15 +164,18 @@ ADDITIONAL_TEST_CASES = [
                 "formatIstTime & formatIstDateTime conversion to Asia/Kolkata IST",
                 "OperatorWorkspacePage Start Urgent Job CTA, Resume lock & overrun/unplanned alerts",
                 "MachinesPage auto-suggests unique code and name for existing family or new machine type",
+                "CapacityCheckerPage Job Order label, searchable Category & Available Machines dropdowns, and reset",
+                "DeleteConfirmModal confirmation dialogs across MachinesPage, JobsPage & ReportsPage",
             ],
             1,
         )
     ],
-    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 2.85s", "frontend/package.json", "PASS"),
-    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (resilient _loop)", "One-file exe builds and exits 0", "PASSED: rebuilt cleanly (ExitCode 0)", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 16.42s", "frontend/package.json", "PASS"),
+    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (Phase 8 conflict-recovery fix)", "One-file exe builds and exits 0", "PASSED: built 18,263,747 bytes, --check ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("PHASE8-E2E-01", "Phase 8 Playwright", "Capacity Checker Job Order/category/machine filter, 2-browser SSE deletion sync, machine/category/report/notification deletes, Excel tombstone & conflict, Audit Logs & 390px mobile", "All steps pass with 0 console/page errors", "PASSED (9 screenshots captured, 0 mobile overflow)", "phase8_screenshots/", "PASS"),
     ("ACCEPT-GUI-01", "Pre-Deploy Live GUI", "Real MachinaIQ_Sync.exe GUI + Excel 16.0 lock/visuals + 2-way sync + conflict KEEP_SERVER (58h) + offline/restart + urgent 100->30->20->70h + 10 screenshots", "All checks pass end-to-end", "PASSED: init 3.29s, edit+add 0.43s, web->xl 5.01s, offline flush 4.19s, Excel COM write note documented", "pre_deploy_acceptance/", "PASS"),
     ("UI-PERM-01", "UI Permutations", "Playwright TC-253..TC-270 granular UI checks across 17 routes & 390/390 mobile", "All 18 checks pass with 0 page errors", "PASSED: 18/18 checks passed in 29s", "scratch/run_ui_permutations.py", "PASS"),
-    ("PG-DDL-01", "Alembic PG DDL", "Offline PostgreSQL DDL generation for e5a1b2c3d401 -> f6b2c3d4e501", "Clean transactional PostgreSQL DDL emitted", "PASSED: valid CREATE TABLE/INDEX/ALTER TABLE/FK SQL", "alembic upgrade d4b9f2c1a801:f6b2c3d4e501 --sql", "PASS"),
+    ("PG-DDL-01", "Alembic PG DDL", "Offline PostgreSQL DDL generation for f6b2c3d4e501 -> g7c3d4e5f601", "Clean transactional PostgreSQL DDL emitted", "PASSED: valid CREATE TABLE/INDEX/ALTER TABLE/FK SQL", "alembic upgrade f6b2c3d4e501:g7c3d4e5f601 --sql", "PASS"),
     ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 40s (6 screenshots captured)", "scripts/e2e_browser_verify.py", "PASS"),
     ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 167.39ms, plan 104.71ms, jobs 70.23ms, 2.43MB", "Local SQLite harness", "PASS"),
     ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 102.33ms, plan 181.20ms, jobs 59.08ms, 1.27MB", "Local SQLite harness", "PASS"),
@@ -194,7 +201,7 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
     ("REQ-03", "Machine master CRUD, 0-24h validation & trimming", "Inline UI validation + Pydantic field validators", "machine.py, MachinesPage.tsx", "PYTEST-28, VITEST-05, LIVE-01", "Inline error on empty/invalid hours; whitespace trimmed", "Verified live on /machines", "PASS", "Done"),
     ("REQ-04", "Capacity calculations & overlapping downtime deduplication", "Interval union + integer minute arithmetic + zero-div guard", "calculations.py", "PYTEST-01,02,07, LIVE-08", "Exact metrics & Dec 28 4h+4h union = 6h (16h net)", "Verified on Neon & Pytest", "PASS", "Done"),
     ("REQ-05", "Job status semantics & automatic cross-month scheduling", "PENDING until allocated; auto_schedule_job/batch + preview UI", "engine.py, jobs.py, planning.py, JobsPage.tsx", "PYTEST-25,26, LIVE-02,10", "Dec 17-22 exact 22,22,22,0,22,12h; cross-month setup verified", "Verified live on Render & pytest", "PASS", "Done"),
-    ("REQ-06", "Capacity Checker feasibility & shortage detection", "Evaluates net free slots without persisting until confirm", "capacity_checker.py, CapacityCheckerPage.tsx", "PYTEST-03, LIVE-06", "40h feasible, 600h shortage flagged", "Verified live on Render", "PASS", "Done"),
+    ("REQ-06", "Capacity Checker feasibility, Job Order rename, searchable Category & Available Machines dropdowns", "Evaluates net free slots, unavailability reasons & shortages read-only until confirm; category-filtered machine dropdown", "capacity_checker.py, capacity.py, CapacityCheckerPage.tsx, SearchableSelect.tsx", "PYTEST-03,26, VITEST-13, PHASE8-E2E-01", "Job Order + Category/Machine filters & read-only until confirm", "Verified in pytest, Vitest & Playwright E2E", "PASS", "Done"),
     ("REQ-07", "Production Planning matrix, Gantt & 409 overload guard", "Monthly grid + Batch auto-schedule + 409 check", "ProductionPlanningPage.tsx, planning.py", "PYTEST-24, E2E-01", "409 returned on overload unless authorized", "Verified in pytest", "PASS", "Done"),
     ("REQ-08", "LiveTimer HH:MM:SS + SSE multi-browser sync + race guard", "UTC timestamps + post-commit SSE + IntegrityError 409 guard", "engine.py, realtime_service.py, LiveTimer.tsx", "PYTEST-13,14,26, LIVE-07", "2-browser live timer sync & concurrent start returns 200/409", "Verified in pytest (33 passed) & live Render", "PASS", "Done"),
     ("REQ-09", "Urgent safe interruption, allocation rebalance & resume", "Pause active, schedule urgent & rebalance displaced allocations", "engine.py, UrgentInsertModal.tsx", "PYTEST-08,20,25, LIVE-07", "50+5=55h & 100+15=115h with zero lost progress", "Verified live on Neon & pytest", "PASS", "Done"),
@@ -205,13 +212,15 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
     ("REQ-14", "Two-way local Excel sync & MachinaIQ_Sync.exe desktop companion", "Revocable sync tokens, idempotency, conflict resolution, timer guard, offline SQLite queue, lock detection & backups", "sync_service.py, sync.py, sync_client/, SettingsPage.tsx", "PYTEST-52, DESKTOP-01, E2E-01", "Full bidirectional sync with conflict/lock/offline safety", "Verified in pytest, E2E & PyInstaller exe --check (ExitCode 0)", "PASS", "Deploy feature branch after approval"),
     ("REQ-15", "Machine family selection & auto-generated unique codes", "MachineFamily model, prefix suggestions, + New Machine Type & concurrency-safe creation", "machine_family_service.py, machines.py, MachinesPage.tsx", "PYTEST-21,22,23, VITEST-12, E2E-01", "Unique auto-increment codes without collisions", "Verified in pytest, Vitest & E2E", "PASS", "Done"),
     ("REQ-16", "Urgent auto-resume with physical readiness & carry-forward rollover", "reconcile_overdue_schedules + readiness confirmation checkbox + Future Planned/Unallocated columns", "engine.py, report_worker.py, ProductionPlanningPage.tsx, OperatorWorkspacePage.tsx", "PYTEST-55,56, VITEST-08, E2E-01", "Auto-resumes only on readiness; midnight rollover reconciled cleanly", "Verified in pytest, Vitest & E2E", "PASS", "Done"),
+    ("REQ-17", "Comprehensive safe Delete across Machines, Jobs, Categories, Families, Reports, Notifications & Calendar + Excel tombstones", "DELETE endpoints with 409 dependency guards, historical archival vs hard delete, urgent unblock, SyncDeletedJob tombstones & DeleteConfirmModal", "machines.py, engine.py, jobs.py, reports.py, system.py, sync_service.py, sync_engine.py, DeleteConfirmModal.tsx", "PYTEST-24,25,27, VITEST-14, PHASE8-E2E-01", "Safe delete across UI + Excel sync propagation without ghost resurrection", "Verified in pytest (60/60), Vitest (14/14) & Playwright 2-browser E2E", "PASS", "Run g7c3d4e5f601 on migration-test branch before deploy"),
 ]
 
 SUITE_EVIDENCE = [
-    ("Backend Pytest (feat/client-requirements-upgrade 961ad22)", "PASS", "56 passed, 0 failed, 1 upstream Starlette warning in 125.55s.", ".\\backend\\.venv\\Scripts\\pytest.exe backend/tests -v --tb=short", "backend/tests/"),
-    ("Frontend Build & Vitest (feat/client-requirements-upgrade 961ad22)", "PASS", "tsc -b && vite build 0 errors (6.31s); Vitest 12 passed (924ms tests / 5.26s total).", "cd frontend; npm test -- --run; npm run build", "frontend/tests/app.test.tsx"),
-    ("MachinaIQ_Sync.exe PyInstaller Build & Smoke Check", "PASS", "Built sync_client/dist/MachinaIQ_Sync.exe (18,261,848 bytes); --check exited 0.", ".\\sync_client\\.venv\\Scripts\\python.exe sync_client\\build_exe.py", "sync_client/dist/MachinaIQ_Sync.exe"),
-    ("Local Playwright Browser E2E (feat/client-requirements-upgrade 961ad22)", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes (40s).", ".\\backend\\.venv\\Scripts\\python.exe scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
+    ("Backend Pytest (feat/client-requirements-upgrade Phase 8)", "PASS", "60 passed, 0 failed, 1 upstream Starlette warning in 166.06s.", ".\\backend\\.venv\\Scripts\\python.exe -m pytest backend/tests -v --tb=short", "backend/tests/"),
+    ("Frontend Build & Vitest (feat/client-requirements-upgrade Phase 8)", "PASS", "tsc -b && vite build 0 errors (16.42s); Vitest 14 passed (2891ms tests / 15.75s total).", "cd frontend; npx vitest run; npm run build", "frontend/tests/app.test.tsx"),
+    ("MachinaIQ_Sync.exe PyInstaller Build & Smoke Check", "PASS", "Built sync_client/dist/MachinaIQ_Sync.exe (18,263,747 bytes) with conflict-recovery checksum fix; --check exited 0.", ".\\sync_client\\.venv\\Scripts\\python.exe sync_client\\build_exe.py", "sync_client/dist/MachinaIQ_Sync.exe"),
+    ("Phase 8 Multi-Browser Playwright E2E (Deletions, Checker, Tombstones & Mobile)", "PASS", "Capacity Checker Job Order/category/machine filter, 2-browser SSE job delete, urgent/hist archival, machine/category/report/notification deletes, Excel sync deletion + conflict, Audit Logs & 390px mobile.", ".\\backend\\.venv\\Scripts\\python.exe .../run_phase8_e2e.py", "phase8_screenshots/"),
+    ("Local Playwright Browser E2E Regression (scripts/e2e_browser_verify.py)", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes (61s).", ".\\backend\\.venv\\Scripts\\python.exe scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
     ("Live Render + Neon Verification (Post-e291463)", "PASS", "Read-only check on https://machinemq.onrender.com: /api/health 200, /api/ready 200, okuma 1 queue [(1,'777'),(2,'d321')], okuma2 queue [(1,'d322')], Start Urgent Job + Resume locked + overrun/unplanned alerts + IST timestamps + 17/17 routes HTTP 200 with 0 console errors.", "Playwright + HTTP read-only checks on https://machinemq.onrender.com", "https://machinemq.onrender.com"),
     ("PostgreSQL Backup & Restore (pg_dump / pg_restore)", "BLOCKED", "pg_dump, pg_restore & psql are NOT installed on this Windows host and Neon DATABASE_URL is kept outside local env.", "Get-Command pg_dump,pg_restore,psql", "DATABASE_VERIFICATION_REPORT.md"),
     ("Live Neon Test Data Cleanup & Empty-State Re-check", "BLOCKED", "Live production/test records preserved on Neon per explicit non-destructive requirement until owner backup + cleanup approval.", "Safeguard in Section 4", "FINAL_QA_REPORT.md Sec 4"),

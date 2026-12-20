@@ -19,6 +19,7 @@ from app.reporting.client_schedule_codec import (
 from app.reporting.report_runner import run_report_generation
 from app.schemas.reporting import GenerateReportRequest
 from app.services.audit_service import record_audit
+from app.services.realtime_service import emit_realtime_event
 
 router = APIRouter(tags=["Reports & Excel Import"])
 
@@ -293,6 +294,56 @@ def download_report_by_id(
             headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
         )
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report file missing")
+
+
+@router.delete("/reports/{report_id}")
+def delete_generated_report(
+    report_id: int,
+    reason: Optional[str] = Query(None),
+    current_user: WorkspaceActor = Depends(get_workspace_actor),
+    db: Session = Depends(get_db),
+):
+    rec = db.get(GeneratedReport, report_id)
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report record not found")
+
+    file_name = Path(rec.file_path).name
+    fmt = rec.report_format
+    yr = rec.planning_year
+    mo = rec.planning_month
+    hist_path = Path(rec.history_path) if rec.history_path else None
+
+    db.delete(rec)
+    db.flush()
+
+    if hist_path and hist_path.exists():
+        # Only unlink historical snapshot file if no other report row points to it
+        still_used = db.scalar(select(GeneratedReport.id).where(GeneratedReport.history_path == str(hist_path)))
+        if not still_used:
+            try:
+                hist_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    record_audit(
+        db,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        action="REPORT_DELETE",
+        entity_type="generated_report",
+        entity_id=report_id,
+        previous_values={"file_name": file_name, "format": fmt, "year": yr, "month": mo},
+        reason=reason,
+    )
+    emit_realtime_event(
+        db,
+        event_type="report.deleted",
+        entity_type="generated_report",
+        entity_id=report_id,
+        payload={"report_id": report_id, "file_name": file_name},
+    )
+    db.commit()
+    return {"id": report_id, "deleted": True, "file_name": file_name}
 
 
 @router.get("/reports/templates/client-schedule")

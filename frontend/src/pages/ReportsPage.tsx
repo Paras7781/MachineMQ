@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, FileArchive, FileSpreadsheet, RefreshCw } from "lucide-react";
+import { CheckCircle2, Download, FileArchive, FileSpreadsheet, RefreshCw, Trash2 } from "lucide-react";
 import { apiDownload, apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
+import { DeleteConfirmModal } from "../components/ui/DeleteConfirmModal";
 import { formatIstDateTime } from "../utils/time";
 
 const ANALYTICAL_TYPES = [
@@ -26,6 +27,9 @@ export function ReportsPage({
 }) {
   const queryClient = useQueryClient();
   const [analyticsType, setAnalyticsType] = useState("planned_vs_actual");
+  const [deleteReportTarget, setDeleteReportTarget] = useState<any | null>(null);
+  const [deleteErr, setDeleteErr] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   const { data: statusData } = useQuery({
     queryKey: ["reports-status", planningYear, planningMonth],
@@ -40,6 +44,18 @@ export function ReportsPage({
   const { data: analytics } = useQuery({
     queryKey: ["analytics-report", analyticsType],
     queryFn: () => apiFetch<any>(`/analytics/reports?report_type=${analyticsType}`),
+  });
+
+  const deleteReportMut = useMutation({
+    mutationFn: (reportId: number) => apiFetch<any>(`/reports/${reportId}`, { method: "DELETE" }),
+    onSuccess: (res) => {
+      setDeleteErr(null);
+      setDeleteReportTarget(null);
+      setFeedbackMsg(`Deleted report record '${res.file_name || ""}'. Production data remains unchanged.`);
+      queryClient.invalidateQueries({ queryKey: ["reports-history"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+    },
+    onError: (e: any) => setDeleteErr(e?.message || "Failed to delete generated report"),
   });
 
   const regenMut = useMutation({
@@ -261,7 +277,14 @@ export function ReportsPage({
 
       {/* Versioned Report History */}
       <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="mb-2 text-sm font-bold">Versioned Report History</h2>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold">Versioned Report History</h2>
+          {feedbackMsg && (
+            <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <CheckCircle2 className="h-3.5 w-3.5" /> {feedbackMsg}
+            </span>
+          )}
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead className="border-b bg-slate-50 text-[11px] uppercase text-slate-600 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300">
@@ -272,7 +295,7 @@ export function ReportsPage({
                 <th className="px-2.5 py-2">Size</th>
                 <th className="px-2.5 py-2">Status</th>
                 <th className="px-2.5 py-2">Generated At</th>
-                <th className="px-2.5 py-2 text-right">Download</th>
+                <th className="px-2.5 py-2 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -285,13 +308,27 @@ export function ReportsPage({
                   <td className="px-2.5 py-1.5"><StatusBadge status={h.status} /></td>
                   <td className="px-2.5 py-1.5 tabular-nums">{formatIstDateTime(h.generated_at)}</td>
                   <td className="px-2.5 py-1.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => apiDownload(`/reports/download/${h.id}?version=history`, `report_${h.id}_${h.report_format.toLowerCase()}`)}
-                      className="rounded border px-2 py-0.5 text-[11px] hover:bg-slate-100 dark:border-slate-700"
-                    >
-                      Get
-                    </button>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => apiDownload(`/reports/download/${h.id}?version=history`, `report_${h.id}_${h.report_format.toLowerCase()}`)}
+                        className="rounded border px-2 py-0.5 text-[11px] hover:bg-slate-100 dark:border-slate-700"
+                      >
+                        Get
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteErr(null);
+                          setDeleteReportTarget(h);
+                        }}
+                        aria-label={`Delete report ${h.report_format} v${h.data_revision}`}
+                        title={`Delete report ${h.report_format} v${h.data_revision}`}
+                        className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -299,6 +336,22 @@ export function ReportsPage({
           </table>
         </div>
       </div>
+
+      <DeleteConfirmModal
+        open={Boolean(deleteReportTarget)}
+        onClose={() => {
+          setDeleteReportTarget(null);
+          setDeleteErr(null);
+        }}
+        onConfirm={() => {
+          if (deleteReportTarget) deleteReportMut.mutate(deleteReportTarget.id);
+        }}
+        entityType="Generated Report"
+        entityLabel={deleteReportTarget ? `${deleteReportTarget.report_format} (Rev v${deleteReportTarget.data_revision})` : ""}
+        consequences="Deletes this generated report artifact from versioned history. Underlying machine, job, and capacity records are not modified."
+        errorMessage={deleteErr}
+        isPending={deleteReportMut.isPending}
+      />
     </div>
   );
 }

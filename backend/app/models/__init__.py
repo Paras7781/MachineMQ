@@ -20,7 +20,7 @@ from app.models.reporting import (
     ReportGenerationJob,
     ReportTemplate,
 )
-from app.models.sync import SyncClient, SyncConflict, SyncOperationLog
+from app.models.sync import SyncClient, SyncConflict, SyncDeletedJob, SyncOperationLog
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
 
 __all__ = [
@@ -56,6 +56,7 @@ __all__ = [
     "ImportError",
     "SyncClient",
     "SyncConflict",
+    "SyncDeletedJob",
     "SyncOperationLog",
     "Notification",
     "AuditLog",
