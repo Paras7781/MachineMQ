@@ -1,4 +1,5 @@
 import io
+import os
 import subprocess
 import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
@@ -429,3 +430,41 @@ def test_security_headers_passcode_lock_and_scale_latency(client):
     assert dash_r.status_code == 200
     assert plan_r.status_code == 200
     assert elapsed < 3.0, f"Dashboard+Planning scale latency too slow: {elapsed:.2f}s"
+
+
+def test_production_openapi_docs_return_404_with_spa_dist_mounted(tmp_path):
+    """Ensure /docs, /redoc, /openapi.json, /docs/oauth2-redirect, and /api/* doc routes return 404 when OPENAPI_ENABLED=false even with SPA dist mounted."""
+    repo_root = Path(__file__).resolve().parents[2]
+    fake_dist = tmp_path / "spa_dist"
+    fake_dist.mkdir(parents=True, exist_ok=True)
+    (fake_dist / "index.html").write_text("<html><body>MachinaIQ SPA</body></html>", encoding="utf-8")
+
+    # Verify with built SPA dist mounted AND without built dist in isolated subprocesses under APP_ENV=production & OPENAPI_ENABLED=false
+    for dist_val in (str(fake_dist), str(tmp_path / "nonexistent_dist")):
+        env = dict(os.environ)
+        env["APP_ENV"] = "production"
+        env["OPENAPI_ENABLED"] = "false"
+        env["DATABASE_URL"] = "postgresql://u:p@localhost:5432/machinaiq_doc_test"
+        env["SECRET_KEY"] = "doc-route-test-secret-key-at-least-32-chars"
+        env["FRONTEND_DIST_DIR"] = dist_val
+        env["PYTHONPATH"] = f"{repo_root};{repo_root / 'backend'}"
+
+        probe = (
+            "from fastapi.testclient import TestClient; "
+            "from app.main import app; "
+            "c = TestClient(app, raise_server_exceptions=False); "
+            "docs_paths = ['/docs', '/docs/', '/docs/oauth2-redirect', '/redoc', '/openapi.json', '/api/docs', '/api/redoc', '/api/openapi.json']; "
+            "statuses = {p: c.get(p).status_code for p in docs_paths}; "
+            "assert all(v == 404 for v in statuses.values()), statuses; "
+            "spa_res = c.get('/capacity-checker'); "
+            f"assert spa_res.status_code == 200 and ('MachinaIQ SPA' in spa_res.text if {dist_val == str(fake_dist)} else True); "
+            "print('OK', statuses)"
+        )
+        res = subprocess.run(
+            [str(repo_root / "backend" / ".venv" / "Scripts" / "python.exe"), "-c", probe],
+            env=env,
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0, f"dist={dist_val}\nstdout={res.stdout}\nstderr={res.stderr}"

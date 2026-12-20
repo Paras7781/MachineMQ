@@ -151,7 +151,12 @@ if _frontend_dist is not None:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def serve_spa(full_path: str):
-        if full_path == "api" or full_path.startswith("api/"):
+        normalized = full_path.strip("/")
+        if (
+            normalized == "api"
+            or normalized.startswith("api/")
+            or normalized in {"docs", "docs/oauth2-redirect", "redoc", "openapi.json"}
+        ):
             return JSONResponse(status_code=404, content={"detail": "Not found"})
         if full_path:
             target = (_frontend_dist / full_path).resolve()
