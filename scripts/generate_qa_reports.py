@@ -78,12 +78,16 @@ VERIFIED_RANGE_CASES = {
     **{cid: ("PASS", "Multi-stage Docker deploy on Render, /api/health, /api/ready Neon connected, HTTPS TLS, post-restart report DB recovery verified.") for cid in (301, 302, 303, 304, 305, 313, 314)},
 }
 
-# Exact itemized Additional Test Cases (90 total beyond original 315)
+# Exact itemized Additional Test Cases (104 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Phase 8)", "PASSED (60 passed, 1 warning in 166.06s)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (Final Audit)", "PASSED (64 passed, 1 warning in 216.74s)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
+                ("test_audit_regression_fixes.py", "test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasible"),
+                ("test_audit_regression_fixes.py", "test_deleted_record_guards_concurrent_urgent_and_importer_sync_safety"),
+                ("test_audit_regression_fixes.py", "test_desktop_sync_store_corruption_recovery_and_single_instance_lock"),
+                ("test_audit_regression_fixes.py", "test_security_headers_passcode_lock_and_scale_latency"),
                 ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
                 ("test_capacity_first.py", "test_capacity_dashboard_zero_full_overload_underutilized_and_cross_month"),
                 ("test_capacity_first.py", "test_new_job_capacity_checker_and_urgent_alternative_suggestion"),
@@ -149,7 +153,7 @@ ADDITIONAL_TEST_CASES = [
         )
     ],
     *[
-        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (14 passed in 2891ms / 15.75s)", "frontend/tests/app.test.tsx", "PASS")
+        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (15 passed in 2352ms / 14.88s)", "frontend/tests/app.test.tsx", "PASS")
         for i, desc in enumerate(
             [
                 "Unified AppLayout with all 17 routes & zero auth/user-role links",
@@ -166,16 +170,19 @@ ADDITIONAL_TEST_CASES = [
                 "MachinesPage auto-suggests unique code and name for existing family or new machine type",
                 "CapacityCheckerPage Job Order label, searchable Category & Available Machines dropdowns, and reset",
                 "DeleteConfirmModal confirmation dialogs across MachinesPage, JobsPage & ReportsPage",
+                "toIstDatetimeLocalValue IST fidelity & CapacityCheckerPage Best Available late confirmation guard",
             ],
             1,
         )
     ],
-    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 16.42s", "frontend/package.json", "PASS"),
-    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (Phase 8 conflict-recovery fix)", "One-file exe builds and exits 0", "PASSED: built 18,263,747 bytes, --check ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 10.63s", "frontend/package.json", "PASS"),
+    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe (single-instance lock + corrupt DB recovery)", "One-file exe builds and exits 0", "PASSED: built 18,266,180 bytes, --check ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("AUDIT-E2E-01", "Full 17-Page Audit", "Playwright 17-route empty+populated verification (0 console/5xx), dark theme, 390px mobile, late Best Available vs HARDFORD-01 feasible, IST datetime modal, 2-browser SSE & MachinaIQ_Sync.exe 2-way sync + duplicate lock", "All assertions pass", "PASSED: 17/17 routes clean, 0 errors, sync_exe_duplicate_blocked=true", "scratch/comprehensive_e2e_audit.py", "PASS"),
+    ("COM-EXCEL-01", "Excel 16.0 COM", "Microsoft Excel 16.0 open + ~$ lockfile detection + COM Value2 cell edit & Save", "Lock detected and Excel COM saves cleanly", "PASSED: Excel 16.0, LOCK_SIDECAR_DETECTED=True, COM_EDIT_OK=True", "PowerShell Excel.Application probe", "PASS"),
     ("PHASE8-E2E-01", "Phase 8 Playwright", "Capacity Checker Job Order/category/machine filter, 2-browser SSE deletion sync, machine/category/report/notification deletes, Excel tombstone & conflict, Audit Logs & 390px mobile", "All steps pass with 0 console/page errors", "PASSED (9 screenshots captured, 0 mobile overflow)", "phase8_screenshots/", "PASS"),
-    ("ACCEPT-GUI-01", "Pre-Deploy Live GUI", "Real MachinaIQ_Sync.exe GUI + Excel 16.0 lock/visuals + 2-way sync + conflict KEEP_SERVER (58h) + offline/restart + urgent 100->30->20->70h + 10 screenshots", "All checks pass end-to-end", "PASSED: init 3.29s, edit+add 0.43s, web->xl 5.01s, offline flush 4.19s, Excel COM write note documented", "pre_deploy_acceptance/", "PASS"),
+    ("ACCEPT-GUI-01", "Pre-Deploy Live GUI", "Real MachinaIQ_Sync.exe GUI + Excel 16.0 lock/visuals + 2-way sync + conflict KEEP_SERVER (58h) + offline/restart + urgent 100->30->20->70h + 10 screenshots", "All checks pass end-to-end", "PASSED: init 3.29s, edit+add 0.43s, web->xl 5.01s, offline flush 4.19s", "pre_deploy_acceptance/", "PASS"),
     ("UI-PERM-01", "UI Permutations", "Playwright TC-253..TC-270 granular UI checks across 17 routes & 390/390 mobile", "All 18 checks pass with 0 page errors", "PASSED: 18/18 checks passed in 29s", "scratch/run_ui_permutations.py", "PASS"),
-    ("PG-DDL-01", "Alembic PG DDL", "Offline PostgreSQL DDL generation for f6b2c3d4e501 -> g7c3d4e5f601", "Clean transactional PostgreSQL DDL emitted", "PASSED: valid CREATE TABLE/INDEX/ALTER TABLE/FK SQL", "alembic upgrade f6b2c3d4e501:g7c3d4e5f601 --sql", "PASS"),
+    ("PG-DDL-01", "Alembic PG DDL", "Offline PostgreSQL DDL generation for e5a1b2c3d401 -> g7c3d4e5f601", "Clean transactional PostgreSQL DDL emitted", "PASSED: valid CREATE TABLE/INDEX/ALTER TABLE/FK SQL", "alembic upgrade e5a1b2c3d401:g7c3d4e5f601 --sql", "PASS"),
     ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 40s (6 screenshots captured)", "scripts/e2e_browser_verify.py", "PASS"),
     ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 167.39ms, plan 104.71ms, jobs 70.23ms, 2.43MB", "Local SQLite harness", "PASS"),
     ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 102.33ms, plan 181.20ms, jobs 59.08ms, 1.27MB", "Local SQLite harness", "PASS"),

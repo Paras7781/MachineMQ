@@ -490,11 +490,14 @@ def preview_or_import_excel(
         for item in parsed_rows:
             existing = None
             if item.get("existing_job_id"):
-                existing = db.get(ToolJob, item["existing_job_id"])
+                cand_existing = db.get(ToolJob, item["existing_job_id"])
+                if cand_existing and cand_existing.deleted_at is None:
+                    existing = cand_existing
             if not existing:
                 existing = db.scalar(
                     select(ToolJob).where(
                         ToolJob.company_id == actor.company_id,
+                        ToolJob.deleted_at.is_(None),
                         ToolJob.job_number == item["job_number"],
                     )
                 )

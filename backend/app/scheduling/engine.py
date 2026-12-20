@@ -65,7 +65,7 @@ def _local_today(tz_name: str = "Asia/Kolkata") -> date:
 
 
 def _lock_machine(db: Session, machine_id: int) -> Machine:
-    stmt = apply_row_lock(select(Machine).where(Machine.id == machine_id), db)
+    stmt = apply_row_lock(select(Machine).where(Machine.id == machine_id, Machine.deleted_at.is_(None)), db)
     machine = db.scalar(stmt)
     if not machine:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
@@ -75,7 +75,7 @@ def _lock_machine(db: Session, machine_id: int) -> Machine:
 
 
 def _lock_job(db: Session, job_id: int) -> ToolJob:
-    job = db.scalar(apply_row_lock(select(ToolJob).where(ToolJob.id == job_id), db))
+    job = db.scalar(apply_row_lock(select(ToolJob).where(ToolJob.id == job_id, ToolJob.deleted_at.is_(None)), db))
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     return job
@@ -903,9 +903,7 @@ def pause_job(
     if not pause_reason or not pause_reason.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Pause reason is required.")
 
-    job = db.get(ToolJob, job_id)
-    if not job:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    job = _lock_job(db, job_id)
     if job.status != "RUNNING":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Only a RUNNING job can be paused (current: {job.status})")
     if not job.assigned_machine_id:
@@ -1663,7 +1661,7 @@ def insert_urgent_job(
     # Identify urgent job duration & setup
     if existing_job_id:
         urgent_job = db.get(ToolJob, existing_job_id)
-        if not urgent_job:
+        if not urgent_job or urgent_job.deleted_at is not None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected urgent job not found")
         _validate_machine_compatibility(db, urgent_job, machine)
         urgent_duration_mins = urgent_job.remaining_minutes
@@ -1743,7 +1741,17 @@ def insert_urgent_job(
 
     # Create or configure urgent job
     if urgent_job is None:
-        gen_num = job_number or f"URG-{now.strftime('%Y%m%d%H%M%S')}"
+        if job_number:
+            gen_num = job_number.strip()
+            if db.scalar(select(ToolJob.id).where(ToolJob.company_id == machine.company_id, ToolJob.job_number == gen_num)):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job number {gen_num} already exists")
+        else:
+            base_num = f"URG-{now.strftime('%Y%m%d%H%M%S')}"
+            gen_num = base_num
+            suffix = 1
+            while db.scalar(select(ToolJob.id).where(ToolJob.company_id == machine.company_id, ToolJob.job_number == gen_num)):
+                suffix += 1
+                gen_num = f"{base_num}-{suffix}"
         urgent_job = ToolJob(
             company_id=machine.company_id,
             job_number=gen_num,
@@ -2520,10 +2528,11 @@ def upsert_daily_allocation(
     auto_rebalance: bool = True,
     allow_overload: bool = False,
     overload_reason: Optional[str] = None,
+    commit: bool = True,
 ) -> Optional[DailyMachineAllocation]:
     machine = _lock_machine(db, machine_id)
     job = db.get(ToolJob, job_id)
-    if not job:
+    if not job or job.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     if job.status in ("COMPLETED", "CANCELLED"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot schedule {job.status} job")
@@ -2724,7 +2733,10 @@ def upsert_daily_allocation(
     )
     for dt_item in touched_dates:
         _enqueue_for_date(db, dt_item, "allocation_updated", actor.id)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     result = db.scalar(
         select(DailyMachineAllocation).where(
             DailyMachineAllocation.machine_id == machine.id,
@@ -2879,7 +2891,7 @@ def auto_schedule_job(
 ) -> Dict[str, Any]:
     """Automatically distribute a job's remaining schedulable hours across available working days of a machine."""
     job = db.get(ToolJob, job_id)
-    if not job:
+    if not job or job.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     if job.status in ("COMPLETED", "CANCELLED"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot auto-schedule a {job.status} job.")

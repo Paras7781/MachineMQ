@@ -264,8 +264,8 @@ def reorder_machine_queue(
     db: Session = Depends(get_db),
 ):
     machine = db.get(Machine, payload.machine_id)
-    if not machine:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
+    if not machine or machine.deleted_at is not None or not machine.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found or inactive")
 
     existing = db.scalars(
         select(MachineJobQueue).where(MachineJobQueue.machine_id == payload.machine_id)
@@ -430,6 +430,9 @@ def reschedule_segment(
     duration = seg.end_at - seg.start_at
     new_end = payload.new_start_at + duration
     target_machine_id = payload.new_machine_id or seg.machine_id
+    target_machine = db.get(Machine, target_machine_id)
+    if not target_machine or target_machine.deleted_at is not None or not target_machine.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target machine not found or inactive")
 
     # Check overlap conflicts
     conflicts = db.scalars(
@@ -538,7 +541,11 @@ def api_rebalance_schedule(
             ]
         }
 
-    machine_ids = db.scalars(select(Machine.id).where(Machine.is_active.is_(True)).order_by(Machine.sort_order)).all()
+    machine_ids = db.scalars(
+        select(Machine.id)
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .order_by(Machine.sort_order)
+    ).all()
     results = [
         rebalance_machine_schedule(
             db,

@@ -27,6 +27,7 @@ export function CapacityCheckerPage() {
   const [deadline, setDeadline] = useState(weekAhead);
   const [priority, setPriority] = useState("NORMAL");
   const [result, setResult] = useState<any | null>(null);
+  const [lateConfirmedMap, setLateConfirmedMap] = useState<Record<number, boolean>>({});
   const [acceptedMsg, setAcceptedMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -118,6 +119,7 @@ export function CapacityCheckerPage() {
     onSuccess: (res) => {
       setErr(null);
       setAcceptedMsg(null);
+      setLateConfirmedMap({});
       setResult(res);
     },
     onError: (e: any) => setErr(e?.message || "Capacity evaluation failed"),
@@ -138,6 +140,7 @@ export function CapacityCheckerPage() {
           compatible_machine_ids: (result?.candidates || []).map((c: any) => c.machine_id),
           delivery_deadline: deadline,
           priority,
+          confirm_late_delivery: Boolean(cand.can_meet_deadline || lateConfirmedMap[cand.machine_id]),
           allocations: cand.proposed_allocations.map((a: any) => ({
             allocation_date: a.date,
             hours: a.hours,
@@ -149,7 +152,10 @@ export function CapacityCheckerPage() {
       setAcceptedMsg(`Confirmed and scheduled Job Order '${jobOrder.trim()}' (${res.job_number}) on ${res.machine_code} (${res.allocations_created} daily slots created).`);
       queryClient.invalidateQueries();
     },
-    onError: (e: any) => setErr(e?.message || "Failed to accept and schedule job order"),
+    onError: (e: any) => {
+      setAcceptedMsg(null);
+      setErr(e?.message || "Failed to accept and schedule job order");
+    },
   });
 
   return (
@@ -293,7 +299,9 @@ export function CapacityCheckerPage() {
             className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3.5 text-xs ${
               result.can_accept_within_deadline
                 ? "border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200"
-                : "border-red-300 bg-red-50 text-red-950 dark:border-red-800 dark:bg-red-950/30 dark:text-red-200"
+                : result.best_available_machine?.estimated_completion_date
+                  ? "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+                  : "border-red-300 bg-red-50 text-red-950 dark:border-red-800 dark:bg-red-950/30 dark:text-red-200"
             }`}
           >
             <div className="flex items-center gap-2 font-semibold">
@@ -302,7 +310,9 @@ export function CapacityCheckerPage() {
                 Job Order <strong>{result.job_order || result.tool_name}</strong> ({result.total_required_hours}h):{" "}
                 {result.can_accept_within_deadline
                   ? `Feasible — ${result.recommended_machine?.machine_code} (${result.recommended_machine?.machine_name}) can complete by ${result.recommended_machine?.estimated_completion_date}.`
-                  : `Capacity Shortage — None of the evaluated machines can finish before ${result.delivery_deadline} without overload/reallocation.`}
+                  : result.best_available_machine?.estimated_completion_date
+                    ? `Deadline Not Met — Best Available is ${result.best_available_machine.machine_code} (Est. Finish ${result.best_available_machine.estimated_completion_date}, Expected Delay: +${result.best_available_machine.expected_delay_days ?? 0} day(s) past ${result.delivery_deadline}). Explicit confirmation required.`
+                    : `Capacity Shortage — None of the evaluated machines can finish within horizon before ${result.delivery_deadline}.`}
               </span>
             </div>
             <span className="font-medium">{result.compatible_machines_count} machine(s) evaluated</span>
@@ -327,7 +337,11 @@ export function CapacityCheckerPage() {
               <div
                 key={cand.machine_id}
                 className={`rounded-lg border bg-white p-4 text-xs dark:bg-slate-900 ${
-                  cand.is_recommended ? "border-navy-700 ring-1 ring-navy-700/30 dark:border-blue-500" : "border-slate-200 dark:border-slate-800"
+                  cand.is_recommended && cand.can_meet_deadline
+                    ? "border-navy-700 ring-1 ring-navy-700/30 dark:border-blue-500"
+                    : cand.is_best_available_late
+                      ? "border-amber-500 ring-1 ring-amber-400/40 dark:border-amber-600"
+                      : "border-slate-200 dark:border-slate-800"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
@@ -335,9 +349,14 @@ export function CapacityCheckerPage() {
                     <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
                       <span className="font-mono text-navy-800 dark:text-blue-400">{cand.machine_code}</span>
                       <span>{cand.machine_name}</span>
-                      {cand.is_recommended && (
+                      {cand.is_recommended && cand.can_meet_deadline && (
                         <span className="inline-flex items-center gap-1 rounded bg-navy-800 px-2 py-0.5 text-[10px] text-white">
                           <Sparkles className="h-3 w-3" /> Recommended
+                        </span>
+                      )}
+                      {cand.is_best_available_late && !cand.can_meet_deadline && (
+                        <span className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[10px] text-white">
+                          <AlertTriangle className="h-3 w-3" /> Best Available — Deadline Not Met
                         </span>
                       )}
                     </div>
@@ -369,8 +388,19 @@ export function CapacityCheckerPage() {
                     Shortfall: <strong>{cand.capacity_shortage_hours}h</strong>
                   </div>
                   <div>Earliest Start: <strong>{cand.earliest_slot_date || "-"}</strong></div>
-                  <div>Est. Finish: <strong>{cand.estimated_completion_date || "Beyond +60d"}</strong></div>
-                  <div className="col-span-2">
+                  <div className={!cand.can_meet_deadline && cand.estimated_completion_date ? "font-bold text-amber-700 dark:text-amber-300" : ""}>
+                    Est. Finish: <strong>{cand.estimated_completion_date || "Beyond +60d"}</strong>
+                  </div>
+                  <div>
+                    Expected Delay: <strong className={cand.expected_delay_days > 0 ? "text-red-600" : ""}>
+                      {cand.expected_delay_days === null || cand.expected_delay_days === undefined
+                        ? "Horizon Exceeded"
+                        : cand.expected_delay_days > 0
+                          ? `+${cand.expected_delay_days}d`
+                          : "On Time"}
+                    </strong>
+                  </div>
+                  <div>
                     Utilization: <strong>{cand.current_utilization_pct ?? 0}% → {cand.projected_utilization_pct ?? 0}%</strong>
                   </div>
                 </div>
@@ -387,12 +417,36 @@ export function CapacityCheckerPage() {
                   </div>
                 )}
 
+                {!cand.can_meet_deadline && (
+                  <label className="mt-3 flex items-start gap-2 rounded border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(lateConfirmedMap[cand.machine_id])}
+                      onChange={(e) =>
+                        setLateConfirmedMap((prev) => ({ ...prev, [cand.machine_id]: e.target.checked }))
+                      }
+                      className="mt-0.5"
+                    />
+                    <span>
+                      I acknowledge that scheduling on <strong>{cand.machine_code}</strong>{" "}
+                      {cand.expected_delay_days > 0
+                        ? `misses deadline ${result.delivery_deadline} by +${cand.expected_delay_days} day(s) (${cand.capacity_shortage_hours}h shortfall in window)`
+                        : "cannot finish within the evaluation horizon"}{" "}
+                      and confirm proceeding anyway.
+                    </span>
+                  </label>
+                )}
+
                 <div className="mt-3 flex justify-end">
                   <button
                     type="button"
-                    disabled={acceptMut.isPending}
+                    disabled={acceptMut.isPending || (!cand.can_meet_deadline && !lateConfirmedMap[cand.machine_id])}
                     onClick={() => acceptMut.mutate(cand)}
-                    className="rounded bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    className={`rounded px-3 py-1.5 font-semibold text-white disabled:opacity-50 ${
+                      cand.can_meet_deadline
+                        ? "bg-emerald-700 hover:bg-emerald-800"
+                        : "bg-amber-700 hover:bg-amber-800"
+                    }`}
                   >
                     Confirm &amp; Schedule on {cand.machine_code}
                   </button>

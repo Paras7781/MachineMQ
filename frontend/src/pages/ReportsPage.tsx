@@ -64,7 +64,14 @@ export function ReportsPage({
         method: "POST",
         body: JSON.stringify({ planning_year: planningYear, planning_month: planningMonth, trigger_reason: "Manual regeneration" }),
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["reports"] }),
+    onSuccess: () => {
+      setDeleteErr(null);
+      setFeedbackMsg("Reports regenerated successfully.");
+      queryClient.invalidateQueries({ queryKey: ["reports"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-history"] });
+      queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+    },
+    onError: (e: any) => setDeleteErr(e?.message || "Failed to regenerate reports"),
   });
 
   const ym = `${planningYear}_${String(planningMonth).padStart(2, "0")}`;
@@ -90,6 +97,13 @@ export function ReportsPage({
           </button>
         </div>
       </div>
+
+      {deleteErr && (
+        <div className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{deleteErr}</div>
+      )}
+      {feedbackMsg && (
+        <div className="rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">{feedbackMsg}</div>
+      )}
 
       {/* Download Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -279,11 +293,6 @@ export function ReportsPage({
       <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="mb-2 flex items-center justify-between gap-2">
           <h2 className="text-sm font-bold">Versioned Report History</h2>
-          {feedbackMsg && (
-            <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
-              <CheckCircle2 className="h-3.5 w-3.5" /> {feedbackMsg}
-            </span>
-          )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">

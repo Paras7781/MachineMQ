@@ -13,7 +13,7 @@ import { JobsPage } from "../src/pages/JobsPage";
 import { OperatorWorkspacePage } from "../src/pages/OperatorWorkspacePage";
 import { ReportsPage } from "../src/pages/ReportsPage";
 import { SettingsPage } from "../src/pages/SettingsPage";
-import { formatIstDateTime, formatIstTime } from "../src/utils/time";
+import { formatIstDateTime, formatIstTime, toIstDatetimeLocalValue } from "../src/utils/time";
 import * as apiModule from "../src/services/api";
 import { StatusBadge, PriorityBadge, ProgressBar } from "../src/components/ui/Badges";
 import { LiveTimer, formatHms } from "../src/components/ui/LiveTimer";
@@ -750,6 +750,113 @@ describe("MachinaIQ UI components", () => {
     expect(await screen.findByText(/Target: XLSX \(Rev v1\)/i)).toBeInTheDocument();
     unmountReports();
 
+    spy.mockRestore();
+  });
+
+  it("formats datetime-local strings strictly in IST and requires late confirmation in CapacityCheckerPage", async () => {
+    expect(toIstDatetimeLocalValue("2026-12-22T04:30:00Z")).toBe("2026-12-22T10:00");
+
+    let acceptedPayload: any = null;
+    const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string, opts?: any) => {
+      if (path.startsWith("/machines/categories")) {
+        return Promise.resolve([{ id: 1, code: "FIN", name: "Finish Machining", sort_order: 1 }]);
+      }
+      if (path.startsWith("/machines")) {
+        return Promise.resolve([
+          { id: 1, machine_code: "OKUMA-01", machine_name: "Okuma 1", category_id: 1, category_name: "Finish Machining", daily_available_hours: 22, operational_status: "IDLE", is_active: true, supported_operations: [], sort_order: 1 },
+        ]);
+      }
+      if (path === "/capacity/checker/evaluate") {
+        return Promise.resolve({
+          job_order: "JO-TEST-001",
+          tool_name: "JO-TEST-001",
+          required_hours: 100,
+          setup_hours: 0.5,
+          total_required_hours: 100.5,
+          earliest_start_date: "2026-12-21",
+          delivery_deadline: "2026-12-27",
+          compatible_machines_count: 1,
+          can_accept_within_deadline: false,
+          recommended_machine: null,
+          best_available_machine: {
+            machine_id: 1,
+            machine_code: "OKUMA-01",
+            machine_name: "Okuma 1",
+            category_name: "Finish Machining",
+            operational_status: "IDLE",
+            window_net_capacity_hours: 128,
+            window_allocated_hours: 85,
+            window_available_hours: 43,
+            capacity_shortage_hours: 57.5,
+            can_meet_deadline: false,
+            deadline_status: "DEADLINE_MISSED",
+            expected_delay_days: 3,
+            earliest_slot_date: "2026-12-21",
+            estimated_completion_date: "2026-12-30",
+            current_utilization_pct: 66.4,
+            projected_utilization_pct: 100,
+            unavailability_reasons: ["Insufficient remaining capacity (57.5h shortfall)"],
+            proposed_allocations: [{ date: "2026-12-30", hours: 10.5, day_remaining_after_hours: 0 }],
+            is_recommended: false,
+            is_best_available_late: true,
+          },
+          candidates: [
+            {
+              machine_id: 1,
+              machine_code: "OKUMA-01",
+              machine_name: "Okuma 1",
+              category_name: "Finish Machining",
+              operational_status: "IDLE",
+              window_net_capacity_hours: 128,
+              window_allocated_hours: 85,
+              window_available_hours: 43,
+              capacity_shortage_hours: 57.5,
+              can_meet_deadline: false,
+              deadline_status: "DEADLINE_MISSED",
+              expected_delay_days: 3,
+              earliest_slot_date: "2026-12-21",
+              estimated_completion_date: "2026-12-30",
+              current_utilization_pct: 66.4,
+              projected_utilization_pct: 100,
+              unavailability_reasons: ["Insufficient remaining capacity (57.5h shortfall)"],
+              proposed_allocations: [{ date: "2026-12-30", hours: 10.5, day_remaining_after_hours: 0 }],
+              is_recommended: false,
+              is_best_available_late: true,
+            },
+          ],
+        });
+      }
+      if (path === "/capacity/checker/accept") {
+        acceptedPayload = JSON.parse(opts.body);
+        return Promise.resolve({ job_id: 11, job_number: "JOB-011", machine_code: "OKUMA-01", allocations_created: 1 });
+      }
+      return Promise.resolve([]);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><CapacityCheckerPage /></MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-TEST-001" } });
+    fireEvent.click(screen.getByRole("button", { name: /Check Capacity & Feasibility/i }));
+
+    expect(await screen.findByText(/Best Available — Deadline Not Met/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^Recommended$/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/\+3d/i)).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole("button", { name: /Confirm & Schedule on OKUMA-01/i });
+    expect(confirmBtn).toBeDisabled();
+
+    const ackCheckbox = screen.getByRole("checkbox");
+    fireEvent.click(ackCheckbox);
+    expect(confirmBtn).toBeEnabled();
+
+    fireEvent.click(confirmBtn);
+    expect(await screen.findByText(/Confirmed and scheduled Job Order 'JO-TEST-001'/i)).toBeInTheDocument();
+    expect(acceptedPayload?.confirm_late_delivery).toBe(true);
     spy.mockRestore();
   });
 });

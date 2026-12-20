@@ -133,7 +133,11 @@ export function DashboardPage({
   const startNextMut = useMutation({
     mutationFn: ({ jobId, machineId }: { jobId: number; machineId: number }) =>
       apiFetch(`/jobs/${jobId}/start`, { method: "POST", body: JSON.stringify({ machine_id: machineId }) }),
-    onSuccess: () => queryClient.invalidateQueries(),
+    onSuccess: () => {
+      setActionError(null);
+      queryClient.invalidateQueries();
+    },
+    onError: (e: any) => setActionError(e?.message || "Failed to start next job"),
   });
 
   if (isLoading || !overview) {

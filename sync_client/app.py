@@ -1,8 +1,11 @@
 import argparse
+import os
 import sys
 import threading
 import tkinter as tk
-from typing import Optional
+from pathlib import Path
+from tkinter import messagebox
+from typing import Any, Optional
 
 from PIL import Image, ImageDraw
 import pystray
@@ -11,6 +14,54 @@ from sync_client.config import SyncConfig, default_data_dir, load_config, save_c
 from sync_client.gui import SyncControlWindow
 from sync_client.local_store import LocalSyncStore
 from sync_client.sync_engine import SyncEngine
+
+
+def _acquire_single_instance_lock(lock_path: Path) -> Optional[Any]:
+    """Acquire an OS non-blocking lockfile so duplicate sync clients cannot corrupt local state."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+", encoding="utf-8")
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(str(os.getpid()))
+        fh.flush()
+        return fh
+    except OSError:
+        try:
+            fh.close()
+        except OSError:
+            pass
+        return None
+
+
+def _release_single_instance_lock(fh: Optional[Any]) -> None:
+    if fh is None:
+        return
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
 
 
 def _make_tray_icon() -> Image.Image:
@@ -33,60 +84,77 @@ def run_desktop_app(argv: Optional[list[str]] = None) -> int:
         return 0
 
     data_dir = default_data_dir()
-    cfg: SyncConfig = load_config(data_dir / "config.json")
-    store = LocalSyncStore(data_dir / "sync_state.db")
-
-    if args.sync_once:
-        engine = SyncEngine(config=cfg, store=store)
-        snap = engine.sync_once(force=True)
-        print(snap)
-        return 0 if snap.get("state") in {"SYNCED", "PAUSED"} else 1
-
-    root = tk.Tk()
-    if args.minimized:
-        root.withdraw()
-
-    tray_icon_holder: dict[str, pystray.Icon] = {}
-
-    def on_status(snap: dict) -> None:
-        try:
-            root.after(0, lambda: window.apply_status_snapshot(snap))
-        except Exception:
-            pass
-
-    engine = SyncEngine(config=cfg, store=store, on_status=on_status)
-
-    def quit_app() -> None:
-        engine.stop()
-        if "icon" in tray_icon_holder:
+    instance_lock = _acquire_single_instance_lock(data_dir / "sync.lock")
+    if instance_lock is None:
+        msg = "Another MachinaIQ_Sync instance is already running for this data directory."
+        print(msg, file=sys.stderr)
+        if not args.sync_once:
             try:
-                tray_icon_holder["icon"].stop()
+                tmp_root = tk.Tk()
+                tmp_root.withdraw()
+                messagebox.showinfo("MachinaIQ Sync Already Running", msg, parent=tmp_root)
+                tmp_root.destroy()
             except Exception:
                 pass
-        root.after(0, root.quit)
+        return 1
 
-    window = SyncControlWindow(root, engine, on_quit=quit_app)
+    try:
+        cfg: SyncConfig = load_config(data_dir / "config.json")
+        store = LocalSyncStore(data_dir / "sync_state.db")
 
-    def _toggle_pause(_icon, _item) -> None:
-        cfg_now = engine.config
-        cfg_now.paused = not cfg_now.paused
-        save_config(cfg_now)
-        engine.update_config(cfg_now)
+        if args.sync_once:
+            engine = SyncEngine(config=cfg, store=store)
+            snap = engine.sync_once(force=True)
+            print(snap)
+            return 0 if snap.get("state") in {"SYNCED", "PAUSED"} else 1
 
-    menu = pystray.Menu(
-        pystray.MenuItem("Open MachinaIQ Sync", lambda _i, _it: root.after(0, window.show), default=True),
-        pystray.MenuItem("Sync Now", lambda _i, _it: threading.Thread(target=lambda: engine.sync_once(force=True), daemon=True).start()),
-        pystray.MenuItem("Pause / Resume Sync", _toggle_pause),
-        pystray.MenuItem("Quit", lambda _i, _it: quit_app()),
-    )
-    tray = pystray.Icon("MachinaIQ_Sync", _make_tray_icon(), "MachinaIQ Sync", menu)
-    tray_icon_holder["icon"] = tray
-    threading.Thread(target=tray.run, daemon=True).start()
+        root = tk.Tk()
+        if args.minimized:
+            root.withdraw()
 
-    engine.start()
-    root.mainloop()
-    engine.stop()
-    return 0
+        tray_icon_holder: dict[str, pystray.Icon] = {}
+
+        def on_status(snap: dict) -> None:
+            try:
+                root.after(0, lambda: window.apply_status_snapshot(snap))
+            except Exception:
+                pass
+
+        engine = SyncEngine(config=cfg, store=store, on_status=on_status)
+
+        def quit_app() -> None:
+            engine.stop()
+            if "icon" in tray_icon_holder:
+                try:
+                    tray_icon_holder["icon"].stop()
+                except Exception:
+                    pass
+            root.after(0, root.quit)
+
+        window = SyncControlWindow(root, engine, on_quit=quit_app)
+
+        def _toggle_pause(_icon, _item) -> None:
+            cfg_now = engine.config
+            cfg_now.paused = not cfg_now.paused
+            save_config(cfg_now)
+            engine.update_config(cfg_now)
+
+        menu = pystray.Menu(
+            pystray.MenuItem("Open MachinaIQ Sync", lambda _i, _it: root.after(0, window.show), default=True),
+            pystray.MenuItem("Sync Now", lambda _i, _it: threading.Thread(target=lambda: engine.sync_once(force=True), daemon=True).start()),
+            pystray.MenuItem("Pause / Resume Sync", _toggle_pause),
+            pystray.MenuItem("Quit", lambda _i, _it: quit_app()),
+        )
+        tray = pystray.Icon("MachinaIQ_Sync", _make_tray_icon(), "MachinaIQ Sync", menu)
+        tray_icon_holder["icon"] = tray
+        threading.Thread(target=tray.run, daemon=True).start()
+
+        engine.start()
+        root.mainloop()
+        engine.stop()
+        return 0
+    finally:
+        _release_single_instance_lock(instance_lock)
 
 
 if __name__ == "__main__":

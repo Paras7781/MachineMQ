@@ -71,7 +71,12 @@ async def correlation_middleware(request: Request, call_next):
         and path.startswith("/api/v1/")
         and request.method in {"POST", "PUT", "PATCH", "DELETE"}
     ):
-        client_ip = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("X-Forwarded-For", "")
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for.strip()
+            else (request.client.host if request.client else "unknown")
+        )
         write_rate_limiter.check(client_ip)
 
     if (

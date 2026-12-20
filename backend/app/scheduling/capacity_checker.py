@@ -144,6 +144,16 @@ def evaluate_new_job_capacity(
 
         shortage_mins = max(0, needed_minutes - window_free_mins)
         can_meet_deadline = shortage_mins == 0 and estimated_completion_date is not None and estimated_completion_date <= delivery_deadline
+        expected_delay_days = (
+            max(0, (estimated_completion_date - delivery_deadline).days)
+            if estimated_completion_date is not None
+            else None
+        )
+        deadline_status = (
+            "MEETS_DEADLINE"
+            if can_meet_deadline
+            else ("DEADLINE_MISSED" if estimated_completion_date is not None else "BEYOND_HORIZON")
+        )
         current_util = compute_utilization_pct(window_planned_mins, window_net_mins)
         projected_util = compute_utilization_pct(window_planned_mins + min(needed_minutes, window_free_mins + shortage_mins), window_net_mins)
         overload_risk = shortage_mins > 0 or (projected_util is not None and projected_util >= 90.0)
@@ -180,6 +190,8 @@ def evaluate_new_job_capacity(
                 "required_total_hours": minutes_to_hours(needed_minutes),
                 "capacity_shortage_hours": minutes_to_hours(shortage_mins),
                 "can_meet_deadline": can_meet_deadline,
+                "deadline_status": deadline_status,
+                "expected_delay_days": expected_delay_days,
                 "overload_risk": overload_risk,
                 "earliest_slot_date": earliest_slot_date.isoformat() if earliest_slot_date else None,
                 "estimated_completion_date": estimated_completion_date.isoformat() if estimated_completion_date else None,
@@ -188,6 +200,7 @@ def evaluate_new_job_capacity(
                 "unavailability_reasons": unavailability_reasons,
                 "proposed_allocations": proposed_allocations,
                 "is_recommended": False,
+                "is_best_available_late": False,
             }
         )
 
@@ -200,10 +213,12 @@ def evaluate_new_job_capacity(
             c["projected_utilization_pct"] if c["projected_utilization_pct"] is not None else 9999.0,
         )
     )
-    if candidates:
-        candidates[0]["is_recommended"] = True
-
     any_feasible = any(c["can_meet_deadline"] for c in candidates)
+    if candidates and candidates[0]["can_meet_deadline"]:
+        candidates[0]["is_recommended"] = True
+    elif candidates and candidates[0]["estimated_completion_date"] is not None:
+        candidates[0]["is_best_available_late"] = True
+
     return {
         "job_order": job_order_label,
         "tool_name": job_order_label,
@@ -218,6 +233,7 @@ def evaluate_new_job_capacity(
         "priority": priority,
         "compatible_machines_count": len(candidates),
         "can_accept_within_deadline": any_feasible,
-        "recommended_machine": candidates[0] if candidates else None,
+        "recommended_machine": candidates[0] if (candidates and candidates[0]["can_meet_deadline"]) else None,
+        "best_available_machine": candidates[0] if candidates else None,
         "candidates": candidates,
     }

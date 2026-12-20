@@ -918,6 +918,11 @@ def resolve_sync_conflict(
                 target_machine = {m.machine_name.strip().upper(): m for m in machines}.get(mach_name.upper()) or {
                     m.machine_code.strip().upper(): m for m in machines
                 }.get(mach_name.upper())
+                if target_machine is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Unknown or inactive machine '{mach_name}' in conflict resolution.",
+                    )
             archived_job = db.scalar(
                 select(ToolJob).where(
                     ToolJob.company_id == actor.company_id,

@@ -301,7 +301,12 @@ def unlock_workspace(
     import hmac
 
     if get_settings().APP_ENV.lower() != "testing":
-        client_ip = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("X-Forwarded-For", "")
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for.strip()
+            else (request.client.host if request.client else "unknown")
+        )
         write_rate_limiter.check(f"unlock:{client_ip}")
 
     enabled = (

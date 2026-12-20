@@ -20,6 +20,8 @@ services:
         value: Asia/Kolkata
       - key: DATABASE_URL
         sync: false
+      - key: SECRET_KEY
+        generateValue: true
       - key: CORS_ORIGINS
         value: https://machinaiq.onrender.com
       - key: LOG_LEVEL

@@ -100,6 +100,10 @@ export function SettingsPage() {
       setConflictErr(null);
       queryClient.invalidateQueries({ queryKey: ["sync-conflicts"] });
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["planning"] });
+      queryClient.invalidateQueries({ queryKey: ["machines"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (e: any) => setConflictErr(e?.message || "Failed to resolve conflict"),
   });
