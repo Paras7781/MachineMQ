@@ -14,49 +14,50 @@
 
 ## 1. Pre-Deployment Production Checklist (Execute Before Merging `main`)
 
-1. **Fresh Production Neon Backup Branch:**
-   - Open Neon Console -> **Branches** -> create a fresh branch directly from `production` (e.g., `backup-prod-cutover-YYYYMMDD-HHMM`) right before deployment.
-   - Keep this branch untouched until post-deploy verification finishes.
-2. **Independent Production `pg_dump` Backup (Masked Input, Outside Repo):**
+1. **Fresh Production Neon Backup Branch (Created):**
+   - Branch `backup-prod-cutover-20261220` created from `production` (`2026-12-20 23:33:49 IST`, expiration: Never). Keep this branch untouched until post-deploy verification finishes.
+2. **Independent Read-Only Production `pg_dump` Backup & Verification (Masked Input, Outside Repo):**
+   Run the verified PowerShell helper (read-only `transaction_read_only=on`, saves under `%LOCALAPPDATA%\MachinaIQ\pg_backups\`, restores into an ephemeral local PostgreSQL 18.7 instance, and compares 100% parity across `production`, local restored DB, and `backup-prod-cutover-20261220`):
    ```powershell
-   $sec = Read-Host "Enter Neon PRODUCTION direct URL" -AsSecureString
-   $prodUrl = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
-   $backupDir = "$env:LOCALAPPDATA\MachinaIQ\pg_backups"
-   New-Item -ItemType Directory -Force $backupDir | Out-Null
-   $dumpFile = "$backupDir\production_pre_cutover_$(Get-Date -Format 'yyyyMMdd_HHmmss').dump"
-   & "$env:LOCALAPPDATA\MachinaIQ\pg18\pgsql\bin\pg_dump.exe" $prodUrl --format=custom --no-owner --no-acl --file $dumpFile
-   Get-FileHash $dumpFile -Algorithm SHA256
-   $prodUrl = $null; $sec = $null
+   powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\choug\.gemini\antigravity\brain\a9309a3b-4883-41bd-80d6-2e288dbb65db\scratch\Run-ProductionBackup.ps1"
    ```
-   *(Optional: if resetting QA records before client data entry, verify dump non-empty first, then run the transactional cleanup SQL in Section 4 of [FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md) — **never** run cleanup without a verified backup.)*
-3. **Verify Render Environment Variables (`render.yaml` / Render Dashboard):**
+   *(Or manually invoke `$env:LOCALAPPDATA\MachinaIQ\pg_bin\pgsql\bin\pg_dump.exe` with `PGOPTIONS="-c default_transaction_read_only=on"` and masked `Read-Host -AsSecureString`. Optional: run transactional QA cleanup SQL ONLY after verifying this dump — **never** run cleanup without a verified backup.)*
+3. **Production Write-Freeze & Access-Restriction Procedure (Deployment Window):**
+   Execute right before taking the final pre-cutover snapshot / merging to `main` so no in-flight operator timers or Excel sync pushes race with schema migration or container replacement:
+   1. **Pause Active Shop-Floor Execution:** Open `https://machinemq.onrender.com/operator` and safely **Pause Job** on any currently `RUNNING` machine timers (or wait for natural shift changeover), confirming no `ACTIVE` execution session remains running across the restart window.
+   2. **Pause Desktop Excel/CSV Sync Clients:** Instruct any PC running `MachinaIQ_Sync.exe` to click **Pause Sync** in the tray/window (any local Excel edits queue safely offline without hitting Render during deploy).
+   3. **Temporary Write-Freeze / Maintenance Restriction on Render:**
+      - Option A (Built-in Workspace Protection after Upgrade, or Cloudflare Zero Trust Access / WAF rule on `machinemq.onrender.com`): Temporarily restrict external traffic to administrator IP only (or enable a maintenance rule returning `503` to shop browsers) during the ~2–4 minute merge & migration window, OR temporarily **Suspend Web Service** in Render Dashboard while running manual `alembic upgrade head`.
+   4. **Record Freeze Baseline:** Re-run `Run-ProductionBackup.ps1` (read-only) if any writes occurred after `backup-prod-cutover-20261220`, confirming zero new unexpected changes.
+   5. **Cutover & Re-Open Access Securely:** After `alembic upgrade head` (`g7c3d4e5f601`) and Render deploy report `healthy` (`/api/ready` HTTP `200`), immediately activate the **Shared Workspace Passcode** in `/settings` (with strong `SECRET_KEY` active on Render) or keep Cloudflare Zero Trust Access enforced before lifting the temporary maintenance/IP block and clicking **Resume Sync** + issuing scoped `X-Sync-Token` keys for authorized shop-floor sync PCs.
+4. **Verify Render Environment Variables (`render.yaml` / Render Dashboard):**
    - `APP_ENV=production`
    - `OPENAPI_ENABLED=false` *(verify `/docs`, `/redoc`, `/openapi.json` return `404`)*
    - `DATABASE_URL` *(production Neon pooled/direct connection string, `sslmode=require`)*
    - `COMPANY_TIMEZONE=Asia/Kolkata`
    - `FRONTEND_DIST_DIR=/app/frontend_dist`, `STORAGE_ROOT=/app/storage`
    - `CORS_ORIGINS` matches live origin (`https://machinemq.onrender.com`)
-4. **Configure Strong Cryptographic `SECRET_KEY` on Render:**
+5. **Configure Strong Cryptographic `SECRET_KEY` on Render:**
    - Generate a `32+` byte cryptographically random secret (`python -c "import secrets; print(secrets.token_urlsafe(48))"`).
    - Ensure Render's `SECRET_KEY` is NOT the development fallback (`machinaiq-internal-config-no-individual-auth`) so `HttpOnly` workspace passcode cookies cannot be forged.
-5. **Merge Feature Branch into `main` (Only After Owner Approval):**
+6. **Merge Feature Branch into `main` (Only After Owner Approval):**
    ```powershell
    git checkout main
    git pull origin main
    git merge --no-ff feat/client-requirements-upgrade
    git push origin main
    ```
-6. **Production Alembic Migration (`g7c3d4e5f601`):**
+7. **Production Alembic Migration (`g7c3d4e5f601`):**
    - `Dockerfile` runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}` automatically on container boot.
    - To make cutover deterministic (or pre-migrate right before Render boots), you can also run `alembic upgrade head` explicitly against the production URL using the same temporary env block (`APP_ENV=production`, `OPENAPI_ENABLED=false`) and confirm `alembic current` reports `g7c3d4e5f601 (head)`.
-7. **Render Deployment Monitoring:**
+8. **Render Deployment Monitoring:**
    - Watch Render deploy logs for Docker build, `alembic upgrade head` success, Uvicorn startup, and `/api/ready` returning `200`.
 
 ---
 
 ## 2. Post-Deploy Security & Functional Smoke Verification
 
-8. **Activate Shared Workspace Password Protection:**
+9. **Activate Shared Workspace Password Protection:**
    - Open `https://machinemq.onrender.com/settings`.
    - Set an organization **Shared Workspace Passcode** (`>= 4` chars, recommended `12+` chars; zero per-user roles) **OR** verify Cloudflare Zero Trust Access / proxy protection is active before entering confidential schedules.
    - Verify unauthenticated calls to `/api/v1/machines` return locked/`401` when passcode is enabled, `/docs` & `/openapi.json` return `404`, and unlocking via `/workspace/unlock` sets `HttpOnly; SameSite=Lax; Secure` cookie `machinaiq_ws_access`.
