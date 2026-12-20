@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "testing_reports"
 OUT.mkdir(parents=True, exist_ok=True)
 
-EXECUTION_DATE = date(2026, 12, 18).isoformat()
+EXECUTION_DATE = date(2026, 12, 20).isoformat()
 CASE_COUNT = 315
 
 MODULE_RANGES = [
@@ -82,15 +82,17 @@ VERIFIED_RANGE_CASES = {
     **{cid: ("PASS", "Multi-stage Docker deploy on Render, /api/health, /api/ready Neon connected, HTTPS TLS, post-restart report DB recovery verified.") for cid in (301, 302, 303, 304, 305, 313, 314)},
 }
 
-# Exact itemized Additional Test Cases (76 total beyond original 315)
+# Exact itemized Additional Test Cases (87 total beyond original 315)
 ADDITIONAL_TEST_CASES = [
     *[
-        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes after final edit e291463", "PASSED (47 passed, 1 warning in 140.17s)", f"backend/tests/{mod}", "PASS")
+        (f"PYTEST-{i:02d}", "Backend Pytest", name, "Passes on feat/client-requirements-upgrade (961ad22)", "PASSED (56 passed, 1 warning in 125.55s)", f"backend/tests/{mod}", "PASS")
         for i, (mod, name) in enumerate(
             [
                 ("test_capacity_first.py", "test_overlapping_maintenance_and_breakdown_not_double_counted"),
                 ("test_capacity_first.py", "test_capacity_dashboard_zero_full_overload_underutilized_and_cross_month"),
                 ("test_capacity_first.py", "test_new_job_capacity_checker_and_urgent_alternative_suggestion"),
+                ("test_client_schedule_format.py", "test_import_reference_client_workbook_and_reimport_no_duplicates"),
+                ("test_client_schedule_format.py", "test_client_xlsx_csv_multi_item_overrun_validation_and_templates"),
                 ("test_comprehensive_audit_fixes.py", "test_machine_queue_exclusivity_reassign_complete_and_urgent_order"),
                 ("test_comprehensive_audit_fixes.py", "test_urgent_lifecycle_blocks_premature_resume_and_allows_post_urgent_resume"),
                 ("test_comprehensive_audit_fixes.py", "test_dec17_to_dec22_urgent_plus_normal_exact_distribution"),
@@ -106,6 +108,9 @@ ADDITIONAL_TEST_CASES = [
                 ("test_free_tier_and_db_audit.py", "test_ephemeral_disk_report_recovery_and_interrupted_worker_resume"),
                 ("test_free_tier_and_db_audit.py", "test_year_boundary_decimal_hours_cancelled_job_and_spa_routing"),
                 ("test_free_tier_and_db_audit.py", "test_free_tier_scale_timing_up_to_50_machines_and_1000_jobs"),
+                ("test_machine_families.py", "test_machine_family_empty_db_returns_no_hardcoded_families"),
+                ("test_machine_families.py", "test_machine_family_discovery_auto_code_editable_name_new_type_and_retired_skip"),
+                ("test_machine_families.py", "test_concurrent_machine_creation_in_same_family_assigns_unique_codes"),
                 ("test_realtime_broker.py", "test_publish_from_worker_thread_wakes_subscriber_event_loop"),
                 ("test_realtime_broker.py", "test_job_event_reaches_subscriber_after_database_commit"),
                 ("test_remaining_hours_planning.py", "test_remaining_hours_100_req_30_comp_distributes_22_22_22_4_and_preserves_past"),
@@ -134,13 +139,17 @@ ADDITIONAL_TEST_CASES = [
                 ("test_standalone_dynamic.py", "test_shift_creation_and_machine_assignment_drive_capacity"),
                 ("test_standalone_dynamic.py", "test_optional_excel_import_does_not_assume_machine_capacity"),
                 ("test_standalone_dynamic.py", "test_dynamic_scaling_1_5_20_machines_different_hours_months_and_urgent"),
+                ("test_sync_engine_and_security.py", "test_sync_tokens_two_way_lifecycle_idempotency_conflicts_and_timer_protection"),
+                ("test_sync_engine_and_security.py", "test_optional_shared_workspace_passcode_security"),
                 ("test_unified_company_wide.py", "test_unified_unauthenticated_shared_workspace_across_clients"),
+                ("test_urgent_autoresume_and_reconciliation.py", "test_urgent_auto_resume_with_readiness_and_ready_queue_without_readiness"),
+                ("test_urgent_autoresume_and_reconciliation.py", "test_carry_forward_reconciliation_unallocated_hours_and_current_day_elapsed_shifts"),
             ],
             1,
         )
     ],
     *[
-        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (11 passed in 1.73s / 13.29s)", "frontend/tests/app.test.tsx", "PASS")
+        (f"VITEST-{i:02d}", "Frontend Vitest", desc, "Passes in JSDOM", "PASSED (12 passed in 924ms / 5.26s)", "frontend/tests/app.test.tsx", "PASS")
         for i, desc in enumerate(
             [
                 "Unified AppLayout with all 17 routes & zero auth/user-role links",
@@ -150,16 +159,18 @@ ADDITIONAL_TEST_CASES = [
                 "MachinesPage inline validation on blank Daily Available Hours",
                 "CapacityCalendarPage blank shift form on empty DB",
                 "SettingsPage render loop stability on empty settings query",
-                "ProductionPlanningPage overrun badge (+16h over) & locked cell rendering",
+                "ProductionPlanningPage overrun badge (+16h over), Future Planned Hours & locked cells",
                 "CapacityCalendarPage shift Edit/Delete, dependency dialog & auto net-hours preview",
                 "formatIstTime & formatIstDateTime conversion to Asia/Kolkata IST",
                 "OperatorWorkspacePage Start Urgent Job CTA, Resume lock & overrun/unplanned alerts",
+                "MachinesPage auto-suggests unique code and name for existing family or new machine type",
             ],
             1,
         )
     ],
-    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 11.23s", "frontend/package.json", "PASS"),
-    ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart recovery + Calendar Shift CRUD + Urgent priority & Resume lock + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 46s", "scripts/e2e_browser_verify.py", "PASS"),
+    ("FE-BUILD-01", "Frontend Build", "TypeScript tsc -b & Vite production bundle", "Exits 0 with clean dist/ output", "PASSED: built in 6.31s", "frontend/package.json", "PASS"),
+    ("DESKTOP-01", "Desktop EXE", "PyInstaller build & --check smoke test of MachinaIQ_Sync.exe", "One-file exe exits 0 on --check", "PASSED: 18,261,848 bytes, ExitCode 0", "sync_client/dist/MachinaIQ_Sync.exe", "PASS"),
+    ("E2E-01", "Local E2E", "Playwright empty DB + 2-browser SSE timer + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes", "All steps pass with 0 console/5xx errors", "PASSED in 40s (6 screenshots captured)", "scripts/e2e_browser_verify.py", "PASS"),
     ("BENCH-01", "Scale Benchmark", "5 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 167.39ms, plan 104.71ms, jobs 70.23ms, 2.43MB", "Local SQLite harness", "PASS"),
     ("BENCH-02", "Scale Benchmark", "20 machines / 100 jobs API latency & memory", "<1s latency", "PASSED: dash 102.33ms, plan 181.20ms, jobs 59.08ms, 1.27MB", "Local SQLite harness", "PASS"),
     ("BENCH-03", "Scale Benchmark", "50 machines / 1,000 jobs API latency & memory", "<1s latency", "PASSED: dash 257.49ms, plan 645.11ms, jobs 40.30ms, 4.58MB", "Local SQLite harness", "PASS"),
@@ -190,13 +201,18 @@ REQUIREMENTS_TRACEABILITY_MATRIX = [
     ("REQ-09", "Urgent safe interruption, allocation rebalance & resume", "Pause active, schedule urgent & rebalance displaced allocations", "engine.py, UrgentInsertModal.tsx", "PYTEST-08,20,25, LIVE-07", "50+5=55h & 100+15=115h with zero lost progress", "Verified live on Neon & pytest", "PASS", "Done"),
     ("REQ-10", "Dynamic Excel/CSV reporting, concurrent lock & restart recovery", "Per-month lock, UUID temp files & DB content_bytes persistence", "excel_generator.py, csv_generator.py, report_runner.py", "PYTEST-10,15,19, LIVE-03,04,05", "Concurrent reports pass without CRC errors; survives Render restart", "Verified on live Render post-acfb0e0", "PASS", "Done"),
     ("REQ-11", "Optional Excel import validation & duplicate prevention", "Dry-run preview, update_existing=False guard, .xlsx only", "excel_importer.py, ExcelImportPage.tsx", "PYTEST-17,19,31, LIVE-09", "Duplicate skipped; .txt rejected 400; valid dry-run passes", "Verified in pytest & live Render", "PASS", "Done"),
-    ("REQ-12", "Neon backup/restore & company-wide access boundary", "Backup scripts exist; public no-auth website risk documented", "backup.sh, restore.sh, PRODUCTION_READINESS_REPORT.md", "LIVE-11, LIVE-12", "Verified pg_dump/pg_restore drill + access control decision", "BLOCKED locally (no pg_dump/Neon URL); public URL risk open", "BLOCKED", "Execute owner pg_dump+restore+cleanup & approve access policy"),
+    ("REQ-12", "Neon backup/restore & company-wide access boundary", "Optional shared workspace passcode added (Settings UI); backup scripts exist", "security.py, system.py, SettingsPage.tsx, backup.sh", "PYTEST-53, LIVE-11, LIVE-12", "Verified pg_dump/pg_restore drill + access control decision", "Optional passcode verified in pytest; pg_dump/restore & Neon cleanup blocked locally", "BLOCKED", "Execute owner pg_dump+restore+cleanup & enable passcode or proxy gate"),
+    ("REQ-13", "Client 9-column Excel/CSV schedule format & blank templates", "Exact Sheet1 Row 2 headers, Balance formula, _Lists dropdowns, CSV/XLSX import & exports", "client_schedule_codec.py, excel_importer.py, ReportsPage.tsx, ExcelImportPage.tsx", "PYTEST-04,05, E2E-01", "Zero duplicates, overrun preserved, validation errors surfaced", "Verified in pytest & E2E", "PASS", "Done"),
+    ("REQ-14", "Two-way local Excel sync & MachinaIQ_Sync.exe desktop companion", "Revocable sync tokens, idempotency, conflict resolution, timer guard, offline SQLite queue, lock detection & backups", "sync_service.py, sync.py, sync_client/, SettingsPage.tsx", "PYTEST-52, DESKTOP-01, E2E-01", "Full bidirectional sync with conflict/lock/offline safety", "Verified in pytest, E2E & PyInstaller exe --check (ExitCode 0)", "PASS", "Deploy feature branch after approval"),
+    ("REQ-15", "Machine family selection & auto-generated unique codes", "MachineFamily model, prefix suggestions, + New Machine Type & concurrency-safe creation", "machine_family_service.py, machines.py, MachinesPage.tsx", "PYTEST-21,22,23, VITEST-12, E2E-01", "Unique auto-increment codes without collisions", "Verified in pytest, Vitest & E2E", "PASS", "Done"),
+    ("REQ-16", "Urgent auto-resume with physical readiness & carry-forward rollover", "reconcile_overdue_schedules + readiness confirmation checkbox + Future Planned/Unallocated columns", "engine.py, report_worker.py, ProductionPlanningPage.tsx, OperatorWorkspacePage.tsx", "PYTEST-55,56, VITEST-08, E2E-01", "Auto-resumes only on readiness; midnight rollover reconciled cleanly", "Verified in pytest, Vitest & E2E", "PASS", "Done"),
 ]
 
 SUITE_EVIDENCE = [
-    ("Backend Pytest (Post-Final Edit e291463)", "PASS", "47 passed, 0 failed, 1 upstream Starlette warning in 140.17s.", ".\\backend\\.venv\\Scripts\\pytest.exe backend/tests -v", "backend/tests/"),
-    ("Frontend Build & Vitest (Post-Final Edit e291463)", "PASS", "tsc -b && vite build 0 errors (11.23s); Vitest 11 passed (1.73s tests / 13.29s total).", "cd frontend; npm test -- --run; npm run build", "frontend/tests/app.test.tsx"),
-    ("Local Playwright Browser E2E (Post-Final Edit e291463)", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + backend restart + Calendar Shift CRUD + Urgent priority & Resume lock + 17 routes (46s).", ".\\backend\\.venv\\Scripts\\python.exe scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
+    ("Backend Pytest (feat/client-requirements-upgrade 961ad22)", "PASS", "56 passed, 0 failed, 1 upstream Starlette warning in 125.55s.", ".\\backend\\.venv\\Scripts\\pytest.exe backend/tests -v --tb=short", "backend/tests/"),
+    ("Frontend Build & Vitest (feat/client-requirements-upgrade 961ad22)", "PASS", "tsc -b && vite build 0 errors (6.31s); Vitest 12 passed (924ms tests / 5.26s total).", "cd frontend; npm test -- --run; npm run build", "frontend/tests/app.test.tsx"),
+    ("MachinaIQ_Sync.exe PyInstaller Build & Smoke Check", "PASS", "Built sync_client/dist/MachinaIQ_Sync.exe (18,261,848 bytes); --check exited 0.", ".\\sync_client\\.venv\\Scripts\\python.exe sync_client\\build_exe.py", "sync_client/dist/MachinaIQ_Sync.exe"),
+    ("Local Playwright Browser E2E (feat/client-requirements-upgrade 961ad22)", "PASS", "Empty DB onboarding + 2-browser SSE timer + refresh + 409 dup + restart + Shift CRUD + Urgent priority/Resume lock + Machine Family + Sync Token + 17 routes (40s).", ".\\backend\\.venv\\Scripts\\python.exe scripts/e2e_browser_verify.py", "scripts/e2e_browser_verify.py"),
     ("Live Render + Neon Verification (Post-e291463)", "PASS", "Read-only check on https://machinemq.onrender.com: /api/health 200, /api/ready 200, okuma 1 queue [(1,'777'),(2,'d321')], okuma2 queue [(1,'d322')], Start Urgent Job + Resume locked + overrun/unplanned alerts + IST timestamps + 17/17 routes HTTP 200 with 0 console errors.", "Playwright + HTTP read-only checks on https://machinemq.onrender.com", "https://machinemq.onrender.com"),
     ("PostgreSQL Backup & Restore (pg_dump / pg_restore)", "BLOCKED", "pg_dump, pg_restore & psql are NOT installed on this Windows host and Neon DATABASE_URL is kept outside local env.", "Get-Command pg_dump,pg_restore,psql", "DATABASE_VERIFICATION_REPORT.md"),
     ("Live Neon Test Data Cleanup & Empty-State Re-check", "BLOCKED", "Live production/test records preserved on Neon per explicit non-destructive requirement until owner backup + cleanup approval.", "Safeguard in Section 4", "FINAL_QA_REPORT.md Sec 4"),
@@ -312,7 +328,7 @@ summary.append(["Not Applicable (Removed Auth/Roles)", orig_counts["NOT APPLICAB
 summary.append(["Applicable Cases (Total - N/A)", orig_applicable, add_total, comb_applicable])
 summary.append(["Overall Verification Coverage (Pass / Applicable)", f"{orig_coverage}%", f"{add_coverage}%", f"{comb_coverage}%"])
 summary.append(["Executed-Test Pass Rate (Pass / Executed)", f"{orig_exec_pass_rate}%", f"{add_exec_pass_rate}%", f"{comb_exec_pass_rate}%"])
-summary.append(["Requirements Matrix (12 Total)", f"PASS: {rtm_counts['PASS']}", f"PARTIAL: {rtm_counts['PARTIAL']}", f"BLOCKED: {rtm_counts['BLOCKED']}"])
+summary.append([f"Requirements Matrix ({len(REQUIREMENTS_TRACEABILITY_MATRIX)} Total)", f"PASS: {rtm_counts['PASS']}", f"PARTIAL: {rtm_counts['PARTIAL']}", f"BLOCKED: {rtm_counts['BLOCKED']}"])
 summary.append(["Deployment Readiness Verdict", "CONDITIONAL / STAGING VERIFIED", "pg_dump/restore & Neon cleanup blocked locally", "Access policy decision open"])
 
 module_summary = wb.create_sheet("Module Summary")

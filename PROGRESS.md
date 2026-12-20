@@ -1,28 +1,30 @@
 # MachinaIQ Development Progress
 
 ## Current Status
-- **Active Phase**: Comprehensive Audit Fixes, Live Render Verification & QA Reconciliation Complete (`https://machinemq.onrender.com` running `e291463`)
-- **Reference Workbook Status**: `reference/Master schedule for machine shop 20261118.xlsx` is preserved read-only (`SHA-256: CA9638D4099F05A40436AD75F60AD9A3056557F9FED6F74719DDC06F30492DB7`) as reference architecture only; application runs standalone without sample data or workbook dependency.
+- **Active Phase**: Client Requirements Upgrade Verified on `feat/client-requirements-upgrade` (`961ad22`) — Awaiting Approval to Merge & Deploy to Render/Neon (`main` untouched at `e291463`)
+- **Reference Workbook Status**: `reference/Master_Schedule_2026_12.xlsx` is preserved read-only as the client 9-column format reference; application runs standalone without sample data or workbook dependency.
 
 ## Completed Phases
-- [x] Phase 1 — Analysis and architecture
-- [x] Phase 2 — Backend foundation
-- [x] Phase 3 — Master data & Capacity engine
-- [x] Phase 4 — Automatic & manual scheduling engine (`auto_schedule_job`, `auto_schedule_batch`, cross-month setup, urgent rebalance)
-- [x] Phase 5 — Unified 17-page shared frontend (`MachinaIQ`)
+- [x] Phase 1 — Analysis and architecture (incl. client `Master_Schedule_2026_12.xlsx` inspection)
+- [x] Phase 2 — Backend foundation & Machine Families / auto-generated codes (`a2fc60f`)
+- [x] Phase 3 — Master data, Capacity engine, Urgent auto-resume & carry-forward rollover (`59c2e59`)
+- [x] Phase 4 — Automatic & manual scheduling engine + Client 9-column Excel/CSV codec & templates (`dc2591e`)
+- [x] Phase 5 — Unified 17-page shared frontend, Two-Way Sync API, `MachinaIQ_Sync.exe` & optional workspace passcode (`961ad22`)
 - [x] Phase 6 — Dynamic Excel and CSV reporting (`content_bytes` DB persistence + concurrent lock + UUID temp files)
 - [x] Phase 7 — Analytics, Capacity Checker, and SSE live synchronization
-- [x] Phase 8 — Automated suites (`47/47` backend Pytest, `11/11` frontend Vitest, E2E `46s`) & live Render + Neon verification (`335/363` applicable verified, `0` failures)
-- [x] Phase 9 — Render Free Docker + Neon PostgreSQL staging deployment
+- [x] Phase 8 — Automated suites (`56/56` backend Pytest, `12/12` frontend Vitest, Vite build `6.31s`, E2E `40s`, `MachinaIQ_Sync.exe --check` exit `0`, `346/374` applicable verified, `0` failures)
+- [x] Phase 9 — Render Free Docker + Neon PostgreSQL staging deployment (`e291463`)
 
-## Verified Live Production Evidence
-- Live URL: `https://machinemq.onrender.com` (`e291463`; `/api/health` 200, `/api/ready` 200 `database: connected`)
+## Verified Live & Feature Branch Evidence
+- Live URL (`main`): `https://machinemq.onrender.com` (`e291463`; `/api/health` 200, `/api/ready` 200 `database: connected`)
+- Upgrade Branch: `feat/client-requirements-upgrade` (`961ad22`), Desktop EXE: `sync_client/dist/MachinaIQ_Sync.exe` (`18,261,848 bytes`), Guide: [docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/MACHINAIQ_SYNC_WINDOWS_GUIDE.md)
 - Latest QA & Handover Reports: [testing_reports/FINAL_QA_REPORT.md](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/FINAL_QA_REPORT.md) and [testing_reports/Test_Results.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/testing_reports/Test_Results.xlsx)
 
 ## Remaining Owner Actions Before Full Confidential Production Cutover
-1. Run `pg_dump` backup + isolated Neon test-branch `pg_restore` drill (Section 3 of `FINAL_QA_REPORT.md`).
-2. Run transactional Neon cleanup SQL after backup and verify empty state live (Section 4 & 5 of `FINAL_QA_REPORT.md`).
-3. Put company-wide access protection (Cloudflare Zero Trust Access / Render IP allowlist / proxy Basic Auth) in front of `https://machinemq.onrender.com` before uploading confidential schedules.
+1. Approve merging `feat/client-requirements-upgrade` -> `main` for Render deployment and Neon Alembic migrations (`e5a1b2c3d401`, `f6b2c3d4e501`).
+2. Run `pg_dump` backup + isolated Neon test-branch `pg_restore` drill (Section 3 of `FINAL_QA_REPORT.md`).
+3. Run transactional Neon cleanup SQL only after backup if resetting test data (Section 4 & 5 of `FINAL_QA_REPORT.md`).
+4. Enable the optional shared workspace passcode in **Settings** (or Cloudflare Zero Trust Access / Render IP allowlist) before storing confidential schedules.
 
 ## Phase 1 — Inspect and Recover (2026-12-06)
 - [x] Inspected the master implementation prompt and existing project structure.
