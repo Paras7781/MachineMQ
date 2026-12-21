@@ -3,7 +3,8 @@
 **Application Name:** MachinaIQ (Machine Capacity Planning & Production Scheduling System)  
 **Company Timezone:** `Asia/Kolkata` (`IST`)  
 **Website URL:** `https://machinemq.onrender.com`  
-**Desktop Companion:** `MachinaIQ_Sync.exe` (`18,270,822 bytes`, SHA-256 `F6C66D18D7F534A9649A47449F9A45434771A7A7AA58AAB8199BF49FE2037AE4`)  
+**Primary Schedule Editing:** **In-Application Spreadsheet View** *(inside **Tool Jobs -> Spreadsheet View** — works directly in any web browser with no local Excel or desktop software required)*  
+**Optional Legacy Desktop Companion:** `MachinaIQ_Sync.exe` *(optional legacy tool retained for teams that still wish to edit local `.xlsx`/`.csv` files)*  
 **Blank Client Schedule Templates:**
 - Excel (`.xlsx`): [Master_Schedule_Client_Template.xlsx](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/templates/Master_Schedule_Client_Template.xlsx) *(also downloadable anytime from **Reports** inside MachinaIQ)*
 - CSV (`.csv`): [Master_Schedule_Client_Template.csv](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/templates/Master_Schedule_Client_Template.csv)
@@ -25,8 +26,8 @@
 2. **Shop Overview (`/live-overview`):** Company-wide real-time machine & job board showing running timers, next queued jobs, completed hours, and urgent alerts across all devices.
 3. **Machines (`/machines`):** Add/edit/archive/delete machines, manage **Machine Categories** & **Machine Families** (`OKUMA-01`, `OKUMA-02`, ... auto-generated sequentially), configure daily working hours & specifications.
 4. **Machine Capacity (`/machine-capacity`):** Detailed per-machine gross hours, maintenance/breakdown deductions, net capacity, allocated/confirmed hours, remaining availability, and date-wise capacity calendar.
-5. **Capacity Checker (`/capacity-checker`):** Enter **Job Order**, **Required Specifications (Category)** dropdown, **Available Machines** dropdown, hours, setup hours, earliest start, and delivery deadline to simulate feasibility and estimated completion before saving. Explicitly warns when a deadline cannot be met (`Best Available — Deadline Not Met`) and requires late-delivery confirmation before saving.
-6. **Tool Jobs (`/jobs`):** Create, search, filter, assign, revise estimates, complete, pause/resume, archive, or safely delete jobs; clearly shows required, completed, balance, and `+Xh overrun` hours.
+5. **Capacity Checker (`/capacity-checker`):** Pick an **existing active job** from the searchable **Job Order** dropdown (auto-fills **remaining machining hours**, item description, machine, setup hours, and avoids duplicate job creation) OR choose **`+ Create new job order`** to simulate a brand-new order. Select **Required Specifications (Category)**, **Available Machines**, dates, and click **Check Capacity & Feasibility**. Explicitly warns when a deadline cannot be met (`Best Available — Deadline Not Met`) and requires late-delivery confirmation before saving.
+6. **Tool Jobs (`/jobs`):** Switch cleanly between **Job Master** and the Excel-like **Spreadsheet View** tab using the exact 9-column client format (`Sr no`, `Job order no`, `Item description`, `Item no`, `Required hr`, `Completed hrs`, `Balance Hrs`, `Work status`, `Machine name`). Supports direct cell editing, multi-cell copy/paste, keyboard navigation, undo/redo, live auto-save, conflict warnings, Excel/CSV import preview, and direct XLSX/CSV downloads.
 7. **Production Planning (`/planning`):** Automatic and manual daily loading grid showing date-wise allocations, **Future Planned Hours**, **Unallocated Hours**, carry-forward recalculation, and locked allocation protection.
 8. **Gantt Schedule (`/schedule`):** Visual timeline of machine segments across dates with reschedule controls.
 9. **Operator Workspace (`/operator`):** Machine-by-machine queue (`RUNNING > URGENT pending > URGENT paused > PAUSED > NORMAL/LOW`), live server-authoritative `HH:MM:SS` timers synchronized across computers, safe pause confirmation, resume readiness confirmation, job completion, and breakdown reporting. *(Software tracks execution timestamps and alerts only; operators physically start/stop machines.)*
@@ -50,18 +51,45 @@
 4. Set **Category**, **Daily Working Hours**, and specs, then save.
 5. **Deletion Safety:** Unused machines can be deleted cleanly; machines with historical production records are archived so past hours and audit history remain intact. Running/active job dependencies block unsafe deletion until resolved.
 
-### B. Job Management, Capacity Checker & Planning
-1. Open **Capacity Checker**, enter **Job Order**, select **Required Specifications (Category)**, choose **All Eligible** or a specific **Available Machine**, enter required/setup hours and dates, and click **Check Capacity**.
-2. Review recommended machines, available slots, shortfall, and estimated completion date (nothing is saved to the database until you click **Confirm & Schedule**). If the deadline cannot be met, check the late-delivery acknowledgment box before confirming.
-3. Monitor missed/unallocated work in **Production Planning** under **Future Planned Hours** and **Unallocated Hours**. Completed hours are never lost or doubled when rescheduling, and overruns (`completed > required`) stop extra future scheduling while preserving actual logged hours.
+### B. In-Application Spreadsheet View (Recommended — No Local Excel Needed)
+Open **Tool Jobs** and click the **Spreadsheet View** tab. Every row reads and writes directly to the central MachinaIQ database — changes appear immediately on **Production Planning**, **Capacity Dashboard**, **Gantt Schedule**, **Operator Workspace**, **Reports**, and **Audit Logs** (and edits made on those pages push back into the open spreadsheet automatically).
 
-### C. Urgent Job Interruption & Automatic Resume
+![In-Application Spreadsheet View](screenshots/spreadsheet/01_spreadsheet_view_grid.png)
+
+- **Exact 9-Column Format:** `Sr no` (frozen left, automatic), `Job order no`, `Item description`, `Item no`, `Required hr`, `Completed hrs`, `Balance Hrs` (auto-calculated, displays `+Xh` badge for overruns), `Work status` (dropdown), `Machine name` (dropdown of active website machines).
+- **Direct Editing & Navigation:** Click any cell to select; double-click or start typing to edit. Use `Tab`/`Shift+Tab`, `Enter`, `Escape`, and arrow keys to move like Excel. Drag column header borders to resize. Click column headers to sort; use the search bar, status dropdown, machine dropdown, or **Show cancelled** checkbox to filter.
+- **Add, Copy/Paste & Undo/Redo:**
+  - Click **Add Row** to insert a blank row.
+  - Hold `Shift+Click` to select multiple cells, press `Ctrl+C` to copy (tab-separated values), and `Ctrl+V` to paste single or multiple rows/columns directly from Excel or another tab (extra rows are added automatically).
+  - Click **Undo (`Ctrl+Z`)** or **Redo (`Ctrl+Y`)** to revert uncommitted changes.
+- **Auto-Save Status Indicator (Top Right):**
+  - Green **Saved at ...** — all changes persisted to the central database.
+  - Blue **Saving ...** — writing to the database.
+  - Red **Validation error / Failed to fetch** — failed rows are highlighted inline with the exact reason and a **Retry Save** button (failed edits are never shown as Saved).
+  - Amber **Conflict detected** — another user or page modified the same job simultaneously. Choose **Use Server Version** (discard your stale edit) or **Keep My Edit** (force-overwrite when allowed).
+  ![Spreadsheet Concurrent Edit Conflict Banner](screenshots/spreadsheet/02_spreadsheet_conflict_banner.png)
+- **`RUNNING` Timer Safety & Deleting Rows:** Active `RUNNING` jobs cannot have their status or completed hours overwritten from the spreadsheet and cannot be deleted while running — pause or complete them first in **Operator Workspace**. Clicking the trash icon opens a confirmation dialog; unused jobs are deleted permanently and jobs with completed hours/history are safely archived.
+- **Excel & CSV Import / Export:**
+  - Click **Import Excel/CSV**, select an `.xlsx` or `.csv` file, click **Preview & Validate** to inspect valid rows and row-level errors before writing anything, then click **Commit Import**.
+  - Click **Export XLSX** or **Export CSV** anytime to download the live 9-column schedule directly from the database.
+  ![Import Preview and Validation Modal](screenshots/spreadsheet/03_spreadsheet_import_preview.png)
+
+### C. Capacity Checker — Scheduling Existing Jobs Without Duplicates
+1. Open **Capacity Checker**.
+2. In the **Job Order \*** searchable dropdown, choose an existing incomplete job (`PENDING`, `SCHEDULED`, `PAUSED`, etc. — completed and cancelled jobs are automatically excluded) to auto-fill its **Remaining Machining Hours** (`Required − Completed`), item details, setup hours, priority, and machine.
+3. Click **Check Capacity & Feasibility**, review recommended machines and proposed daily slots, and click **Confirm & Schedule**. MachinaIQ schedules the existing job's **remaining hours** with **zero duplicate job created**.
+4. To evaluate a brand-new order instead, select **`+ Create new job order`** and type the new Job Order name.
+5. Monitor missed/unallocated work in **Production Planning** under **Future Planned Hours** and **Unallocated Hours**. Completed hours are never lost or doubled when rescheduling, and overruns (`completed > required`) stop extra future scheduling while preserving actual logged hours.
+
+![Capacity Checker Existing Job Selector](screenshots/spreadsheet/04_capacity_checker_existing_job.png)
+
+### D. Urgent Job Interruption & Automatic Resume
 1. Suppose Job A (`100h` required) has `30h` completed (`70h` remaining) and is running on Machine M1.
 2. Insert a `20h` **Urgent Job** via **Urgent Jobs** (or Operator Workspace): Job A safely pauses with `30h` completed and `70h` remaining preserved, and the urgent job moves to the top of M1's queue.
 3. Run and **Complete** the urgent job on M1.
 4. Confirm physical machine readiness (`physical_readiness_confirmed`): Job A automatically resumes/unlocks for execution with its exact **`70h` remaining**, and **Production Planning** recalculates M1's future schedule around both jobs.
 
-### D. Reports & Exports
+### E. Reports & Exports
 - Open **Reports** to regenerate or download:
   - Client 9-column Excel (`.xlsx`) & CSV (`.csv`) schedules (`Sr no`, `Job order no`, `Item description`, `Item no`, `Required hr`, `Completed hrs`, `Balance Hrs`, `Work status`, `Machine name`)
   - Detailed monthly planning `.xlsx`, `.csv` (Flattened / Multi-Row), Utilization `.csv`, or full `.zip` bundle
@@ -69,7 +97,9 @@
 
 ---
 
-## 4. `MachinaIQ_Sync.exe` — Windows Desktop Installation & Setup (No Developer Tools Needed)
+## 4. Optional Legacy Feature: `MachinaIQ_Sync.exe` (Windows Desktop Sync)
+
+> **Note:** With the built-in **In-Application Spreadsheet View** (**Tool Jobs -> Spreadsheet View**), clients no longer need to install `MachinaIQ_Sync.exe` or maintain local Excel/CSV files. This section is kept for teams that still wish to use the optional desktop companion.
 
 ### System Requirements
 - **Operating System:** Windows 10 (64-bit) or Windows 11 (64-bit `x86_64`)

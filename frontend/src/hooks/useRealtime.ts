@@ -23,6 +23,7 @@ export function useRealtimeSync(enabled: boolean) {
       queryClient.invalidateQueries({ queryKey: ["machine-families"] });
       queryClient.invalidateQueries({ queryKey: ["machine-queue"] });
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["jobs-spreadsheet"] });
       queryClient.invalidateQueries({ queryKey: ["job-history"] });
       queryClient.invalidateQueries({ queryKey: ["planning"] });
       queryClient.invalidateQueries({ queryKey: ["gantt"] });
@@ -37,6 +38,7 @@ export function useRealtimeSync(enabled: boolean) {
       queryClient.invalidateQueries({ queryKey: ["reports-status"] });
       queryClient.invalidateQueries({ queryKey: ["reports-history"] });
       queryClient.invalidateQueries({ queryKey: ["audit"] });
+      queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
     };
 
     const scheduleReconnect = () => {

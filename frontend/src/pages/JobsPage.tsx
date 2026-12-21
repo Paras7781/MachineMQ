@@ -7,7 +7,9 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { CalendarClock, CheckCircle2, Plus, Search, Trash2 } from "lucide-react";
+import { CalendarClock, CheckCircle2, FileSpreadsheet, List, Plus, Search, Trash2 } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { SpreadsheetView } from "../components/jobs/SpreadsheetView";
 import { apiFetch } from "../services/api";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
 import { DeleteConfirmModal } from "../components/ui/DeleteConfirmModal";
@@ -19,6 +21,15 @@ const columnHelper = createColumnHelper<ToolJob>();
 
 export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: "master" | "spreadsheet" =
+    !fixedStatus && searchParams.get("tab") === "spreadsheet" ? "spreadsheet" : "master";
+  const setActiveTab = (tab: "master" | "spreadsheet") => {
+    const next = new URLSearchParams(searchParams);
+    if (tab === "spreadsheet") next.set("tab", "spreadsheet");
+    else next.delete("tab");
+    setSearchParams(next, { replace: true });
+  };
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState(fixedStatus || "");
   const [priorityFilter, setPriorityFilter] = useState("");
@@ -478,6 +489,42 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
         </button>
       </div>
 
+      {!fixedStatus && (
+        <div className="flex w-fit gap-1 rounded-lg border border-slate-200 bg-white p-1 text-xs dark:border-slate-800 dark:bg-slate-900" role="tablist" aria-label="Tool Jobs view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "master"}
+            onClick={() => setActiveTab("master")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors ${
+              activeTab === "master"
+                ? "bg-navy-800 text-white"
+                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            }`}
+          >
+            <List className="h-3.5 w-3.5" /> Job Master
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "spreadsheet"}
+            onClick={() => setActiveTab("spreadsheet")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors ${
+              activeTab === "spreadsheet"
+                ? "bg-navy-800 text-white"
+                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            }`}
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" /> Spreadsheet View
+          </button>
+        </div>
+      )}
+
+      {activeTab === "spreadsheet" && !fixedStatus ? (
+        <SpreadsheetView />
+      ) : (
+        <>
+
       {feedbackMsg && (
         <div className="flex items-center justify-between rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
           <span className="inline-flex items-center gap-1.5 font-medium">
@@ -559,6 +606,8 @@ export function JobsPage({ fixedStatus }: { fixedStatus?: string }) {
           </tbody>
         </table>
       </div>
+        </>
+      )}
 
       {/* Create / Edit Job Modal */}
       <Modal open={createOpen} onClose={() => { setCreateOpen(false); setEditingJob(null); }} title={editingJob ? `Edit Job ${editingJob.job_number}` : "Create New Tool Job"}>

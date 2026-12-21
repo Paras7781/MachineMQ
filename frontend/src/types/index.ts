@@ -43,6 +43,9 @@ export interface ToolJob {
   id: number;
   job_number: string;
   serial_number: string;
+  job_order_no?: string;
+  item_no?: string;
+  sync_revision?: number;
   tool_name: string;
   tool_number?: string | null;
   description?: string | null;
