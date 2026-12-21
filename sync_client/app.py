@@ -177,7 +177,9 @@ def run_desktop_app(argv: Optional[list[str]] = None) -> int:
                     window.apply_status_snapshot(latest)
                     if "icon" in tray_icon_holder:
                         st_lbl = latest.get("state", "IDLE")
-                        tray_icon_holder["icon"].title = f"MachinaIQ Sync — {st_lbl}"[:63]
+                        p_cnt = int(latest.get("pending_changes_count") or 0)
+                        suffix = f" ({p_cnt} pending)" if p_cnt else ""
+                        tray_icon_holder["icon"].title = f"MachinaIQ Sync — {st_lbl}{suffix}"[:63]
                 except Exception:
                     pass
             if not engine._stop_event.is_set():

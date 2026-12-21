@@ -72,9 +72,11 @@ class WriteRateLimiter:
             while q and now - q[0] > window:
                 q.popleft()
             if len(q) >= max_requests:
+                retry_after = max(1, int(window - (now - q[0])) + 1)
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail="Rate limit exceeded. Please wait briefly before retrying.",
+                    headers={"Retry-After": str(retry_after)},
                 )
             q.append(now)
 

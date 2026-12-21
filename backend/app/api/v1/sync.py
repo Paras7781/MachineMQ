@@ -1,7 +1,8 @@
 import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -127,13 +128,20 @@ def api_revoke_sync_client(
 
 @router.get("/state")
 def api_get_sync_state(
+    if_none_match: Optional[str] = Header(None, alias="If-None-Match"),
     x_sync_token: Optional[str] = Header(None, alias="X-Sync-Token"),
     db: Session = Depends(get_db),
 ):
     sync_client = authenticate_sync_token(db, x_sync_token)
     state = get_sync_state(db, company_id=sync_client.company_id, sync_client=sync_client)
     db.commit()
-    return state
+    etag_raw = f"{state['state_checksum']}:{state['pending_conflicts_count']}"
+    etag_hdr = f'"{etag_raw}"'
+    if if_none_match:
+        client_tag = if_none_match.strip().strip('"').removeprefix("W/").strip('"')
+        if client_tag in {etag_raw, state["state_checksum"]}:
+            return Response(status_code=304, headers={"ETag": etag_hdr, "Cache-Control": "no-store"})
+    return JSONResponse(content=state, headers={"ETag": etag_hdr})
 
 
 @router.post("/push")
