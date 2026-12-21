@@ -593,3 +593,98 @@ def test_sync_engine_pushes_open_saved_excel_and_never_wipes_validation_errors(c
     assert snap_fixed["state"] == "SYNCED"
     jobs_after = {j["job_number"]: j for j in client.get("/api/v1/jobs", headers=h).json()["items"]}
     assert "DEMO-3" in jobs_after and jobs_after["DEMO-3"]["status"] in ("PENDING", "SCHEDULED")
+
+
+def test_sync_queues_website_updates_when_locked_validates_partial_rows_and_populates_active_machine_dropdown(client, tmp_path):
+    """Verify: (1) _Lists dropdown holds only active non-deleted website machines,
+    (2) invalid machine name rejects ONLY bad row without recreating deleted/unknown machines or blocking valid rows,
+    (3) incoming website changes queue while Excel is locked and apply safely once unlocked even offline."""
+    from sync_client.config import SyncConfig
+    from sync_client.sync_engine import SyncEngine
+    from tests.test_sync_engine_and_security import _TestClientSyncApi
+
+    h = auth_headers(client)
+    machines = client.get("/api/v1/machines", headers=h).json()
+    m1 = machines[0]
+    m_inact = machines[1]
+    assert client.patch(f"/api/v1/machines/{m_inact['id']}", headers=h, json={"is_active": False}).status_code == 200
+
+    reg = client.post("/api/v1/sync/clients", headers=h, json={"client_name": "UsabilityAuditPC", "device_name": "WIN11"})
+    assert reg.status_code == 201
+    sync_token = reg.json()["sync_token"]
+
+    client.post(
+        "/api/v1/jobs",
+        headers=h,
+        json={"job_number": "USB-1", "serial_number": "1", "tool_name": "Guide Pin", "required_hours": 20, "assigned_machine_id": m1["id"]},
+    )
+
+    wb_path = tmp_path / "Master_Schedule.xlsx"
+    store = LocalSyncStore(tmp_path / "sync_state.db")
+    cfg = SyncConfig(server_url="https://machinemq.onrender.com", sync_token=sync_token, workbook_path=str(wb_path))
+    adapter = _TestClientSyncApi(client, sync_token)
+    engine = SyncEngine(config=cfg, store=store, api_factory=lambda u, t: adapter)
+
+    # 1. Initial pull populates _Lists dropdown with active website machines only (excludes m_inact)
+    assert engine.sync_once(force=True)["state"] == "SYNCED"
+    wb_lists = openpyxl.load_workbook(wb_path, data_only=False)
+    listed_machines = [wb_lists["_Lists"].cell(r, 1).value for r in range(2, 20) if wb_lists["_Lists"].cell(r, 1).value]
+    dvs = list(wb_lists["Sheet1"].data_validations.dataValidation)
+    wb_lists.close()
+    assert m1["machine_name"] in listed_machines
+    assert m_inact["machine_name"] not in listed_machines
+    assert any("=_Lists!$A$2:$A$" in str(dv.formula1) and "I3:I" in str(dv.sqref) for dv in dvs)
+
+    # 2. Keep Excel open (~$), modify valid USB-1 (20 -> 28h) AND add bad row USB-BAD referencing UnknownGhostMachine
+    lock_file = tmp_path / f"~${wb_path.name}"
+    lock_file.write_text("open-in-excel", encoding="utf-8")
+    wb = openpyxl.load_workbook(wb_path)
+    ws = wb["Sheet1"]
+    ws.cell(3, 5, 28.0)
+    ws.append([2, "USB-BAD", "Ghost Machine Part", 1, 15.0, 0.0, 15.0, "SCHEDULED", "UnknownGhostMachine"])
+    wb.save(wb_path)
+    wb.close()
+
+    snap_partial = engine.sync_once(force=True)
+    assert snap_partial["state"] == "PARTIAL_ERROR"
+    assert any(e["row_number"] == 4 and e["column_name"] == "Machine name" for e in snap_partial["validation_errors"])
+    assert "partial sync" in snap_partial.get("last_info", "").lower()
+
+    # Verify USB-1 DID update on website to 28h while UnknownGhostMachine was NOT recreated
+    jobs_mid = {j["job_number"]: j for j in client.get("/api/v1/jobs", headers=h).json()["items"]}
+    assert jobs_mid["USB-1"]["required_hours"] == 28.0
+    assert "USB-BAD" not in jobs_mid
+    all_mach_names = {m["machine_name"] for m in client.get("/api/v1/machines?include_inactive=true", headers=h).json()}
+    assert "UnknownGhostMachine" not in all_mach_names
+
+    # Fix bad row machine name -> Okuma 1 & unlock so canonical state cleans up
+    lock_file.unlink()
+    wb = openpyxl.load_workbook(wb_path)
+    wb["Sheet1"].cell(4, 9, m1["machine_name"])
+    wb.save(wb_path)
+    wb.close()
+    assert engine.sync_once(force=True)["state"] == "SYNCED"
+
+    # 3. Lock Excel again, add new job USB-WEB-QUEUE on website -> verify incoming website change queues cleanly
+    lock_file.write_text("open-in-excel", encoding="utf-8")
+    client.post(
+        "/api/v1/jobs",
+        headers=h,
+        json={"job_number": "USB-WEB-QUEUE", "serial_number": "1", "tool_name": "Queued Plate", "required_hours": 14, "assigned_machine_id": m1["id"]},
+    )
+    snap_q = engine.sync_once(force=True)
+    assert snap_q["state"] == "EXCEL_LOCKED"
+    assert "queued" in snap_q.get("last_info", "").lower()
+    assert store.get_kv("server_pull_pending") == "true"
+
+    # Simulate network going offline right as user closes Excel -> queued snapshot still applies safely!
+    adapter.fail_offline = True
+    lock_file.unlink()
+    snap_applied = engine.sync_once(force=True)
+    assert snap_applied["state"] == "OFFLINE"
+    assert store.get_kv("server_pull_pending") == "false"
+
+    wb_after = openpyxl.load_workbook(wb_path, data_only=True)
+    orders_after = [wb_after["Sheet1"].cell(r, 2).value for r in range(3, 10) if wb_after["Sheet1"].cell(r, 2).value]
+    wb_after.close()
+    assert set(orders_after) == {"USB-1", "USB-BAD", "USB-WEB-QUEUE"}

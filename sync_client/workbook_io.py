@@ -333,12 +333,24 @@ def write_local_workbook_atomic(
             for idx, st in enumerate(VALID_WORK_STATUSES, start=2):
                 ws_lists.cell(row=idx, column=2, value=st)
 
-            dv_status = DataValidation(type="list", formula1=f"=_Lists!$B$2:$B${1 + len(VALID_WORK_STATUSES)}", allow_blank=True)
+            dv_status = DataValidation(
+                type="list",
+                formula1=f"=_Lists!$B$2:$B${1 + len(VALID_WORK_STATUSES)}",
+                allow_blank=True,
+            )
+            dv_status.errorTitle = "Invalid Work Status"
+            dv_status.error = "Select a valid Work status (PENDING, SCHEDULED, RUNNING, PAUSED, COMPLETED, CANCELLED)."
             ws.add_data_validation(dv_status)
             dv_status.add(f"H3:H{max_validation_row}")
 
             if m_names:
-                dv_mach = DataValidation(type="list", formula1=f"=_Lists!$A$2:$A${1 + len(m_names)}", allow_blank=True)
+                dv_mach = DataValidation(
+                    type="list",
+                    formula1=f"=_Lists!$A$2:$A${1 + len(m_names)}",
+                    allow_blank=True,
+                )
+                dv_mach.errorTitle = "Invalid Machine Name"
+                dv_mach.error = "Select an active configured machine name from MachinaIQ."
                 ws.add_data_validation(dv_mach)
                 dv_mach.add(f"I3:I{max_validation_row}")
 

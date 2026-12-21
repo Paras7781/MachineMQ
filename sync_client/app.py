@@ -140,17 +140,17 @@ def run_desktop_app(argv: Optional[list[str]] = None) -> int:
             print(snap)
             return 0 if snap.get("state") in {"SYNCED", "PAUSED"} else 1
 
+        import queue
+
         root = tk.Tk()
         if args.minimized:
             root.withdraw()
 
         tray_icon_holder: dict[str, pystray.Icon] = {}
+        status_queue: "queue.SimpleQueue[dict]" = queue.SimpleQueue()
 
         def on_status(snap: dict) -> None:
-            try:
-                root.after(0, lambda: window.apply_status_snapshot(snap))
-            except Exception:
-                pass
+            status_queue.put(snap)
 
         engine = SyncEngine(config=cfg, store=store, on_status=on_status)
 
@@ -164,6 +164,26 @@ def run_desktop_app(argv: Optional[list[str]] = None) -> int:
             root.after(0, root.quit)
 
         window = SyncControlWindow(root, engine, on_quit=quit_app)
+
+        def _drain_status_queue() -> None:
+            latest = None
+            while not status_queue.empty():
+                try:
+                    latest = status_queue.get_nowait()
+                except Exception:
+                    break
+            if latest is not None:
+                try:
+                    window.apply_status_snapshot(latest)
+                    if "icon" in tray_icon_holder:
+                        st_lbl = latest.get("state", "IDLE")
+                        tray_icon_holder["icon"].title = f"MachinaIQ Sync — {st_lbl}"[:63]
+                except Exception:
+                    pass
+            if not engine._stop_event.is_set():
+                root.after(250, _drain_status_queue)
+
+        root.after(250, _drain_status_queue)
 
         def _toggle_pause(_icon, _item) -> None:
             cfg_now = engine.config
