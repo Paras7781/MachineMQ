@@ -42,6 +42,12 @@ class LocalSyncStore:
                     sync_revision INTEGER NOT NULL,
                     updated_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS row_snapshots (
+                    job_key TEXT PRIMARY KEY,
+                    vals_json TEXT NOT NULL,
+                    base_rev INTEGER NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS offline_queue (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     idempotency_key TEXT UNIQUE NOT NULL,
@@ -98,6 +104,39 @@ class LocalSyncStore:
                 [(k.lower(), int(v), now) for k, v in rev_map.items()],
             )
 
+    # ---- Per-row base snapshots (three-way merge: base snapshot vs local file vs server) ----
+    def get_snapshots(self) -> Dict[str, Dict[str, Any]]:
+        with self._tx() as conn:
+            rows = conn.execute("SELECT job_key, vals_json, base_rev FROM row_snapshots").fetchall()
+            out: Dict[str, Dict[str, Any]] = {}
+            for r in rows:
+                try:
+                    out[str(r["job_key"])] = {"vals": json.loads(r["vals_json"]), "rev": int(r["base_rev"])}
+                except (ValueError, TypeError):
+                    continue
+            return out
+
+    def replace_snapshots(self, snaps: Dict[str, Dict[str, Any]]) -> None:
+        now = time.time()
+        with self._tx() as conn:
+            conn.execute("DELETE FROM row_snapshots")
+            conn.executemany(
+                "INSERT INTO row_snapshots (job_key, vals_json, base_rev, updated_at) VALUES (?, ?, ?, ?)",
+                [(k.lower(), json.dumps(v["vals"]), int(v["rev"]), now) for k, v in snaps.items()],
+            )
+
+    def upsert_snapshots(self, snaps: Dict[str, Dict[str, Any]]) -> None:
+        now = time.time()
+        with self._tx() as conn:
+            conn.executemany(
+                """
+                INSERT INTO row_snapshots (job_key, vals_json, base_rev, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(job_key) DO UPDATE SET vals_json = excluded.vals_json,
+                    base_rev = excluded.base_rev, updated_at = excluded.updated_at
+                """,
+                [(k.lower(), json.dumps(v["vals"]), int(v["rev"]), now) for k, v in snaps.items()],
+            )
+
     def enqueue_push(self, idempotency_key: str, file_checksum: str, payload: Dict[str, Any]) -> None:
         now = time.time()
         with self._tx() as conn:
@@ -111,13 +150,16 @@ class LocalSyncStore:
                 (idempotency_key, file_checksum, json.dumps(payload), now, now),
             )
 
-    def next_due_queue_item(self) -> Optional[Dict[str, Any]]:
-        now = time.time()
+    def next_due_queue_item(self, ignore_backoff: bool = False) -> Optional[Dict[str, Any]]:
         with self._tx() as conn:
-            row = conn.execute(
-                "SELECT * FROM offline_queue WHERE next_retry_at <= ? ORDER BY id ASC LIMIT 1",
-                (now,),
-            ).fetchone()
+            if ignore_backoff:
+                row = conn.execute("SELECT * FROM offline_queue ORDER BY id ASC LIMIT 1").fetchone()
+            else:
+                now = time.time()
+                row = conn.execute(
+                    "SELECT * FROM offline_queue WHERE next_retry_at <= ? ORDER BY id ASC LIMIT 1",
+                    (now,),
+                ).fetchone()
             return dict(row) if row else None
 
     def count_queue(self) -> int:

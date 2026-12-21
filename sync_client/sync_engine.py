@@ -18,6 +18,7 @@ from sync_client.api_client import SyncApiClient, SyncApiError
 from sync_client.config import SyncConfig
 from sync_client.excel_com import inspect_open_excel_workbook, update_open_workbook_via_com
 from sync_client.local_store import LocalSyncStore
+from sync_client.merge import PushPlan, build_push_plan, compute_file_rows, norm_vals, row_key
 from sync_client.workbook_io import (
     compute_file_checksum,
     is_excel_locked,
@@ -26,8 +27,7 @@ from sync_client.workbook_io import (
 )
 
 
-def _row_key(order_no: str, item_no: str) -> str:
-    return f"{str(order_no).strip().lower()}::{str(item_no).strip().lower()}"
+_row_key = row_key
 
 
 def _make_etag(state: Dict[str, Any]) -> str:
@@ -250,116 +250,121 @@ class SyncEngine:
             self._wake_event.wait(timeout=wait_sec)
             self._wake_event.clear()
 
-    def _merge_non_conflicted_rows(self, wb_path: Path, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    # ------------------------------------------------------------------ persisted helpers
+    def _kv_json(self, key: str, default: Any) -> Any:
+        raw = self.store.get_kv(key, "")
+        if not raw:
+            return default
         try:
-            _, local_rows, parse_errs = read_local_workbook_snapshot(wb_path)
-            if parse_errs:
-                return None
-        except Exception:
-            return None
+            return json.loads(raw)
+        except ValueError:
+            return default
 
-        local_by_key = {_row_key(r["job_order_no"], r["item_no"]): r for r in local_rows}
-        protected_keys: set[str] = set()
-        try:
-            raw_keys = self.store.get_kv("pending_conflict_keys_json", "")
-            if raw_keys:
-                protected_keys = {str(k).strip().lower() for k in json.loads(raw_keys)}
-        except Exception:
-            protected_keys = set()
+    def _clear_conflict_records(self) -> None:
+        for k in ("pending_conflicts_json", "pending_conflict_keys_json", "conflict_local_vals_json"):
+            self.store.set_kv(k, "")
 
-        if not protected_keys:
-            # Fallback for conflicts created before pending_conflict_keys_json existed: compare against prior server snapshot
-            compare_rows = state.get("rows", [])
-            try:
-                prev_raw = self.store.get_kv("pending_server_state_json", "")
-                if prev_raw:
-                    compare_rows = json.loads(prev_raw).get("rows", compare_rows)
-            except Exception:
-                pass
-            prev_by_key = {_row_key(r["job_order_no"], r["item_no"]): r for r in compare_rows}
-            for k, lr in local_by_key.items():
-                sr = prev_by_key.get(k)
-                if not sr:
-                    protected_keys.add(k)
-                    continue
-                if (
-                    str(lr.get("item_description") or "").strip() != str(sr.get("item_description") or "").strip()
-                    or abs(float(lr.get("required_hr") or 0) - float(sr.get("required_hr") or 0)) >= 0.01
-                    or abs(float(lr.get("completed_hrs") or 0) - float(sr.get("completed_hrs") or 0)) >= 0.01
-                    or str(lr.get("work_status") or "").strip().upper() != str(sr.get("work_status") or "").strip().upper()
-                    or str(lr.get("machine_name") or "").strip() != str(sr.get("machine_name") or "").strip()
-                ):
-                    protected_keys.add(k)
+    def _stored_label(self, server_pending: int = 0) -> tuple[str, str, List[Any], List[Any]]:
+        conflicts = self._kv_json("pending_conflicts_json", [])
+        verrs = self._kv_json("last_validation_json", [])
+        if conflicts or server_pending > 0:
+            msg = f"{max(len(conflicts), server_pending)} conflict(s) need a decision â€” open Settings â†’ Sync Conflicts on the website."
+            return "CONFLICT", msg, conflicts, verrs
+        if verrs:
+            first = verrs[0]
+            msg = f"{len(verrs)} rejected row(s) â€” first: Row {first.get('row_number')}: {first.get('message')}"
+            return "PARTIAL_ERROR", msg, conflicts, verrs
+        return "SYNCED", "", conflicts, verrs
 
-        merged_rows: List[Dict[str, Any]] = []
-        seen_keys: set[str] = set()
-        for sr in state.get("rows", []):
-            k = _row_key(sr["job_order_no"], sr["item_no"])
-            seen_keys.add(k)
-            if k in protected_keys and k in local_by_key:
-                lr = local_by_key[k]
-                req_v = float(lr.get("required_hr") or sr.get("required_hr") or 0)
-                comp_v = float(lr.get("completed_hrs") or 0)
-                merged_rows.append(
-                    {
-                        **sr,
-                        "sr_no": len(merged_rows) + 1,
-                        "item_description": lr.get("item_description") or sr.get("item_description", ""),
-                        "required_hr": req_v,
-                        "completed_hrs": comp_v,
-                        "balance_hrs": round(max(0.0, req_v - comp_v), 2),
-                        "work_status": str(lr.get("work_status") or sr.get("work_status") or "").strip().upper(),
-                        "machine_name": str(lr.get("machine_name") or "").strip(),
-                    }
-                )
+    @staticmethod
+    def _needs_write(local_rows: Optional[List[Dict[str, Any]]], merged: List[Dict[str, Any]]) -> bool:
+        if local_rows is None:
+            return True
+        a = [(row_key(r.get("job_order_no", ""), r.get("item_no", "1")), tuple(sorted(norm_vals(r).items()))) for r in local_rows]
+        b = [(row_key(r["job_order_no"], r["item_no"]), tuple(sorted(norm_vals(r).items()))) for r in merged]
+        return a != b
+
+    def _record_pulled(self, state: Dict[str, Any], protected: set, snaps_before: Dict[str, Dict[str, Any]], machines: List[Dict[str, Any]]) -> None:
+        new_snaps: Dict[str, Dict[str, Any]] = {}
+        for r in state.get("rows", []):
+            key = row_key(r["job_order_no"], r["item_no"])
+            if key in protected:
+                if key in snaps_before:
+                    new_snaps[key] = snaps_before[key]
             else:
-                merged_rows.append({**sr, "sr_no": len(merged_rows) + 1})
+                new_snaps[key] = {"vals": norm_vals(r), "rev": int(r.get("sync_revision", 1))}
+        for key in protected:
+            if key in snaps_before and key not in new_snaps:
+                new_snaps[key] = snaps_before[key]
+        self.store.replace_snapshots(new_snaps)
+        self.store.replace_known_revisions({k: int(v["rev"]) for k, v in new_snaps.items()})
+        self.store.set_kv("last_server_checksum", str(state.get("state_checksum") or ""))
+        etag = _make_etag(state)
+        if etag:
+            self.store.set_kv("last_server_etag", etag)
+        self.store.set_kv("last_machines_json", json.dumps([m.get("machine_name") for m in machines]))
+        self.store.set_kv("server_pull_pending", "false")
+        self.store.set_kv("pending_server_state_json", "")
+        if int(state.get("pending_conflicts_count") or 0) == 0:
+            self._clear_conflict_records()
 
-        for k in sorted(protected_keys):
-            if k not in seen_keys and k in local_by_key:
-                lr = local_by_key[k]
-                req_v = float(lr.get("required_hr") or 0)
-                comp_v = float(lr.get("completed_hrs") or 0)
-                merged_rows.append(
-                    {
-                        "sr_no": len(merged_rows) + 1,
-                        "job_order_no": lr.get("job_order_no", ""),
-                        "item_description": lr.get("item_description", ""),
-                        "item_no": lr.get("item_no", "1"),
-                        "required_hr": req_v,
-                        "completed_hrs": comp_v,
-                        "balance_hrs": round(max(0.0, req_v - comp_v), 2),
-                        "work_status": str(lr.get("work_status") or "PENDING").strip().upper(),
-                        "machine_name": str(lr.get("machine_name") or "").strip(),
-                    }
-                )
+    def _defer_pull(self, state: Dict[str, Any]) -> None:
+        self.store.set_kv("server_pull_pending", "true")
+        self.store.set_kv("pending_server_state_json", json.dumps(state))
 
-        return {**state, "rows": merged_rows}
-
+    # ------------------------------------------------------------------ pull (server -> file)
     def _apply_server_state_to_local(
         self,
         wb_path: Path,
         state: Dict[str, Any],
         *,
         defer_if_locked: bool = False,
+        always_write: bool = False,
     ) -> bool:
         rows = state.get("rows", [])
         machines = state.get("machines", [])
-        server_checksum = str(state.get("state_checksum") or "")
+        pending_cf = int(state.get("pending_conflicts_count") or 0)
 
-        rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows}
-        self.store.replace_known_revisions(rev_map)
-        self.store.set_kv("last_server_checksum", server_checksum)
-        etag = _make_etag(state)
-        if etag:
-            self.store.set_kv("last_server_etag", etag)
+        local_rows: Optional[List[Dict[str, Any]]] = None
+        if wb_path.exists():
+            try:
+                _sha, local_rows, perrs = read_local_workbook_snapshot(wb_path)
+                if perrs:
+                    local_rows = None
+            except Exception:
+                local_rows = None
+            if local_rows is None:
+                # never overwrite a file we cannot read safely (mid-save / invalid): retry later
+                self._defer_pull(state)
+                if not defer_if_locked:
+                    self._emit_status(
+                        state="EXCEL_LOCKED",
+                        last_error="Workbook cannot be read right now (still saving?); website updates queued safely.",
+                        last_info=f"Incoming website updates queued ({len(rows)} job(s)).",
+                    )
+                return False
+
+        snaps = self.store.get_snapshots()
+        merged, protected = compute_file_rows(
+            local_rows,
+            snaps,
+            rows,
+            server_pending_conflicts=pending_cf,
+            conflict_keys=set(self._kv_json("pending_conflict_keys_json", [])),
+            conflict_local_vals=self._kv_json("conflict_local_vals_json", {}),
+        )
+        machines_now = [m.get("machine_name") for m in machines]
+        machines_same = machines_now == self._kv_json("last_machines_json", None)
+
+        if not always_write and not self._needs_write(local_rows, merged) and machines_same:
+            self._record_pulled(state, protected, snaps, machines)
+            return True
 
         # 1. Inspect open Microsoft Excel via COM first (safe live refresh when Saved==True, queue when unsaved/busy!)
         com_state = inspect_open_excel_workbook(wb_path)
         if com_state.is_open:
             if com_state.has_unsaved_changes:
-                self.store.set_kv("server_pull_pending", "true")
-                self.store.set_kv("pending_server_state_json", json.dumps(state))
+                self._defer_pull(state)
                 self._emit_status(unsaved_excel_changes=True)
                 if not defer_if_locked:
                     self._emit_status(
@@ -372,17 +377,15 @@ class SyncEngine:
 
             if not com_state.busy:
                 self._ignore_fs_until = time.monotonic() + 2.5
-                ok, new_sha, com_msg = update_open_workbook_via_com(wb_path, rows=rows, machines=machines)
+                ok, new_sha, _msg = update_open_workbook_via_com(wb_path, rows=merged, machines=machines)
                 if ok and new_sha:
                     self.store.set_kv("last_written_file_checksum", new_sha)
                     self.store.set_kv("last_synced_file_checksum", new_sha)
-                    self.store.set_kv("server_pull_pending", "false")
-                    self.store.set_kv("pending_server_state_json", "")
+                    self._record_pulled(state, protected, snaps, machines)
                     self._emit_status(unsaved_excel_changes=False)
                     return True
 
-            self.store.set_kv("server_pull_pending", "true")
-            self.store.set_kv("pending_server_state_json", json.dumps(state))
+            self._defer_pull(state)
             if not defer_if_locked:
                 self._emit_status(
                     state="EXCEL_LOCKED",
@@ -394,11 +397,10 @@ class SyncEngine:
 
         self._emit_status(unsaved_excel_changes=False)
 
-        # 2. Fallback file lock check (~$ lock without COM, or exclusive handle)
+        # 2. Fallback file lock check (~$ lock without COM, or exclusive handle e.g. CSV open in Excel)
         locked, lock_msg = is_excel_locked(wb_path)
         if locked:
-            self.store.set_kv("server_pull_pending", "true")
-            self.store.set_kv("pending_server_state_json", json.dumps(state))
+            self._defer_pull(state)
             if not defer_if_locked:
                 self._emit_status(
                     state="EXCEL_LOCKED",
@@ -409,40 +411,147 @@ class SyncEngine:
 
         # 3. Safe format-preserving atomic write
         self._ignore_fs_until = time.monotonic() + 2.5
-        written_sha = write_local_workbook_atomic(wb_path, rows=rows, machines=machines)
+        try:
+            written_sha = write_local_workbook_atomic(wb_path, rows=merged, machines=machines)
+        except PermissionError as exc:
+            self._defer_pull(state)
+            if not defer_if_locked:
+                self._emit_status(state="EXCEL_LOCKED", last_error=str(exc), last_info="Website updates queued; file is busy.")
+            return False
         self.store.set_kv("last_written_file_checksum", written_sha)
         self.store.set_kv("last_synced_file_checksum", written_sha)
-        self.store.set_kv("server_pull_pending", "false")
-        self.store.set_kv("pending_server_state_json", "")
+        self._record_pulled(state, protected, snaps, machines)
         return True
 
-    def _flush_offline_queue(self, api: Any, wb_path: Path) -> Optional[Dict[str, Any]]:
+    # ------------------------------------------------------------------ push (file -> server)
+    def _payload_from_plan(self, plan: PushPlan, idem_key: str, sha: str, wb_path: Path) -> Dict[str, Any]:
+        return {
+            "idempotency_key": idem_key,
+            "file_checksum": sha,
+            "device_name": self.config.device_name,
+            "workbook_path": str(wb_path),
+            "base_revisions": plan.base_revisions,
+            "known_keys": plan.known_keys,
+            "rows": plan.rows,
+        }
+
+    def _handle_push_result(
+        self,
+        wb_path: Path,
+        res: Dict[str, Any],
+        plan: Optional[PushPlan],
+        current_sha: str,
+        *,
+        excel_open: bool,
+    ) -> None:
+        conflicts = res.get("conflicts_created", []) or []
+        missing = res.get("missing_in_file_jobs", []) or []
+        v_errs = res.get("validation_errors", []) or []
+        warnings = res.get("execution_warnings", []) or []
+        state = res.get("state") or {}
+        created_c = int(res.get("created_count") or 0)
+        updated_c = int(res.get("updated_count") or 0)
+        srv_by_key = {row_key(r["job_order_no"], r["item_no"]): r for r in state.get("rows", [])}
+
+        rejected: set = set()
+        conflicted = {row_key(c["job_order_no"], c["item_no"]) for c in conflicts}
+        if plan is not None:
+            for e in v_errs:
+                k = plan.row_number_keys.get(str(e.get("row_number")))
+                if k:
+                    rejected.add(k)
+            accepted: Dict[str, Dict[str, Any]] = {}
+            for key, lv in plan.edited.items():
+                if key in rejected or key in conflicted:
+                    continue
+                sr = srv_by_key.get(key)
+                accepted[key] = {"vals": lv, "rev": int(sr.get("sync_revision", 1)) if sr else 0}
+            if accepted:
+                self.store.upsert_snapshots(accepted)
+
+        self.store.set_kv("last_synced_file_checksum", current_sha)
+        self.store.set_kv("last_validation_json", json.dumps(v_errs) if v_errs else "")
+        if conflicts:
+            keys = set(self._kv_json("pending_conflict_keys_json", [])) | conflicted
+            vals = dict(self._kv_json("conflict_local_vals_json", {}))
+            if plan is not None:
+                for k in conflicted:
+                    if k in plan.edited:
+                        vals[k] = plan.edited[k]
+            old = {row_key(c["job_order_no"], c["item_no"]): c for c in self._kv_json("pending_conflicts_json", [])}
+            for c in conflicts:
+                old[row_key(c["job_order_no"], c["item_no"])] = c
+            self.store.set_kv("pending_conflicts_json", json.dumps(list(old.values())))
+            self.store.set_kv("pending_conflict_keys_json", json.dumps(sorted(keys)))
+            self.store.set_kv("conflict_local_vals_json", json.dumps(vals))
+
+        wrote = False
+        if state:
+            wrote = self._apply_server_state_to_local(
+                wb_path,
+                state,
+                defer_if_locked=True,
+                always_write=bool((created_c or updated_c) and not conflicts and not v_errs),
+            )
+
+        info_msg = ""
+        if conflicts or v_errs:
+            if created_c or updated_c:
+                info_msg = f"Partial sync: {created_c} created, {updated_c} updated on website; {len(v_errs)} rejected row(s) preserved locally for correction."
+        elif wrote:
+            info_msg = (
+                f"Pushed {created_c} created, {updated_c} updated; open Excel refreshed live."
+                if excel_open
+                else f"Pushed {created_c} created, {updated_c} updated; workbook refreshed."
+            )
+        else:
+            info_msg = f"Pushed {created_c} created, {updated_c} updated to website while Excel is open. Close Excel to refresh formulas & server updates."
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.store.set_kv("last_sync_at", now_str)
+        label, label_msg, stored_conf, stored_verr = self._stored_label(int(state.get("pending_conflicts_count") or 0))
+        if conflicts:
+            label, label_msg = "CONFLICT", f"{len(conflicts)} conflict(s) detected."
+        self._emit_status(
+            state=label,
+            last_sync_at=now_str,
+            last_error=label_msg,
+            last_info=info_msg,
+            conflicts=stored_conf or conflicts,
+            missing_in_file_jobs=missing,
+            validation_errors=v_errs or stored_verr,
+            execution_warnings=warnings,
+            unsaved_excel_changes=False if wrote else self.status_snapshot.get("unsaved_excel_changes", False),
+        )
+
+    def _flush_offline_queue(self, api: Any, wb_path: Path, *, ignore_backoff: bool = False) -> Optional[Dict[str, Any]]:
         latest_state: Optional[Dict[str, Any]] = None
         while True:
-            item = self.store.next_due_queue_item()
+            item = self.store.next_due_queue_item(ignore_backoff=ignore_backoff)
             if not item:
                 break
             payload = json.loads(item["payload_json"])
             try:
-                res = api.push_rows(payload)
+                plan: Optional[PushPlan] = None
+                if payload.get("v") == 2:
+                    fresh = api.fetch_state()
+                    plan = build_push_plan(
+                        payload["local_rows"],
+                        payload.get("snapshots", {}),
+                        payload.get("known_revs", {}),
+                        (fresh or {}).get("rows", []),
+                    )
+                    if not plan.edited and not plan.missing_keys:
+                        self.store.mark_queue_done(item["id"])
+                        continue
+                    req = self._payload_from_plan(plan, item["idempotency_key"], item.get("file_checksum") or "", wb_path)
+                else:
+                    req = payload
+                res = api.push_rows(req)
                 self._reset_backoff()
                 self.store.mark_queue_done(item["id"])
-                latest_state = res.get("state")
-                applied = False
-                if latest_state:
-                    rows = latest_state.get("rows", [])
-                    rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows}
-                    self.store.replace_known_revisions(rev_map)
-                    if not res.get("conflicts_created") and not res.get("validation_errors") and not res.get("missing_in_file_jobs"):
-                        applied = self._apply_server_state_to_local(wb_path, latest_state, defer_if_locked=True)
-                if not applied and item.get("file_checksum"):
-                    self.store.set_kv("last_synced_file_checksum", item["file_checksum"])
-                self._emit_status(
-                    conflicts=res.get("conflicts_created", []),
-                    missing_in_file_jobs=res.get("missing_in_file_jobs", []),
-                    validation_errors=res.get("validation_errors", []),
-                    execution_warnings=res.get("execution_warnings", []),
-                )
+                latest_state = res.get("state") or latest_state
+                self._handle_push_result(wb_path, res, plan, item.get("file_checksum") or "", excel_open=False)
             except SyncApiError as exc:
                 if exc.retryable:
                     backoff = self.store.mark_queue_retry(item["id"], str(exc))
@@ -467,6 +576,7 @@ class SyncEngine:
             self.request_soon()
             return res
 
+    # ------------------------------------------------------------------ one sync cycle
     def sync_once(self, *, force: bool = False) -> Dict[str, Any]:
         with self._lock:
             if self.config.paused and not force:
@@ -487,13 +597,14 @@ class SyncEngine:
 
             api = self._get_api()
             self._emit_status(state="SYNCING", last_error="", retry_in_seconds=0)
+            self.store.set_kv("last_cycle_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
-            # Step 1: Flush offline retry queue first
-            flushed_state = self._flush_offline_queue(api, wb_path)
+            # Step 1: flush offline retry queue first
+            flushed_state = self._flush_offline_queue(api, wb_path, ignore_backoff=force)
             if self._backoff_until > time.monotonic() and flushed_state is None and self.store.count_queue() > 0:
                 return self.status_snapshot
 
-            # Step 2: Check if local file exists; if missing, pull server state and create it
+            # Step 2: no local file yet -> pull server state and create it
             if not wb_path.exists():
                 try:
                     state = flushed_state or self._fetch_state_with_etag(api, None)
@@ -517,7 +628,7 @@ class SyncEngine:
                     self._emit_status(state="EXCEL_LOCKED", last_error=str(exc))
                 return self.status_snapshot
 
-            # Step 3: Detect local edits FIRST via safe read-only snapshot (allows Ctrl+S while Excel stays open!)
+            # Step 3: detect saved local edits (reading the saved bytes works while Excel stays open)
             try:
                 current_sha = compute_file_checksum(wb_path)
             except (PermissionError, OSError) as exc:
@@ -527,11 +638,10 @@ class SyncEngine:
             com_check = inspect_open_excel_workbook(wb_path)
             last_written_sha = self.store.get_kv("last_written_file_checksum")
             last_synced_sha = self.store.get_kv("last_synced_file_checksum")
-            blocked_sha = self.store.get_kv("blocked_local_checksum")
-            blocked_reason = self.store.get_kv("blocked_reason")
             local_modified = bool(current_sha != last_synced_sha and current_sha != last_written_sha)
+            retry_rejected = bool(force and self._kv_json("last_validation_json", []))
 
-            if not local_modified:
+            if not local_modified and not retry_rejected:
                 if com_check.is_open and com_check.has_unsaved_changes:
                     try:
                         peek_state = flushed_state or self._fetch_state_with_etag(api, None)
@@ -542,8 +652,7 @@ class SyncEngine:
                                 peek_sha != self.store.get_kv("last_server_checksum")
                                 or self.store.get_kv("server_pull_pending") == "true"
                             ):
-                                self.store.set_kv("server_pull_pending", "true")
-                                self.store.set_kv("pending_server_state_json", json.dumps(peek_state))
+                                self._defer_pull(peek_state)
                     except SyncApiError as exc:
                         if exc.retryable:
                             self._record_backoff(exc)
@@ -566,8 +675,7 @@ class SyncEngine:
                                 peek_sha = str(peek_state.get("state_checksum") or "")
                                 last_srv_sha = self.store.get_kv("last_server_checksum")
                                 if peek_sha and (peek_sha != last_srv_sha or self.store.get_kv("server_pull_pending") == "true"):
-                                    self.store.set_kv("server_pull_pending", "true")
-                                    self.store.set_kv("pending_server_state_json", json.dumps(peek_state))
+                                    self._defer_pull(peek_state)
                                     info_q = f"Incoming website updates queued ({len(peek_state.get('rows', []))} job(s)); close Excel to apply safely without overwriting unsaved edits."
                         except SyncApiError as exc:
                             if exc.retryable:
@@ -577,7 +685,8 @@ class SyncEngine:
                         self._emit_status(state="EXCEL_LOCKED", last_error=lock_msg, last_info=info_q, unsaved_excel_changes=False)
                         return self.status_snapshot
 
-            if local_modified or (force and blocked_sha == current_sha and blocked_reason == "VALIDATION"):
+            pull_state: Optional[Dict[str, Any]] = None
+            if local_modified or retry_rejected:
                 try:
                     st1 = wb_path.stat()
                     time.sleep(0.15)
@@ -601,97 +710,46 @@ class SyncEngine:
                         self._fast_retry = True
                         self._emit_status(state="EXCEL_LOCKED", last_error=f"Save still flushing in Excel (will retry): {exc}", last_info="")
                     else:
-                        self.store.set_kv("blocked_local_checksum", current_sha)
-                        self.store.set_kv("blocked_reason", "VALIDATION")
                         self.store.set_kv("last_synced_file_checksum", current_sha)
                         self._emit_status(state="VALIDATION_ERROR", last_error=f"Workbook read failed (local edits preserved): {exc}", last_info="")
                     return self.status_snapshot
 
                 if parse_errs:
-                    self.store.set_kv("blocked_local_checksum", current_sha)
-                    self.store.set_kv("blocked_reason", "VALIDATION")
                     self.store.set_kv("last_synced_file_checksum", current_sha)
                     self._emit_status(state="VALIDATION_ERROR", validation_errors=parse_errs, last_error=parse_errs[0]["message"], last_info="")
                     return self.status_snapshot
 
+                snaps = self.store.get_snapshots()
                 known_revs = self.store.get_known_revisions()
                 idem_key = f"push-{uuid.uuid4().hex}"
-                push_payload = {
-                    "idempotency_key": idem_key,
-                    "file_checksum": current_sha,
-                    "device_name": self.config.device_name,
-                    "workbook_path": str(wb_path),
-                    "base_revisions": known_revs,
-                    "known_keys": list(known_revs.keys()),
-                    "rows": rows,
-                }
                 try:
-                    res = api.push_rows(push_payload)
+                    server_state = self._fetch_state_with_etag(api, None) or {}
                     self._reset_backoff()
-                    self.store.set_kv("last_synced_file_checksum", current_sha)
-                    conflicts = res.get("conflicts_created", [])
-                    missing = res.get("missing_in_file_jobs", [])
-                    v_errs = res.get("validation_errors", [])
-                    warnings = res.get("execution_warnings", [])
-
-                    state = res.get("state")
-                    created_c = int(res.get("created_count") or 0)
-                    updated_c = int(res.get("updated_count") or 0)
-                    info_msg = ""
-                    if state and not conflicts and not v_errs and not missing:
-                        self.store.set_kv("blocked_local_checksum", "")
-                        self.store.set_kv("blocked_reason", "")
-                        self.store.set_kv("pending_conflicts_json", "")
-                        self.store.set_kv("pending_conflict_keys_json", "")
-                        wrote_back = self._apply_server_state_to_local(wb_path, state, defer_if_locked=True)
-                        if wrote_back:
-                            info_msg = (
-                                f"Pushed {created_c} created, {updated_c} updated; open Excel refreshed live."
-                                if com_check.is_open
-                                else f"Pushed {created_c} created, {updated_c} updated; workbook refreshed."
-                            )
-                        else:
-                            info_msg = f"Pushed {created_c} created, {updated_c} updated to website while Excel is open. Close Excel to refresh formulas & server updates."
-                    elif state:
-                        reason_code = "CONFLICT" if conflicts else ("VALIDATION" if v_errs else "MISSING")
-                        self.store.set_kv("blocked_local_checksum", current_sha)
-                        self.store.set_kv("blocked_reason", reason_code)
-                        if conflicts:
-                            c_keys = [_row_key(c["job_order_no"], c["item_no"]) for c in conflicts]
-                            self.store.set_kv("pending_conflicts_json", json.dumps(conflicts))
-                            self.store.set_kv("pending_conflict_keys_json", json.dumps(c_keys))
-                        rows_srv = state.get("rows", [])
-                        rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows_srv}
-                        self.store.replace_known_revisions(rev_map)
-                        self.store.set_kv("last_server_checksum", str(state.get("state_checksum") or ""))
-                        etag = _make_etag(state)
-                        if etag:
-                            self.store.set_kv("last_server_etag", etag)
-                        if created_c or updated_c:
-                            info_msg = f"Partial sync: {created_c} created, {updated_c} updated on website; {len(v_errs)} rejected row(s) preserved locally for correction."
-
-                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    self.store.set_kv("last_sync_at", now_str)
-                    final_state = "CONFLICT" if conflicts else ("PARTIAL_ERROR" if v_errs else "SYNCED")
-                    err_summary = (
-                        f"{len(conflicts)} conflict(s) detected."
-                        if conflicts
-                        else (f"{len(v_errs)} rejected row(s) — first: Row {v_errs[0].get('row_number')}: {v_errs[0]['message']}" if v_errs else "")
-                    )
-                    self._emit_status(
-                        state=final_state,
-                        last_sync_at=now_str,
-                        last_error=err_summary,
-                        last_info=info_msg,
-                        conflicts=conflicts,
-                        missing_in_file_jobs=missing,
-                        validation_errors=v_errs,
-                        execution_warnings=warnings,
-                    )
+                    plan = build_push_plan(rows, snaps, known_revs, server_state.get("rows", []))
+                    if not plan.edited and not plan.missing_keys:
+                        # Excel re-saved the file but nothing the user cares about changed: no push, just refresh.
+                        self.store.set_kv("last_synced_file_checksum", current_sha)
+                        self.store.set_kv("last_validation_json", "")
+                        pull_state = server_state
+                    else:
+                        res = api.push_rows(self._payload_from_plan(plan, idem_key, current_sha, wb_path))
+                        self._reset_backoff()
+                        self._handle_push_result(wb_path, res, plan, current_sha, excel_open=com_check.is_open)
+                        return self.status_snapshot
                 except SyncApiError as exc:
                     if exc.retryable:
                         wait_s = self._record_backoff(exc)
-                        self.store.enqueue_push(idem_key, current_sha, push_payload)
+                        self.store.enqueue_push(
+                            idem_key,
+                            current_sha,
+                            {
+                                "v": 2,
+                                "local_rows": rows,
+                                "snapshots": snaps,
+                                "known_revs": known_revs,
+                            },
+                        )
+                        self.store.set_kv("last_synced_file_checksum", current_sha)
                         st_name = "RATE_LIMITED" if exc.status_code == 429 else "OFFLINE_QUEUED"
                         self._emit_status(
                             state=st_name,
@@ -701,30 +759,31 @@ class SyncEngine:
                         )
                     else:
                         self._emit_status(state="ERROR", last_error=str(exc), last_info="")
+                    return self.status_snapshot
                 except PermissionError as exc:
                     self._emit_status(state="EXCEL_LOCKED", last_error=str(exc), last_info="")
-                return self.status_snapshot
+                    return self.status_snapshot
 
-            # Step 4: No local modification -> check server updates with ETag / 304 support
+            # Step 4: pull website changes (three-way merge protects every unsent / rejected / conflicting local edit)
             try:
-                use_etag = None
                 pull_pending = self.store.get_kv("server_pull_pending") == "true"
-                is_blocked = bool(blocked_sha and blocked_sha == current_sha)
-                if not force and not pull_pending and not is_blocked:
+                use_etag = None
+                if not force and not pull_pending and pull_state is None:
                     use_etag = self.store.get_kv("last_server_etag", "") or None
 
-                state = flushed_state or self._fetch_state_with_etag(api, use_etag)
+                state = pull_state or flushed_state or self._fetch_state_with_etag(api, use_etag)
                 self._reset_backoff()
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
                 if state is None:
-                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     self.store.set_kv("last_sync_at", now_str)
+                    label, label_msg, stored_conf, stored_verr = self._stored_label(0)
                     self._emit_status(
-                        state="SYNCED",
+                        state=label,
                         last_sync_at=now_str,
-                        last_error="",
-                        conflicts=[],
-                        validation_errors=[],
+                        last_error=label_msg,
+                        conflicts=stored_conf,
+                        validation_errors=stored_verr,
                         unsaved_excel_changes=bool(com_check.is_open and com_check.has_unsaved_changes),
                     )
                     return self.status_snapshot
@@ -732,96 +791,33 @@ class SyncEngine:
                 server_sha = str(state.get("state_checksum") or "")
                 last_srv_sha = self.store.get_kv("last_server_checksum")
                 pending_conflicts = int(state.get("pending_conflicts_count") or 0)
+                resolved_since = bool(self._kv_json("pending_conflict_keys_json", [])) and pending_conflicts == 0
+                needs_pull = (server_sha != last_srv_sha) or pull_pending or resolved_since or (current_sha != last_written_sha)
 
-                if is_blocked:
-                    if blocked_reason == "CONFLICT" and pending_conflicts == 0:
-                        self.store.set_kv("blocked_local_checksum", "")
-                        self.store.set_kv("blocked_reason", "")
-                        self.store.set_kv("pending_conflicts_json", "")
-                        self.store.set_kv("pending_conflict_keys_json", "")
-                        applied = self._apply_server_state_to_local(wb_path, state)
-                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        self.store.set_kv("last_sync_at", now_str)
-                        if applied:
-                            self._emit_status(
-                                state="SYNCED",
-                                last_sync_at=now_str,
-                                last_error="",
-                                last_info="Conflict resolved on server; local workbook updated.",
-                                conflicts=[],
-                                validation_errors=[],
-                                missing_in_file_jobs=[],
-                            )
-                    else:
-                        saved_conflicts = []
-                        try:
-                            raw_cf = self.store.get_kv("pending_conflicts_json", "")
-                            if raw_cf:
-                                saved_conflicts = json.loads(raw_cf)
-                        except Exception:
-                            saved_conflicts = []
-
-                        merged_info = ""
-                        if blocked_reason == "CONFLICT" and pending_conflicts > 0 and server_sha != last_srv_sha:
-                            # Pull website updates for NON-conflicted rows safely without losing conflicted local rows
-                            merged_state = self._merge_non_conflicted_rows(wb_path, state)
-                            if merged_state is not None:
-                                applied_partial = self._apply_server_state_to_local(wb_path, merged_state)
-                                if applied_partial:
-                                    new_sha = compute_file_checksum(wb_path)
-                                    self.store.set_kv("blocked_local_checksum", new_sha)
-                                    self.store.set_kv("last_server_checksum", server_sha)
-                                    etag_srv = _make_etag(state)
-                                    if etag_srv:
-                                        self.store.set_kv("last_server_etag", etag_srv)
-                                    merged_info = "Non-conflicted website updates applied; conflicted row preserved pending resolution."
-
-                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        self.store.set_kv("last_sync_at", now_str)
-                        preserved_state = (
-                            "CONFLICT"
-                            if (blocked_reason == "CONFLICT" or pending_conflicts > 0)
-                            else ("PARTIAL_ERROR" if blocked_reason == "VALIDATION" else self.status_snapshot.get("state", "PARTIAL_ERROR"))
-                        )
-                        err_txt = self.status_snapshot.get("last_error", "")
-                        if preserved_state == "CONFLICT" and not err_txt:
-                            err_txt = f"{max(pending_conflicts, len(saved_conflicts))} unresolved conflict(s) — resolve in MachinaIQ Settings -> Sync Conflicts."
-                        self._emit_status(
-                            state=preserved_state,
-                            last_sync_at=now_str,
-                            last_error=err_txt,
-                            last_info=merged_info or "Local file preserved (fix row error or resolve alert above; will not overwrite).",
-                            conflicts=saved_conflicts or self.status_snapshot.get("conflicts", []),
-                        )
-                    return self.status_snapshot
-
-                needs_pull = (server_sha != last_srv_sha) or pull_pending or (current_sha != last_written_sha)
                 info_msg = ""
-                if needs_pull and pending_conflicts == 0:
-                    if self._apply_server_state_to_local(wb_path, state):
-                        info_msg = (
-                            "Open Excel live-updated from website."
-                            if com_check.is_open
-                            else "Workbook updated from website."
-                        )
+                if needs_pull:
+                    if self._apply_server_state_to_local(wb_path, state, always_write=resolved_since):
+                        info_msg = "Open Excel live-updated from website." if com_check.is_open else "Workbook updated from website."
+                        if resolved_since:
+                            info_msg = "Conflict resolved on website; workbook updated."
                     else:
-                        # Deferred due to COM busy/unsaved or lock
-                        return self.status_snapshot
-                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        return self.status_snapshot  # deferred (Excel busy/unsaved/locked): queued safely
+
                 self.store.set_kv("last_sync_at", now_str)
-                final_state = "CONFLICT" if pending_conflicts > 0 else "SYNCED"
+                label, label_msg, stored_conf, stored_verr = self._stored_label(pending_conflicts)
                 self._emit_status(
-                    state=final_state,
+                    state=label,
                     last_sync_at=now_str,
-                    last_error="" if pending_conflicts == 0 else f"{pending_conflicts} pending conflict(s) on server.",
+                    last_error=label_msg,
                     last_info=info_msg or self.status_snapshot.get("last_info", ""),
-                    conflicts=[] if pending_conflicts == 0 else self.status_snapshot.get("conflicts", []),
-                    validation_errors=[],
+                    conflicts=stored_conf,
+                    validation_errors=stored_verr,
+                    missing_in_file_jobs=[] if label == "SYNCED" else self.status_snapshot.get("missing_in_file_jobs", []),
                     unsaved_excel_changes=False,
                 )
             except SyncApiError as exc:
                 pending_json = self.store.get_kv("pending_server_state_json")
-                if self.store.get_kv("server_pull_pending") == "true" and pending_json and not (blocked_sha and blocked_sha == current_sha):
+                if self.store.get_kv("server_pull_pending") == "true" and pending_json:
                     try:
                         queued_state = json.loads(pending_json)
                         if self._apply_server_state_to_local(wb_path, queued_state):

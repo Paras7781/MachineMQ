@@ -601,6 +601,7 @@ def push_sync_rows(
                         ).all():
                             db.delete(sq)
                     existing_job.assigned_machine_id = incoming_mach_id
+                    existing_job.assigned_machine = matched_machine
                     if incoming_mach_id:
                         if not db.scalar(
                             select(JobMachineCompatibility).where(
@@ -1090,6 +1091,7 @@ def resolve_sync_conflict(
             affected_machines.add(target_machine.id)
         if "machine_name" in chosen:
             job.assigned_machine_id = target_machine.id if target_machine else None
+            job.assigned_machine = target_machine
             if target_machine and not db.scalar(
                 select(JobMachineCompatibility).where(
                     JobMachineCompatibility.job_id == job.id,
