@@ -248,14 +248,6 @@ def update_open_workbook_via_com(
 
             for idx, item in enumerate(rows, start=1):
                 r_i = header_row + idx
-                if idx > 1 and r_i > used_last_row:
-                    # Preserve template formatting for newly appended rows
-                    try:
-                        ws.Rows(first_data_row).Copy()
-                        ws.Rows(r_i).PasteSpecial(Paste=-4122)  # xlPasteFormats
-                        excel.CutCopyMode = False
-                    except Exception:
-                        pass
                 item_raw = str(item.get("item_no", "1") or "1").strip()
                 item_val: Any = int(item_raw) if item_raw.isdigit() else item_raw
                 ws.Cells(r_i, cols["sr_no"]).Value = item.get("sr_no", idx)
@@ -268,49 +260,55 @@ def update_open_workbook_via_com(
                 ws.Cells(r_i, cols["work_status"]).Value = item.get("work_status", "")
                 ws.Cells(r_i, cols["machine_name"]).Value = item.get("machine_name") or ""
 
-            # Refresh hidden _Lists worksheet & active machine dropdown
-            ws_lists = None
-            for idx in range(1, wb.Worksheets.Count + 1):
-                if wb.Worksheets(idx).Name == "_Lists":
-                    ws_lists = wb.Worksheets(idx)
-                    break
-            if ws_lists is None:
-                ws_lists = wb.Worksheets.Add(After=wb.Worksheets(wb.Worksheets.Count))
-                ws_lists.Name = "_Lists"
-            ws_lists.Visible = 0  # xlSheetHidden
-            ws_lists.UsedRange.ClearContents()
-            ws_lists.Cells(1, 1).Value = "MachineNames"
-            ws_lists.Cells(1, 2).Value = "WorkStatuses"
+            # Refresh hidden _Lists worksheet & active machine dropdown cleanly (non-fatal)
+            try:
+                ws_lists = None
+                for idx in range(1, wb.Worksheets.Count + 1):
+                    if wb.Worksheets(idx).Name == "_Lists":
+                        ws_lists = wb.Worksheets(idx)
+                        break
+                if ws_lists is None:
+                    ws_lists = wb.Worksheets.Add(After=wb.Worksheets(wb.Worksheets.Count))
+                    ws_lists.Name = "_Lists"
+                ws_lists.Visible = 0  # xlSheetHidden
+                ws_lists.UsedRange.ClearContents()
+                ws_lists.Cells(1, 1).Value = "MachineNames"
+                ws_lists.Cells(1, 2).Value = "WorkStatuses"
 
-            m_names = [m.get("machine_name", "") for m in machines if m.get("machine_name")]
-            for idx, m_name in enumerate(m_names, start=2):
-                ws_lists.Cells(idx, 1).Value = m_name
-            for idx, st in enumerate(VALID_WORK_STATUSES, start=2):
-                ws_lists.Cells(idx, 2).Value = st
+                m_names = [m.get("machine_name", "") for m in machines if m.get("machine_name")]
+                for idx, m_name in enumerate(m_names, start=2):
+                    ws_lists.Cells(idx, 1).Value = m_name
+                for idx, st in enumerate(VALID_WORK_STATUSES, start=2):
+                    ws_lists.Cells(idx, 2).Value = st
 
-            max_val_row = max(500, header_row + len(rows) + 100)
-            stat_rng = ws.Range(ws.Cells(first_data_row, cols["work_status"]), ws.Cells(max_val_row, cols["work_status"]))
-            stat_rng.Validation.Delete()
-            stat_rng.Validation.Add(
-                Type=3,  # xlValidateList
-                AlertStyle=1,
-                Formula1=f"=_Lists!$B$2:$B${1 + len(VALID_WORK_STATUSES)}",
-            )
-            stat_rng.Validation.IgnoreBlank = True
-            stat_rng.Validation.ErrorTitle = "Invalid Work Status"
-            stat_rng.Validation.ErrorMessage = "Select PENDING, SCHEDULED, RUNNING, PAUSED, COMPLETED, or CANCELLED."
-
-            mach_rng = ws.Range(ws.Cells(first_data_row, cols["machine_name"]), ws.Cells(max_val_row, cols["machine_name"]))
-            mach_rng.Validation.Delete()
-            if m_names:
-                mach_rng.Validation.Add(
-                    Type=3,
+                max_val_row = max(500, header_row + len(rows) + 100)
+                stat_rng = ws.Range(ws.Cells(first_data_row, cols["work_status"]), ws.Cells(max_val_row, cols["work_status"]))
+                stat_rng.Validation.Delete()
+                stat_rng.Validation.Add(
+                    Type=3,  # xlValidateList
                     AlertStyle=1,
-                    Formula1=f"=_Lists!$A$2:$A${1 + len(m_names)}",
+                    Operator=1,
+                    Formula1=",".join(VALID_WORK_STATUSES),
                 )
-                mach_rng.Validation.IgnoreBlank = True
-                mach_rng.Validation.ErrorTitle = "Invalid Machine Name"
-                mach_rng.Validation.ErrorMessage = "Select an active machine configured in MachinaIQ."
+                stat_rng.Validation.IgnoreBlank = True
+                stat_rng.Validation.ErrorTitle = "Invalid Work Status"
+                stat_rng.Validation.ErrorMessage = "Select PENDING, SCHEDULED, RUNNING, PAUSED, COMPLETED, or CANCELLED."
+
+                mach_rng = ws.Range(ws.Cells(first_data_row, cols["machine_name"]), ws.Cells(max_val_row, cols["machine_name"]))
+                mach_rng.Validation.Delete()
+                if m_names:
+                    wb.Names.Add(Name="MachinaIQMachines", RefersTo=f"=_Lists!$A$2:$A${1 + len(m_names)}")
+                    mach_rng.Validation.Add(
+                        Type=3,
+                        AlertStyle=1,
+                        Operator=1,
+                        Formula1="=MachinaIQMachines",
+                    )
+                    mach_rng.Validation.IgnoreBlank = True
+                    mach_rng.Validation.ErrorTitle = "Invalid Machine Name"
+                    mach_rng.Validation.ErrorMessage = "Select an active machine configured in MachinaIQ."
+            except Exception:
+                pass
 
             if not bool(_com_call_retry(lambda: getattr(excel, "Ready", True))):
                 return False, "", "Excel became busy during live update."

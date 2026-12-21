@@ -289,3 +289,52 @@ def test_preserve_custom_formatting_extra_sheet_and_unsaved_com_guard(client, tm
         assert snap_live["unsaved_excel_changes"] is False
         assert snap_live["pending_pull"] is False
         assert com_live_mock.call_count == 1
+
+
+def test_non_conflicted_website_edits_still_pull_while_one_row_is_in_conflict(client, tmp_path):
+    h = auth_headers(client)
+    m1 = client.get("/api/v1/machines", headers=h).json()[0]
+    tok = client.post("/api/v1/sync/clients", headers=h, json={"client_name": "PartialConflictPC"}).json()["sync_token"]
+
+    j_conf = client.post(
+        "/api/v1/jobs",
+        headers=h,
+        json={"job_number": "PC-001", "serial_number": "1", "tool_name": "Conflict Row", "required_hours": 40.0, "assigned_machine_id": m1["id"]},
+    ).json()
+    j_other = client.post(
+        "/api/v1/jobs",
+        headers=h,
+        json={"job_number": "PC-002", "serial_number": "1", "tool_name": "Healthy Row", "required_hours": 50.0, "assigned_machine_id": m1["id"]},
+    ).json()
+
+    wb_path = tmp_path / "PartialConflict.xlsx"
+    store = LocalSyncStore(tmp_path / "pc_sync.db")
+    cfg = SyncConfig(server_url="http://testserver", sync_token=tok, workbook_path=str(wb_path))
+    adapter = _EtagTestApi(client, tok)
+    engine = SyncEngine(config=cfg, store=store, api_factory=lambda _u, _t: adapter)
+
+    assert engine.sync_once(force=True)["state"] == "SYNCED"
+
+    # Trigger conflict on PC-001 only (website 60h vs local 45h)
+    assert client.patch(f"/api/v1/jobs/{j_conf['id']}", headers=h, json={"required_hours": 60.0}).status_code == 200
+    wb = openpyxl.load_workbook(wb_path)
+    wb["Sheet1"].cell(3, 5, 45.0)
+    wb.save(wb_path)
+    wb.close()
+
+    snap_c = engine.sync_once(force=True)
+    assert snap_c["state"] == "CONFLICT"
+    assert len(snap_c["conflicts"]) == 1
+
+    # Now edit non-conflicted PC-002 on website (50 -> 88h) while PC-001 conflict stays unresolved!
+    assert client.patch(f"/api/v1/jobs/{j_other['id']}", headers=h, json={"required_hours": 88.0}).status_code == 200
+
+    snap_merged = engine.sync_once(force=True)
+    assert snap_merged["state"] == "CONFLICT"
+    assert len(snap_merged["conflicts"]) == 1  # Preserved across cycle!
+
+    wb_chk = openpyxl.load_workbook(wb_path, data_only=True)
+    req_by_order = {wb_chk["Sheet1"].cell(r, 2).value: wb_chk["Sheet1"].cell(r, 5).value for r in range(3, 6)}
+    wb_chk.close()
+    assert req_by_order["PC-001"] == 45.0  # Conflicted local edit preserved!
+    assert req_by_order["PC-002"] == 88.0  # Healthy job updated live from website!

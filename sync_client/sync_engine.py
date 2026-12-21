@@ -250,6 +250,92 @@ class SyncEngine:
             self._wake_event.wait(timeout=wait_sec)
             self._wake_event.clear()
 
+    def _merge_non_conflicted_rows(self, wb_path: Path, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        try:
+            _, local_rows, parse_errs = read_local_workbook_snapshot(wb_path)
+            if parse_errs:
+                return None
+        except Exception:
+            return None
+
+        local_by_key = {_row_key(r["job_order_no"], r["item_no"]): r for r in local_rows}
+        protected_keys: set[str] = set()
+        try:
+            raw_keys = self.store.get_kv("pending_conflict_keys_json", "")
+            if raw_keys:
+                protected_keys = {str(k).strip().lower() for k in json.loads(raw_keys)}
+        except Exception:
+            protected_keys = set()
+
+        if not protected_keys:
+            # Fallback for conflicts created before pending_conflict_keys_json existed: compare against prior server snapshot
+            compare_rows = state.get("rows", [])
+            try:
+                prev_raw = self.store.get_kv("pending_server_state_json", "")
+                if prev_raw:
+                    compare_rows = json.loads(prev_raw).get("rows", compare_rows)
+            except Exception:
+                pass
+            prev_by_key = {_row_key(r["job_order_no"], r["item_no"]): r for r in compare_rows}
+            for k, lr in local_by_key.items():
+                sr = prev_by_key.get(k)
+                if not sr:
+                    protected_keys.add(k)
+                    continue
+                if (
+                    str(lr.get("item_description") or "").strip() != str(sr.get("item_description") or "").strip()
+                    or abs(float(lr.get("required_hr") or 0) - float(sr.get("required_hr") or 0)) >= 0.01
+                    or abs(float(lr.get("completed_hrs") or 0) - float(sr.get("completed_hrs") or 0)) >= 0.01
+                    or str(lr.get("work_status") or "").strip().upper() != str(sr.get("work_status") or "").strip().upper()
+                    or str(lr.get("machine_name") or "").strip() != str(sr.get("machine_name") or "").strip()
+                ):
+                    protected_keys.add(k)
+
+        merged_rows: List[Dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for sr in state.get("rows", []):
+            k = _row_key(sr["job_order_no"], sr["item_no"])
+            seen_keys.add(k)
+            if k in protected_keys and k in local_by_key:
+                lr = local_by_key[k]
+                req_v = float(lr.get("required_hr") or sr.get("required_hr") or 0)
+                comp_v = float(lr.get("completed_hrs") or 0)
+                merged_rows.append(
+                    {
+                        **sr,
+                        "sr_no": len(merged_rows) + 1,
+                        "item_description": lr.get("item_description") or sr.get("item_description", ""),
+                        "required_hr": req_v,
+                        "completed_hrs": comp_v,
+                        "balance_hrs": round(max(0.0, req_v - comp_v), 2),
+                        "work_status": str(lr.get("work_status") or sr.get("work_status") or "").strip().upper(),
+                        "machine_name": str(lr.get("machine_name") or "").strip(),
+                    }
+                )
+            else:
+                merged_rows.append({**sr, "sr_no": len(merged_rows) + 1})
+
+        for k in sorted(protected_keys):
+            if k not in seen_keys and k in local_by_key:
+                lr = local_by_key[k]
+                req_v = float(lr.get("required_hr") or 0)
+                comp_v = float(lr.get("completed_hrs") or 0)
+                merged_rows.append(
+                    {
+                        "sr_no": len(merged_rows) + 1,
+                        "job_order_no": lr.get("job_order_no", ""),
+                        "item_description": lr.get("item_description", ""),
+                        "item_no": lr.get("item_no", "1"),
+                        "required_hr": req_v,
+                        "completed_hrs": comp_v,
+                        "balance_hrs": round(max(0.0, req_v - comp_v), 2),
+                        "work_status": str(lr.get("work_status") or "PENDING").strip().upper(),
+                        "machine_name": str(lr.get("machine_name") or "").strip(),
+                    }
+                )
+
+        return {**state, "rows": merged_rows}
+
     def _apply_server_state_to_local(
         self,
         wb_path: Path,
@@ -285,7 +371,7 @@ class SyncEngine:
                 return False
 
             if not com_state.busy:
-                self._ignore_fs_until = time.monotonic() + 1.5
+                self._ignore_fs_until = time.monotonic() + 2.5
                 ok, new_sha, com_msg = update_open_workbook_via_com(wb_path, rows=rows, machines=machines)
                 if ok and new_sha:
                     self.store.set_kv("last_written_file_checksum", new_sha)
@@ -322,7 +408,7 @@ class SyncEngine:
             return False
 
         # 3. Safe format-preserving atomic write
-        self._ignore_fs_until = time.monotonic() + 1.5
+        self._ignore_fs_until = time.monotonic() + 2.5
         written_sha = write_local_workbook_atomic(wb_path, rows=rows, machines=machines)
         self.store.set_kv("last_written_file_checksum", written_sha)
         self.store.set_kv("last_synced_file_checksum", written_sha)
@@ -555,6 +641,8 @@ class SyncEngine:
                     if state and not conflicts and not v_errs and not missing:
                         self.store.set_kv("blocked_local_checksum", "")
                         self.store.set_kv("blocked_reason", "")
+                        self.store.set_kv("pending_conflicts_json", "")
+                        self.store.set_kv("pending_conflict_keys_json", "")
                         wrote_back = self._apply_server_state_to_local(wb_path, state, defer_if_locked=True)
                         if wrote_back:
                             info_msg = (
@@ -568,6 +656,10 @@ class SyncEngine:
                         reason_code = "CONFLICT" if conflicts else ("VALIDATION" if v_errs else "MISSING")
                         self.store.set_kv("blocked_local_checksum", current_sha)
                         self.store.set_kv("blocked_reason", reason_code)
+                        if conflicts:
+                            c_keys = [_row_key(c["job_order_no"], c["item_no"]) for c in conflicts]
+                            self.store.set_kv("pending_conflicts_json", json.dumps(conflicts))
+                            self.store.set_kv("pending_conflict_keys_json", json.dumps(c_keys))
                         rows_srv = state.get("rows", [])
                         rev_map = {_row_key(r["job_order_no"], r["item_no"]): int(r.get("sync_revision", 1)) for r in rows_srv}
                         self.store.replace_known_revisions(rev_map)
@@ -645,6 +737,8 @@ class SyncEngine:
                     if blocked_reason == "CONFLICT" and pending_conflicts == 0:
                         self.store.set_kv("blocked_local_checksum", "")
                         self.store.set_kv("blocked_reason", "")
+                        self.store.set_kv("pending_conflicts_json", "")
+                        self.store.set_kv("pending_conflict_keys_json", "")
                         applied = self._apply_server_state_to_local(wb_path, state)
                         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         self.store.set_kv("last_sync_at", now_str)
@@ -659,6 +753,29 @@ class SyncEngine:
                                 missing_in_file_jobs=[],
                             )
                     else:
+                        saved_conflicts = []
+                        try:
+                            raw_cf = self.store.get_kv("pending_conflicts_json", "")
+                            if raw_cf:
+                                saved_conflicts = json.loads(raw_cf)
+                        except Exception:
+                            saved_conflicts = []
+
+                        merged_info = ""
+                        if blocked_reason == "CONFLICT" and pending_conflicts > 0 and server_sha != last_srv_sha:
+                            # Pull website updates for NON-conflicted rows safely without losing conflicted local rows
+                            merged_state = self._merge_non_conflicted_rows(wb_path, state)
+                            if merged_state is not None:
+                                applied_partial = self._apply_server_state_to_local(wb_path, merged_state)
+                                if applied_partial:
+                                    new_sha = compute_file_checksum(wb_path)
+                                    self.store.set_kv("blocked_local_checksum", new_sha)
+                                    self.store.set_kv("last_server_checksum", server_sha)
+                                    etag_srv = _make_etag(state)
+                                    if etag_srv:
+                                        self.store.set_kv("last_server_etag", etag_srv)
+                                    merged_info = "Non-conflicted website updates applied; conflicted row preserved pending resolution."
+
                         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         self.store.set_kv("last_sync_at", now_str)
                         preserved_state = (
@@ -666,10 +783,15 @@ class SyncEngine:
                             if (blocked_reason == "CONFLICT" or pending_conflicts > 0)
                             else ("PARTIAL_ERROR" if blocked_reason == "VALIDATION" else self.status_snapshot.get("state", "PARTIAL_ERROR"))
                         )
+                        err_txt = self.status_snapshot.get("last_error", "")
+                        if preserved_state == "CONFLICT" and not err_txt:
+                            err_txt = f"{max(pending_conflicts, len(saved_conflicts))} unresolved conflict(s) — resolve in MachinaIQ Settings -> Sync Conflicts."
                         self._emit_status(
                             state=preserved_state,
                             last_sync_at=now_str,
-                            last_info="Local file preserved (fix row error or resolve alert above; will not overwrite).",
+                            last_error=err_txt,
+                            last_info=merged_info or "Local file preserved (fix row error or resolve alert above; will not overwrite).",
+                            conflicts=saved_conflicts or self.status_snapshot.get("conflicts", []),
                         )
                     return self.status_snapshot
 
