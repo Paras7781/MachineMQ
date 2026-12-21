@@ -147,7 +147,7 @@ describe("In-App Spreadsheet View and Capacity Checker existing job selector", (
     spy.mockRestore();
   });
 
-  it("populates remaining hours and schedules existing job without duplicate creation in CapacityCheckerPage", async () => {
+  it("keeps original free-text Job Order entry in CapacityCheckerPage without existing-job dropdown", async () => {
     let acceptedPayload: any = null;
     const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path: string, opts?: any) => {
       if (path.startsWith("/machines/categories")) {
@@ -158,74 +158,16 @@ describe("In-App Spreadsheet View and Capacity Checker existing job selector", (
           { id: 1, machine_code: "OKUMA-01", machine_name: "Okuma 1", category_id: 1, category_name: "VMC", daily_available_hours: 22, operational_status: "IDLE", is_active: true, supported_operations: [], sort_order: 1 },
         ]);
       }
-      if (path.startsWith("/jobs?")) {
-        return Promise.resolve({
-          total: 2,
-          items: [
-            {
-              id: 55,
-              job_number: "JOB-055",
-              serial_number: "1",
-              job_order_no: "JO-EXIST-55",
-              item_no: "1",
-              tool_name: "Upper Cavity",
-              operation_type: "VMC",
-              required_hours: 50,
-              completed_hours: 30,
-              remaining_hours: 20,
-              setup_hours: 1.0,
-              outstanding_setup_hours: 0,
-              progress_pct: 60,
-              is_overrun: false,
-              overrun_hours: 0,
-              assigned_machine_id: 1,
-              assigned_machine_code: "OKUMA-01",
-              compatible_machine_ids: [1],
-              priority: "NORMAL",
-              status: "PAUSED",
-              awaiting_resume: false,
-              is_urgent: false,
-              created_at: "2026-12-01T00:00:00Z",
-              updated_at: "2026-12-01T00:00:00Z",
-            },
-            {
-              id: 56,
-              job_number: "JOB-056",
-              serial_number: "1",
-              job_order_no: "JO-DONE-56",
-              item_no: "1",
-              tool_name: "Finished Tool",
-              operation_type: "VMC",
-              required_hours: 10,
-              completed_hours: 10,
-              remaining_hours: 0,
-              setup_hours: 0,
-              progress_pct: 100,
-              is_overrun: false,
-              overrun_hours: 0,
-              assigned_machine_id: 1,
-              assigned_machine_code: "OKUMA-01",
-              compatible_machine_ids: [1],
-              priority: "NORMAL",
-              status: "COMPLETED",
-              awaiting_resume: false,
-              is_urgent: false,
-              created_at: "2026-12-01T00:00:00Z",
-              updated_at: "2026-12-01T00:00:00Z",
-            },
-          ],
-        });
-      }
       if (path === "/capacity/checker/evaluate") {
         const body = JSON.parse(opts.body);
-        expect(body.required_hours).toBe(20);
-        expect(body.setup_hours).toBe(0);
+        expect(body.job_order).toBe("JO-ORIG-55");
+        expect(body.required_hours).toBe(24);
         return Promise.resolve({
           job_order: body.job_order,
           tool_name: body.tool_name,
-          required_hours: 20,
-          setup_hours: 0,
-          total_required_hours: 20,
+          required_hours: 24,
+          setup_hours: 0.5,
+          total_required_hours: 24.5,
           earliest_start_date: body.earliest_start_date,
           delivery_deadline: body.delivery_deadline,
           compatible_machines_count: 1,
@@ -244,9 +186,9 @@ describe("In-App Spreadsheet View and Capacity Checker existing job selector", (
             earliest_slot_date: body.earliest_start_date,
             estimated_completion_date: body.earliest_start_date,
             current_utilization_pct: 0,
-            projected_utilization_pct: 20,
+            projected_utilization_pct: 24.5,
             unavailability_reasons: [],
-            proposed_allocations: [{ date: body.earliest_start_date, hours: 20, day_remaining_after_hours: 2 }],
+            proposed_allocations: [{ date: body.earliest_start_date, hours: 24.5, day_remaining_after_hours: 0 }],
             is_recommended: true,
           },
           candidates: [
@@ -264,9 +206,9 @@ describe("In-App Spreadsheet View and Capacity Checker existing job selector", (
               earliest_slot_date: body.earliest_start_date,
               estimated_completion_date: body.earliest_start_date,
               current_utilization_pct: 0,
-              projected_utilization_pct: 20,
+              projected_utilization_pct: 24.5,
               unavailability_reasons: [],
-              proposed_allocations: [{ date: body.earliest_start_date, hours: 20, day_remaining_after_hours: 2 }],
+              proposed_allocations: [{ date: body.earliest_start_date, hours: 24.5, day_remaining_after_hours: 0 }],
               is_recommended: true,
             },
           ],
@@ -274,7 +216,7 @@ describe("In-App Spreadsheet View and Capacity Checker existing job selector", (
       }
       if (path === "/capacity/checker/accept") {
         acceptedPayload = JSON.parse(opts.body);
-        return Promise.resolve({ job_id: 55, job_number: "JOB-055", machine_code: "OKUMA-01", allocations_created: 1, scheduled_existing: true });
+        return Promise.resolve({ job_id: 99, job_number: "JOB-099", machine_code: "OKUMA-01", allocations_created: 1 });
       }
       return Promise.resolve([]);
     });
@@ -288,24 +230,18 @@ describe("In-App Spreadsheet View and Capacity Checker existing job selector", (
       </QueryClientProvider>
     );
 
-    // Open Job Order dropdown: completed job excluded, paused job included
-    fireEvent.click(await screen.findByRole("button", { name: /Select Job Order/i }));
-    expect(screen.queryByText(/JO-DONE-56/i)).not.toBeInTheDocument();
-    const existingOpt = await screen.findByText(/JO-EXIST-55/i);
-    fireEvent.click(existingOpt);
-
-    // Verify auto-populated remaining hours = 20 and setup hours = 0
-    expect(screen.getByLabelText(/Remaining Machining Hours \*/i)).toHaveValue(20);
-    expect(screen.getByLabelText(/Remaining Machining Hours \*/i)).toBeDisabled();
-    expect(screen.getByLabelText(/Setup Hours/i)).toHaveValue(0);
+    expect(screen.queryByRole("button", { name: /Select Job Order/i })).not.toBeInTheDocument();
+    const jobOrderInput = screen.getByLabelText(/Job Order \*/i);
+    expect(jobOrderInput.tagName).toBe("INPUT");
+    fireEvent.change(jobOrderInput, { target: { value: "JO-ORIG-55" } });
 
     fireEvent.click(screen.getByRole("button", { name: /Check Capacity & Feasibility/i }));
     const acceptBtn = await screen.findByRole("button", { name: /Confirm & Schedule on OKUMA-01/i });
     fireEvent.click(acceptBtn);
 
-    expect(await screen.findByText(/no duplicate created/i)).toBeInTheDocument();
-    expect(acceptedPayload?.existing_job_id).toBe(55);
-    expect(acceptedPayload?.required_hours).toBe(20);
+    expect(await screen.findByText(/Confirmed and scheduled Job Order 'JO-ORIG-55'/i)).toBeInTheDocument();
+    expect(acceptedPayload?.existing_job_id).toBeUndefined();
+    expect(acceptedPayload?.job_order).toBe("JO-ORIG-55");
     spy.mockRestore();
   });
 });

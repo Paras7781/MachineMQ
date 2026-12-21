@@ -5,7 +5,7 @@ import { AlertTriangle, Calculator, CheckCircle2, Info, Sparkles } from "lucide-
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 import { SearchableSelect, type SearchableOption } from "../components/ui/SearchableSelect";
-import type { Machine, MachineCategory, ToolJob } from "../types";
+import type { Machine, MachineCategory } from "../types";
 
 export function CapacityCheckerPage() {
   const queryClient = useQueryClient();
@@ -17,7 +17,6 @@ export function CapacityCheckerPage() {
     return d.toISOString().slice(0, 10);
   })();
 
-  const [selectedExistingJobId, setSelectedExistingJobId] = useState<string>("");
   const [jobOrder, setJobOrder] = useState("");
   const [jobNumber, setJobNumber] = useState("");
   const [requiredHours, setRequiredHours] = useState(24);
@@ -31,80 +30,6 @@ export function CapacityCheckerPage() {
   const [lateConfirmedMap, setLateConfirmedMap] = useState<Record<number, boolean>>({});
   const [acceptedMsg, setAcceptedMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-
-  const { data: jobsRes } = useQuery({
-    queryKey: ["jobs", "checker-selectable"],
-    queryFn: () => apiFetch<{ items: ToolJob[]; total: number }>("/jobs?page_size=200"),
-  });
-
-  const activeJobs = useMemo(
-    () =>
-      (jobsRes?.items || []).filter(
-        (j) => j.status !== "COMPLETED" && j.status !== "CANCELLED"
-      ),
-    [jobsRes]
-  );
-
-  const selectedExistingJob = useMemo(
-    () => (selectedExistingJobId ? activeJobs.find((j) => String(j.id) === selectedExistingJobId) || null : null),
-    [activeJobs, selectedExistingJobId]
-  );
-
-  const jobOrderOptions = useMemo<SearchableOption[]>(
-    () => [
-      {
-        value: "",
-        label: "+ Create new job order",
-        sublabel: "Enter a brand-new job order and create it on confirm",
-        keywords: "new create custom",
-      },
-      ...activeJobs.map((j) => {
-        const orderNo = j.job_order_no || j.job_number;
-        const itemNo = j.item_no || j.serial_number;
-        return {
-          value: String(j.id),
-          label: `${orderNo} (Item ${itemNo}) — ${j.tool_name}`,
-          sublabel: `Remaining: ${j.remaining_hours}h (Req ${j.required_hours}h / Done ${j.completed_hours}h) • ${j.status}${j.assigned_machine_name ? ` • ${j.assigned_machine_name}` : ""}`,
-          keywords: `${orderNo} ${j.job_number} ${itemNo} ${j.tool_name} ${j.customer_name || ""} ${j.assigned_machine_name || ""}`,
-        };
-      }),
-    ],
-    [activeJobs]
-  );
-
-  const handleSelectExistingJob = (val: string) => {
-    setSelectedExistingJobId(val);
-    setResult(null);
-    setAcceptedMsg(null);
-    setErr(null);
-    if (!val) {
-      setJobOrder("");
-      setJobNumber("");
-      setRequiredHours(24);
-      setSetupHours(0.5);
-      setPriority("NORMAL");
-      return;
-    }
-    const found = activeJobs.find((j) => String(j.id) === val);
-    if (!found) return;
-    setJobOrder(found.job_order_no || found.job_number);
-    setJobNumber(found.job_number);
-    setRequiredHours(found.remaining_hours > 0 ? found.remaining_hours : 0);
-    setSetupHours(
-      found.outstanding_setup_hours !== undefined
-        ? found.outstanding_setup_hours
-        : found.completed_hours > 0
-        ? 0
-        : (found.setup_hours ?? 0.5)
-    );
-    setPriority(found.priority || "NORMAL");
-    if (found.assigned_machine_id) {
-      setSelectedMachineId(String(found.assigned_machine_id));
-    }
-    if (found.delivery_deadline) {
-      setDeadline(String(found.delivery_deadline).slice(0, 10));
-    }
-  };
 
   const { data: categories = [] } = useQuery({
     queryKey: ["machine-categories"],
@@ -205,10 +130,9 @@ export function CapacityCheckerPage() {
       apiFetch<any>("/capacity/checker/accept", {
         method: "POST",
         body: JSON.stringify({
-          existing_job_id: selectedExistingJob ? selectedExistingJob.id : null,
-          job_number: selectedExistingJob ? selectedExistingJob.job_number : jobNumber || null,
+          job_number: jobNumber || null,
           job_order: jobOrder.trim(),
-          tool_name: selectedExistingJob ? selectedExistingJob.tool_name : jobOrder.trim(),
+          tool_name: jobOrder.trim(),
           operation_type: cand.category_name || "General machining",
           required_hours: Number(requiredHours),
           setup_hours: Number(setupHours),
@@ -225,11 +149,7 @@ export function CapacityCheckerPage() {
       }),
     onSuccess: (res) => {
       setErr(null);
-      setAcceptedMsg(
-        res.scheduled_existing
-          ? `Scheduled existing job ${res.job_number} (${requiredHours}h remaining) on ${res.machine_code} (${res.allocations_created} daily slots created; no duplicate created).`
-          : `Confirmed and scheduled Job Order '${jobOrder.trim()}' (${res.job_number}) on ${res.machine_code} (${res.allocations_created} daily slots created).`
-      );
+      setAcceptedMsg(`Confirmed and scheduled Job Order '${jobOrder.trim()}' (${res.job_number}) on ${res.machine_code} (${res.allocations_created} daily slots created).`);
       queryClient.invalidateQueries();
     },
     onError: (e: any) => {
@@ -258,47 +178,26 @@ export function CapacityCheckerPage() {
         )}
 
         <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-          <div className="sm:col-span-2">
-            <label htmlFor="checker-job-order-select" className="mb-1 block font-semibold">Job Order *</label>
-            <SearchableSelect
-              id="checker-job-order-select"
-              ariaLabel="Select Job Order"
-              value={selectedExistingJobId}
-              onChange={handleSelectExistingJob}
-              options={jobOrderOptions}
-              placeholder="Select existing job or create new..."
-              emptyText="No active incomplete jobs found"
+          <div>
+            <label htmlFor="checker-job-order" className="mb-1 block font-semibold">Job Order *</label>
+            <input
+              id="checker-job-order"
+              value={jobOrder}
+              onChange={(e) => setJobOrder(e.target.value)}
+              placeholder="e.g., JO-2026-104 (Lower Die Block)"
+              className="w-full rounded border border-slate-300 px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
             />
-            {selectedExistingJob ? (
-              <div className="mt-1.5 rounded border border-blue-200 bg-blue-50/70 px-2 py-1 text-[11px] text-navy-900 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200">
-                <strong>{selectedExistingJob.job_order_no || selectedExistingJob.job_number}</strong> · Item{" "}
-                <strong>{selectedExistingJob.item_no || selectedExistingJob.serial_number}</strong> · {selectedExistingJob.tool_name} ·{" "}
-                Using remaining hours: <strong>{selectedExistingJob.remaining_hours}h</strong> (Req {selectedExistingJob.required_hours}h − Done {selectedExistingJob.completed_hours}h)
-              </div>
-            ) : (
-              <input
-                id="checker-job-order"
-                aria-label="New Job Order"
-                value={jobOrder}
-                onChange={(e) => setJobOrder(e.target.value)}
-                placeholder="Enter new Job Order, e.g., JO-2026-104 (Lower Die Block)"
-                className="mt-1.5 w-full rounded border border-slate-300 px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
-              />
-            )}
           </div>
           <div>
-            <label htmlFor="checker-required-hours" className="mb-1 block font-semibold">
-              {selectedExistingJob ? "Remaining Machining Hours *" : "Required Machining Hours *"}
-            </label>
+            <label htmlFor="checker-required-hours" className="mb-1 block font-semibold">Required Machining Hours *</label>
             <input
               id="checker-required-hours"
               type="number"
               step="0.5"
               min="0.5"
-              disabled={Boolean(selectedExistingJob)}
               value={requiredHours}
               onChange={(e) => setRequiredHours(Number(e.target.value))}
-              className="w-full rounded border border-slate-300 px-2.5 py-2 disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-800"
+              className="w-full rounded border border-slate-300 px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
           <div>

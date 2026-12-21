@@ -683,7 +683,7 @@ describe("MachinaIQ UI components", () => {
     expect(screen.queryByText(/TURN-01 — Mazak Turn/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByText(/VMC-01 — Okuma 1/i));
 
-    fireEvent.change(screen.getByLabelText(/New Job Order/i), { target: { value: "JO-2026-999" } });
+    fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-2026-999" } });
     fireEvent.click(screen.getByRole("button", { name: /Check Capacity & Feasibility/i }));
 
     expect(await screen.findByText(/JO-2026-999/i)).toBeInTheDocument();
@@ -840,7 +840,7 @@ describe("MachinaIQ UI components", () => {
       </QueryClientProvider>
     );
 
-    fireEvent.change(screen.getByLabelText(/New Job Order/i), { target: { value: "JO-TEST-001" } });
+    fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-TEST-001" } });
     fireEvent.click(screen.getByRole("button", { name: /Check Capacity & Feasibility/i }));
 
     expect(await screen.findByText(/Best Available — Deadline Not Met/i)).toBeInTheDocument();

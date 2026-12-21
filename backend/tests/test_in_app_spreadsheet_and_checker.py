@@ -166,32 +166,19 @@ def test_spreadsheet_crud_validation_concurrency_running_guard_and_export(client
     assert any(r[1] == "SS-100" and r[3] == "1" for r in csv_rows[1:])
 
 
-def test_capacity_checker_schedules_existing_job_using_remaining_hours_without_duplicates(client):
+def test_original_capacity_checker_evaluate_and_accept_new_job_workflow(client):
     h = auth_headers(client)
     m1, m2, _cat = _seed_machines(client, h)
     today = date.today()
     deadline = today + timedelta(days=10)
 
-    # Create job requiring 50h with 30h already completed (20h remaining)
-    j = client.post(
-        "/api/v1/jobs",
-        headers=h,
-        json={"job_number": "CHK-EXIST-01", "serial_number": "1", "tool_name": "Existing Die", "required_hours": 50.0, "assigned_machine_id": m1["id"]},
-    ).json()
-    assert client.post(f"/api/v1/jobs/{j['id']}/start", headers=h, json={"machine_id": m1["id"]}).status_code == 200
-    assert client.post(f"/api/v1/jobs/{j['id']}/pause", headers=h, json={"safe_stop_confirmed": True, "pause_reason": "Check", "hours_completed_delta": 30.0}).status_code == 200
-
-    jobs_before = client.get("/api/v1/jobs?search=CHK-EXIST-01", headers=h).json()["total"]
-    assert jobs_before == 1
-
-    # Evaluate remaining 20h (setup already done when job was started -> outstanding setup = 0h)
     ev = client.post(
         "/api/v1/capacity/checker/evaluate",
         headers=h,
         json={
-            "job_order": "CHK-EXIST-01",
+            "job_order": "CHK-NEW-01",
             "required_hours": 20.0,
-            "setup_hours": 0.0,
+            "setup_hours": 0.5,
             "earliest_start_date": today.isoformat(),
             "delivery_deadline": deadline.isoformat(),
             "priority": "NORMAL",
@@ -200,15 +187,13 @@ def test_capacity_checker_schedules_existing_job_using_remaining_hours_without_d
     assert ev.status_code == 200, ev.text
     cand = next(c for c in ev.json()["candidates"] if c["machine_id"] == m2["id"])
 
-    # Accept using existing_job_id -> must NOT create a duplicate job & must preserve 30h completed!
     acc = client.post(
         "/api/v1/capacity/checker/accept",
         headers=h,
         json={
-            "existing_job_id": j["id"],
-            "job_order": "CHK-EXIST-01",
+            "job_order": "CHK-NEW-01",
             "required_hours": 20.0,
-            "setup_hours": 0.0,
+            "setup_hours": 0.5,
             "machine_id": m2["id"],
             "delivery_deadline": deadline.isoformat(),
             "priority": "NORMAL",
@@ -217,30 +202,10 @@ def test_capacity_checker_schedules_existing_job_using_remaining_hours_without_d
         },
     )
     assert acc.status_code == 201, acc.text
-    assert acc.json()["scheduled_existing"] is True
-    assert acc.json()["job_id"] == j["id"]
-
-    jobs_after = client.get("/api/v1/jobs?search=CHK-EXIST-01", headers=h).json()["total"]
-    assert jobs_after == 1, "Must NOT duplicate existing job!"
-    loaded = client.get(f"/api/v1/jobs/{j['id']}", headers=h).json()
-    assert loaded["completed_hours"] == 30.0
-    assert loaded["remaining_hours"] == 20.0
+    body = acc.json()
+    assert "scheduled_existing" not in body
+    loaded = client.get(f"/api/v1/jobs/{body['job_id']}", headers=h).json()
+    assert loaded["job_order_no"] == "CHK-NEW-01"
+    assert loaded["required_hours"] == 20.0
     assert loaded["assigned_machine_id"] == m2["id"]
-
-    # Completed job must be rejected (409) from existing-job scheduling
-    j_done = client.post("/api/v1/jobs", headers=h, json={"job_number": "CHK-DONE", "serial_number": "1", "tool_name": "Done Die", "required_hours": 8.0, "assigned_machine_id": m1["id"]}).json()
-    assert client.post(f"/api/v1/jobs/{j_done['id']}/start", headers=h, json={"machine_id": m1["id"]}).status_code == 200
-    assert client.post(f"/api/v1/jobs/{j_done['id']}/complete", headers=h, json={"final_hours_delta": 8.0}).status_code == 200
-    bad_acc = client.post(
-        "/api/v1/capacity/checker/accept",
-        headers=h,
-        json={
-            "existing_job_id": j_done["id"],
-            "job_order": "CHK-DONE",
-            "required_hours": 8.0,
-            "machine_id": m1["id"],
-            "delivery_deadline": deadline.isoformat(),
-            "allocations": [],
-        },
-    )
-    assert bad_acc.status_code == 409
+    assert loaded["status"] == "SCHEDULED"

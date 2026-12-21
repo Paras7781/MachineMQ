@@ -20,18 +20,18 @@
      - Multi-cell TSV copy/paste (`Ctrl+C`/`Ctrl+V`), keyboard navigation (`Tab`/`Shift+Tab`/`Enter`/`Escape`/Arrows), `Undo`/`Redo` (`Ctrl+Z`/`Ctrl+Y`).
      - Debounced auto-save (`600ms`) with honest status badge (`Saved`, `Saving`, `Error`, `Conflict`), inline conflict resolution (`Use Server Version` / `Keep My Edit`), validation highlights, `Retry Save` on network errors.
      - Safe `DeleteConfirmModal` (blocks deleting `RUNNING` jobs), in-modal **Import Excel/CSV** preview & validation before commit, and live **Export XLSX** / **Export CSV** buttons.
-2. **Capacity Checker Existing-Job Selector (`CapacityCheckerPage.tsx` + `capacity.py`)**
-   - Replaced free-text `Job Order` field with searchable `SearchableSelect` showing active incomplete jobs (with `job_order_no`, `item_no`, `tool_name`, remaining/req/done hours, status, machine) plus **`+ Create new job order`**.
-   - Auto-populates remaining machining hours (`Required − Completed`) and `outstanding_setup_hours` (preventing `0.5h` default overrun on partially completed jobs).
-   - Preserves historical `setup_minutes` when scheduling partially completed jobs with `setup_hours=0`, blocks reassigning `RUNNING` jobs to another machine, and schedules existing jobs without creating duplicates (`existing_job_id`).
+2. **Capacity Checker (Restored to Original `121c61b` Behavior)**
+   - Reverted ONLY the Capacity Checker existing-job selector changes introduced in `de08280`.
+   - Original free-text **Job Order \*** input, **Required Specifications (Category)** dropdown, **Available Machines** dropdown, capacity calculations, and `POST /api/v1/capacity/checker/accept` new-job scheduling workflow are restored identically from `121c61b`.
+   - All **In-Application Spreadsheet View**, two-way sync, Excel/CSV import/export, conflict handling, and audit improvements are fully retained.
 3. **Bugs Found & Fixed During Testing**
    - **Multi-cell paste blocked after `Add Row`:** Allowed TSV paste (containing `\t` or `\n`) even while a single-cell editor is active.
    - **Stale green `Saved` badge during conflict/error:** Derived effective save badge state from `conflictRows` and `errorRows` so errors/conflicts never display as green `Saved`.
    - **Horizontal scroll hiding `Sr no`:** Froze `Sr no` column (`sticky left-0`) alongside the sticky header row.
    - **Audit Logs not refreshing live:** Added `["audit-logs"]` query invalidation to `SpreadsheetView.tsx` and `useRealtime.ts`.
    - **Commit Import enabled with 0 valid rows:** Guarded button with `importPreview.valid_rows > 0`.
-   - **Existing-job setup hours overwrite & `RUNNING` reassignment:** Fixed in `backend/app/api/v1/capacity.py`.
-   - **Accessibility:** Added `aria-label="New Job Order"` to the new-job text input in `CapacityCheckerPage.tsx`.
+   - **Accessibility:** Fixed `aria-label` test selector alignment cleanly.
+   - *(Note: The Capacity Checker existing-job selector changes originally in `de08280` were subsequently reverted back to exact `121c61b` behavior per user request before deployment.)*
 
 ---
 
@@ -53,6 +53,6 @@
 - [01_spreadsheet_view_grid.png](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/screenshots/spreadsheet/01_spreadsheet_view_grid.png) — 9-column grid with sticky header & frozen `Sr no`
 - [02_spreadsheet_conflict_banner.png](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/screenshots/spreadsheet/02_spreadsheet_conflict_banner.png) — Two-browser optimistic concurrency conflict banner + amber badge
 - [03_spreadsheet_import_preview.png](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/screenshots/spreadsheet/03_spreadsheet_import_preview.png) — Import Excel/CSV preview & validation error details
-- [04_capacity_checker_existing_job.png](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/screenshots/spreadsheet/04_capacity_checker_existing_job.png) — Existing job dropdown using remaining hours (`50h`) + feasibility card
 - [05_spreadsheet_network_error.png](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/screenshots/spreadsheet/05_spreadsheet_network_error.png) — Simulated network failure showing red `Failed to fetch` badge & `Retry Save`
 - [06_spreadsheet_mobile.png](file:///c:/Users/choug/OneDrive/Desktop/MachinaIQ/docs/screenshots/spreadsheet/06_spreadsheet_mobile.png) — Mobile (`390x844`) responsive view with collapsed sidebar
+- *(Removed `04_capacity_checker_existing_job.png` after reverting Capacity Checker to original `121c61b` free-text `Job Order` input.)*

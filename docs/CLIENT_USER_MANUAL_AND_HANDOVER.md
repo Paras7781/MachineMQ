@@ -26,7 +26,7 @@
 2. **Shop Overview (`/live-overview`):** Company-wide real-time machine & job board showing running timers, next queued jobs, completed hours, and urgent alerts across all devices.
 3. **Machines (`/machines`):** Add/edit/archive/delete machines, manage **Machine Categories** & **Machine Families** (`OKUMA-01`, `OKUMA-02`, ... auto-generated sequentially), configure daily working hours & specifications.
 4. **Machine Capacity (`/machine-capacity`):** Detailed per-machine gross hours, maintenance/breakdown deductions, net capacity, allocated/confirmed hours, remaining availability, and date-wise capacity calendar.
-5. **Capacity Checker (`/capacity-checker`):** Pick an **existing active job** from the searchable **Job Order** dropdown (auto-fills **remaining machining hours**, item description, machine, setup hours, and avoids duplicate job creation) OR choose **`+ Create new job order`** to simulate a brand-new order. Select **Required Specifications (Category)**, **Available Machines**, dates, and click **Check Capacity & Feasibility**. Explicitly warns when a deadline cannot be met (`Best Available — Deadline Not Met`) and requires late-delivery confirmation before saving.
+5. **Capacity Checker (`/capacity-checker`):** Enter **Job Order**, **Required Specifications (Category)** dropdown, **Available Machines** dropdown, hours, setup hours, earliest start, and delivery deadline to simulate feasibility and estimated completion before saving. Explicitly warns when a deadline cannot be met (`Best Available — Deadline Not Met`) and requires late-delivery confirmation before saving.
 6. **Tool Jobs (`/jobs`):** Switch cleanly between **Job Master** and the Excel-like **Spreadsheet View** tab using the exact 9-column client format (`Sr no`, `Job order no`, `Item description`, `Item no`, `Required hr`, `Completed hrs`, `Balance Hrs`, `Work status`, `Machine name`). Supports direct cell editing, multi-cell copy/paste, keyboard navigation, undo/redo, live auto-save, conflict warnings, Excel/CSV import preview, and direct XLSX/CSV downloads.
 7. **Production Planning (`/planning`):** Automatic and manual daily loading grid showing date-wise allocations, **Future Planned Hours**, **Unallocated Hours**, carry-forward recalculation, and locked allocation protection.
 8. **Gantt Schedule (`/schedule`):** Visual timeline of machine segments across dates with reschedule controls.
@@ -74,14 +74,10 @@ Open **Tool Jobs** and click the **Spreadsheet View** tab. Every row reads and w
   - Click **Export XLSX** or **Export CSV** anytime to download the live 9-column schedule directly from the database.
   ![Import Preview and Validation Modal](screenshots/spreadsheet/03_spreadsheet_import_preview.png)
 
-### C. Capacity Checker — Scheduling Existing Jobs Without Duplicates
-1. Open **Capacity Checker**.
-2. In the **Job Order \*** searchable dropdown, choose an existing incomplete job (`PENDING`, `SCHEDULED`, `PAUSED`, etc. — completed and cancelled jobs are automatically excluded) to auto-fill its **Remaining Machining Hours** (`Required − Completed`), item details, setup hours, priority, and machine.
-3. Click **Check Capacity & Feasibility**, review recommended machines and proposed daily slots, and click **Confirm & Schedule**. MachinaIQ schedules the existing job's **remaining hours** with **zero duplicate job created**.
-4. To evaluate a brand-new order instead, select **`+ Create new job order`** and type the new Job Order name.
-5. Monitor missed/unallocated work in **Production Planning** under **Future Planned Hours** and **Unallocated Hours**. Completed hours are never lost or doubled when rescheduling, and overruns (`completed > required`) stop extra future scheduling while preserving actual logged hours.
-
-![Capacity Checker Existing Job Selector](screenshots/spreadsheet/04_capacity_checker_existing_job.png)
+### C. Capacity Checker
+1. Open **Capacity Checker**, enter **Job Order**, select **Required Specifications (Category)**, choose **All Eligible** or a specific **Available Machine**, enter required/setup hours and dates, and click **Check Capacity & Feasibility**.
+2. Review recommended machines, available slots, shortfall, and estimated completion date (nothing is saved to the database until you click **Confirm & Schedule**). If the deadline cannot be met, check the late-delivery acknowledgment box before confirming.
+3. Monitor missed/unallocated work in **Production Planning** under **Future Planned Hours** and **Unallocated Hours**. Completed hours are never lost or doubled when rescheduling, and overruns (`completed > required`) stop extra future scheduling while preserving actual logged hours.
 
 ### D. Urgent Job Interruption & Automatic Resume
 1. Suppose Job A (`100h` required) has `30h` completed (`70h` remaining) and is running on Machine M1.

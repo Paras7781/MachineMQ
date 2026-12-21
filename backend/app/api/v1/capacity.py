@@ -29,7 +29,7 @@ from app.scheduling.calculations import (
     minutes_to_hours,
 )
 from app.scheduling.capacity_checker import evaluate_new_job_capacity
-from app.scheduling.engine import _clear_future_job_allocations, _ensure_in_queue, rebalance_machine_schedule, upsert_daily_allocation
+from app.scheduling.engine import _ensure_in_queue, rebalance_machine_schedule, upsert_daily_allocation
 from app.services.audit_service import record_audit
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
@@ -66,7 +66,6 @@ class ProposedAllocationItem(BaseModel):
 
 
 class AcceptCheckedJobRequest(BaseModel):
-    existing_job_id: Optional[int] = None
     job_number: Optional[str] = None
     job_order: Optional[str] = Field(None, max_length=200)
     serial_number: Optional[str] = None
@@ -464,49 +463,16 @@ def accept_and_schedule_checked_job(
     tz = ZoneInfo(tz_name)
     now_dt = datetime.now(tz)
     order_label = (payload.job_order or payload.tool_name or "").strip()
-    existing_job: Optional[ToolJob] = None
-
-    if payload.existing_job_id is not None:
-        existing_job = db.scalar(
-            apply_row_lock(
-                select(ToolJob).where(
-                    ToolJob.id == payload.existing_job_id,
-                    ToolJob.company_id == current_user.company_id,
-                    ToolJob.deleted_at.is_(None),
-                ),
-                db,
-            )
-        )
-        if not existing_job:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected existing job not found or deleted.")
-        if existing_job.status in ("COMPLETED", "CANCELLED"):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot schedule existing job {existing_job.job_number}: status is {existing_job.status}.",
-            )
-        if existing_job.status == "RUNNING" and existing_job.assigned_machine_id != machine.id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Job {existing_job.job_number} is currently RUNNING. Pause it in Operator Workspace before reassigning it to another machine.",
-            )
-        rem_mins_db = compute_balance_minutes(existing_job.required_minutes, existing_job.completed_minutes)
-        if rem_mins_db <= 0:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Selected job {existing_job.job_number} has 0 remaining machining hours.",
-            )
-        gen_num = existing_job.job_number
-    else:
-        gen_num = (payload.job_number or "").strip()
-        if not gen_num:
-            base_num = f"JOB-{now_dt.strftime('%Y%m%d%H%M%S')}"
-            gen_num = base_num
-            suffix = 1
-            while db.scalar(select(ToolJob.id).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
-                suffix += 1
-                gen_num = f"{base_num}-{suffix}"
-        elif db.scalar(select(ToolJob.id).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job number {gen_num} already exists")
+    gen_num = (payload.job_number or "").strip()
+    if not gen_num:
+        base_num = f"JOB-{now_dt.strftime('%Y%m%d%H%M%S')}"
+        gen_num = base_num
+        suffix = 1
+        while db.scalar(select(ToolJob.id).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
+            suffix += 1
+            gen_num = f"{base_num}-{suffix}"
+    elif db.scalar(select(ToolJob.id).where(ToolJob.company_id == current_user.company_id, ToolJob.job_number == gen_num)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job number {gen_num} already exists")
 
     # Revalidate real-time capacity and deadline conformance BEFORE creating any job record
     if payload.allocations:
@@ -538,102 +504,52 @@ def accept_and_schedule_checked_job(
     req_mins = hours_to_minutes(payload.required_hours)
     setup_mins = hours_to_minutes(payload.setup_hours)
     deadline_dt = datetime.combine(payload.delivery_deadline, datetime.max.time().replace(microsecond=0), tzinfo=tz)
-    prev_machine_id: Optional[int] = None
 
-    if existing_job is not None:
-        job = existing_job
-        prev_machine_id = job.assigned_machine_id
-        _clear_future_job_allocations(db, job=job, from_date=now_dt.date(), include_locked=False)
-        job.assigned_machine_id = machine.id
-        job.assigned_machine = machine
-        if job.completed_minutes == 0 or setup_mins > 0:
-            job.setup_minutes = setup_mins
-        job.priority = payload.priority
-        job.is_urgent = payload.priority == "URGENT"
-        job.delivery_deadline = deadline_dt
-        if job.status == "PENDING":
-            db.add(
-                JobStatusHistory(
-                    job_id=job.id,
-                    from_status="PENDING",
-                    to_status="SCHEDULED",
-                    changed_by_id=current_user.id,
-                    reason="Scheduled existing job via Capacity Checker",
-                )
-            )
-            job.status = "SCHEDULED"
-        job.sync_revision = int(getattr(job, "sync_revision", 1) or 1) + 1
-        db.flush()
-    else:
-        job = ToolJob(
-            company_id=current_user.company_id,
-            job_number=gen_num,
-            serial_number=payload.serial_number or gen_num,
-            job_order_no=order_label,
-            tool_name=order_label,
-            operation_type=payload.operation_type,
-            required_minutes=req_mins,
-            completed_minutes=0,
-            remaining_minutes=req_mins,
-            setup_minutes=setup_mins,
-            assigned_machine_id=machine.id,
-            priority=payload.priority,
-            status="SCHEDULED",
-            is_urgent=payload.priority == "URGENT",
-            delivery_deadline=deadline_dt,
-            created_by_id=current_user.id,
-            notes="Created and confirmed via New Job Capacity Checker",
-        )
-        db.add(job)
-        db.flush()
+    job = ToolJob(
+        company_id=current_user.company_id,
+        job_number=gen_num,
+        serial_number=payload.serial_number or gen_num,
+        job_order_no=order_label,
+        tool_name=order_label,
+        operation_type=payload.operation_type,
+        required_minutes=req_mins,
+        completed_minutes=0,
+        remaining_minutes=req_mins,
+        setup_minutes=setup_mins,
+        assigned_machine_id=machine.id,
+        priority=payload.priority,
+        status="SCHEDULED",
+        is_urgent=payload.priority == "URGENT",
+        delivery_deadline=deadline_dt,
+        created_by_id=current_user.id,
+        notes="Created and confirmed via New Job Capacity Checker",
+    )
+    db.add(job)
+    db.flush()
 
     compat_ids = set(payload.compatible_machine_ids) | {machine.id}
     for mid in compat_ids:
-        if not db.scalar(
-            select(JobMachineCompatibility.id).where(
-                JobMachineCompatibility.job_id == job.id,
-                JobMachineCompatibility.machine_id == mid,
-            )
-        ):
-            db.add(JobMachineCompatibility(job_id=job.id, machine_id=mid))
+        db.add(JobMachineCompatibility(job_id=job.id, machine_id=mid))
 
     _ensure_in_queue(db, machine.id, job.id, front=(payload.priority == "URGENT"))
-    if existing_job is None:
-        db.add(JobStatusHistory(job_id=job.id, from_status=None, to_status="SCHEDULED", changed_by_id=current_user.id, reason="Accepted via Capacity Checker"))
+    db.add(JobStatusHistory(job_id=job.id, from_status=None, to_status="SCHEDULED", changed_by_id=current_user.id, reason="Accepted via Capacity Checker"))
     record_audit(
         db,
         actor_user_id=current_user.id,
         actor_username=current_user.username,
-        action="CAPACITY_CHECKER_SCHEDULE_EXISTING" if existing_job is not None else "CAPACITY_CHECKER_ACCEPT_JOB",
+        action="CAPACITY_CHECKER_ACCEPT_JOB",
         entity_type="tool_job",
         entity_id=job.id,
         updated_values={
             "job_number": job.job_number,
             "machine_code": machine.machine_code,
             "required_hours": payload.required_hours,
-            "scheduled_existing": existing_job is not None,
             "confirm_late_delivery": payload.confirm_late_delivery,
         },
     )
-    emit_realtime_event(
-        db,
-        event_type="job.updated" if existing_job is not None else "job.created",
-        entity_type="tool_job",
-        entity_id=job.id,
-        payload={"job_id": job.id},
-    )
+    emit_realtime_event(db, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     enqueue_report_regeneration(db, planning_year=now_dt.year, planning_month=now_dt.month, trigger_reason="capacity_checker_accept", triggered_by_id=current_user.id)
     db.flush()
-
-    if prev_machine_id and prev_machine_id != machine.id:
-        rebalance_machine_schedule(
-            db,
-            machine_id=prev_machine_id,
-            actor=current_user,
-            anchor_date=now_dt.date(),
-            trigger_reason="capacity_checker_reassign",
-            commit=False,
-        )
 
     # Commit confirmed daily allocations atomically in the same transaction
     if payload.allocations:
@@ -667,5 +583,4 @@ def accept_and_schedule_checked_job(
         "job_number": job.job_number,
         "machine_code": machine.machine_code,
         "allocations_created": len(payload.allocations),
-        "scheduled_existing": existing_job is not None,
     }
