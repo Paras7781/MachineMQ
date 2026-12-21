@@ -407,17 +407,56 @@ def push_sync_rows(
                 else:
                     mapped_stat = "PENDING"
 
-            req_m = hours_to_minutes(req_h)
-            comp_m = hours_to_minutes(comp_h)
-            rem_m = compute_remaining_minutes(req_m, comp_m)
-            overrun_m = max(0, comp_m - req_m)
-
             existing_job, canon_job_no = canonical_job_number(
                 db,
                 company_id=sync_client.company_id,
                 job_order_no=order_no,
                 item_no=item_no,
             )
+
+            req_m = hours_to_minutes(req_h)
+            comp_m = hours_to_minutes(comp_h)
+            rem_m = compute_remaining_minutes(req_m, comp_m)
+            overrun_m = max(0, comp_m - req_m)
+
+            # Enforce explicit production status & machine validation rules
+            if mapped_stat == "SCHEDULED" and matched_machine is None:
+                validation_errors.append(
+                    {
+                        "row_number": row_num,
+                        "column_name": "Machine name",
+                        "message": "Work status 'SCHEDULED' requires a valid active Machine name.",
+                    }
+                )
+                continue
+            if requested_running and (not existing_job or existing_job.status != "RUNNING"):
+                validation_errors.append(
+                    {
+                        "row_number": row_num,
+                        "column_name": "Work status",
+                        "message": "Work status 'RUNNING' can only be started using the MachinaIQ Live Production timer (use PENDING, SCHEDULED, PAUSED, or COMPLETED in Excel).",
+                    }
+                )
+                continue
+            if existing_job:
+                if existing_job.status == "CANCELLED" and mapped_stat != "CANCELLED":
+                    validation_errors.append(
+                        {
+                            "row_number": row_num,
+                            "column_name": "Work status",
+                            "message": "Cancelled job cannot be reopened from Excel. Recreate or restore it in MachinaIQ.",
+                        }
+                    )
+                    continue
+                if existing_job.status == "COMPLETED" and mapped_stat in {"PENDING", "SCHEDULED", "PAUSED"} and comp_m >= req_m:
+                    validation_errors.append(
+                        {
+                            "row_number": row_num,
+                            "column_name": "Work status",
+                            "message": "Job is COMPLETED with Balance Hrs = 0. Increase Required hr above Completed hrs before reopening.",
+                        }
+                    )
+                    continue
 
             local_payload = {
                 "job_order_no": order_no,
@@ -540,19 +579,16 @@ def push_sync_rows(
                 existing_job.is_overrun = overrun_m > 0
                 existing_job.overrun_minutes = overrun_m
 
-                safe_status = (
-                    "PAUSED" if comp_m > 0 else ("SCHEDULED" if incoming_mach_id else "PENDING")
-                ) if mapped_stat == "RUNNING" else mapped_stat
-                if existing_job.status != safe_status:
+                if existing_job.status != mapped_stat and not (existing_job.status == "RUNNING" and requested_running):
                     db.add(
                         JobStatusHistory(
                             job_id=existing_job.id,
                             from_status=existing_job.status,
-                            to_status=safe_status,
+                            to_status=mapped_stat,
                             reason=f"Excel sync ({sync_client.client_name})",
                         )
                     )
-                    existing_job.status = safe_status
+                    existing_job.status = mapped_stat
 
                 if server_mach_id != incoming_mach_id:
                     if server_mach_id:
@@ -668,9 +704,7 @@ def push_sync_rows(
                     canon_job_no = f"{order_no}-{item_no}"
                 allocated_job_numbers.add(canon_job_no.lower())
 
-                safe_status = (
-                    "PAUSED" if comp_m > 0 else ("SCHEDULED" if matched_machine else "PENDING")
-                ) if mapped_stat == "RUNNING" else mapped_stat
+                safe_status = mapped_stat
 
                 new_job = ToolJob(
                     company_id=sync_client.company_id,

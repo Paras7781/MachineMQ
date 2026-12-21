@@ -25,7 +25,7 @@ python -m venv sync_client\.venv
 .\sync_client\.venv\Scripts\python.exe sync_client\build_exe.py
 ```
 
-The standalone executable is generated at (`18,263,308 bytes`, SHA-256 `8899E87D1E00C7AD757EBE74A3767AA6A728B97576FAF1226A5CDD0BA81DB1A3`, Windows 10/11 64-bit `x86_64`):
+The standalone executable is generated at (`18,270,822 bytes`, SHA-256 `F6C66D18D7F534A9649A47449F9A45434771A7A7AA58AAB8199BF49FE2037AE4`, Windows 10/11 64-bit `x86_64`):
 
 `sync_client\dist\MachinaIQ_Sync.exe`
 

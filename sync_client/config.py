@@ -34,22 +34,45 @@ class SyncConfig:
 
 def load_config(config_path: Optional[Path] = None) -> SyncConfig:
     path = config_path or (default_data_dir() / "config.json")
-    if path.exists():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            return SyncConfig(**{k: v for k, v in raw.items() if k in SyncConfig.__dataclass_fields__})
-        except Exception:
-            pass
+    bak = path.with_suffix(".json.bak")
+    for candidate in (path, bak):
+        if candidate.exists():
+            try:
+                raw = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return SyncConfig(**{k: v for k, v in raw.items() if k in SyncConfig.__dataclass_fields__})
+            except Exception:
+                continue
     return SyncConfig()
 
 
 def save_config(cfg: SyncConfig, config_path: Optional[Path] = None) -> Path:
+    import shutil
+    import time
+
     path = config_path or (default_data_dir() / "config.json")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        try:
+            shutil.copy2(path, path.with_suffix(".json.bak"))
+        except OSError:
+            pass
     tmp = path.with_suffix(".tmp.json")
     tmp.write_text(json.dumps(asdict(cfg), indent=2), encoding="utf-8")
-    os.replace(tmp, path)
-    return path
+    last_err: Optional[OSError] = None
+    for _ in range(5):
+        try:
+            os.replace(tmp, path)
+            return path
+        except OSError as exc:
+            last_err = exc
+            time.sleep(0.1)
+    if tmp.exists():
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    raise last_err or OSError("Could not save config file")
 
 
 def set_windows_autostart(enabled: bool, executable_path: Optional[str] = None) -> tuple[bool, str]:
