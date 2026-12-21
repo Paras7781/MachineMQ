@@ -1,3 +1,4 @@
+from tests.conftest import auth_headers
 import csv
 from datetime import date, datetime, timedelta
 from io import BytesIO
@@ -47,6 +48,7 @@ def _job_allocs_across_months(client, job_id: int, machine_id: int, dates: list[
 
 def test_remaining_hours_100_req_30_comp_distributes_22_22_22_4_and_preserves_past(client):
     """Req 1, 2, 3, 5, 6: 100h req, 30h comp => 70h rem => 22, 22, 22, 4 while preserving historical (< today)."""
+    auth_headers(client)
     today = _today()
     work_days = _next_working_dates(today, 5)
     yesterday = today - timedelta(days=1)
@@ -118,6 +120,7 @@ def test_remaining_hours_100_req_30_comp_distributes_22_22_22_4_and_preserves_pa
 
 def test_urgent_20h_displaces_paused_70h_remaining_exact_20_plus_2_pattern(client):
     """Req 7 & 8: Urgent 20h + Original 70h remaining on 22h/d => Day1: 20+2, Day2..4: 22, Day5: 2."""
+    auth_headers(client)
     today = _today()
     work_days = _next_working_dates(today, 6)
     m1 = _get_machine(client, "M1")  # 22h/day
@@ -190,6 +193,7 @@ def test_urgent_20h_displaces_paused_70h_remaining_exact_20_plus_2_pattern(clien
 
 def test_overrun_50_req_66_comp_paused_job_workflow(client):
     """Req 9: Required 50h, Completed 66h => 0h rem, 16h overrun, 0h future plan, direct PAUSED completion."""
+    auth_headers(client)
     today = _today()
     work_days = _next_working_dates(today, 3)
     m2 = _get_machine(client, "M2")
@@ -240,6 +244,7 @@ def test_overrun_50_req_66_comp_paused_job_workflow(client):
 
 def test_rebalance_on_capacity_holidays_downtime_and_required_hours_edits(client):
     """Req 4 & 14: Machine hours, holidays, overlapping downtime, required hours edit, and job cancel."""
+    auth_headers(client)
     today = _today()
     work_days = _next_working_dates(today, 6)
     m3 = _get_machine(client, "M3")  # 22h/day initially
@@ -337,6 +342,7 @@ def test_rebalance_on_capacity_holidays_downtime_and_required_hours_edits(client
 
 def test_locked_manual_cell_preserved_and_reports_synchronized(client):
     """Req 10, 11, 12: Locked manual allocation stays intact during rebalance & matches dashboard/reports."""
+    auth_headers(client)
     today = _today()
     work_days = _next_working_dates(today, 4)
     m4 = _get_machine(client, "M4")  # 22h/day

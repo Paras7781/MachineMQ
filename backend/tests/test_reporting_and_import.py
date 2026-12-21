@@ -153,6 +153,7 @@ def test_excel_and_csv_generation_and_formula_injection_protection(client):
 
 
 def test_stale_report_is_not_downloadable_while_new_revision_is_running(client):
+    auth_headers(client)
     planner_h = auth_headers(client, "planner_test", "PlannerPass123!")
     generated = client.post(
         "/api/v1/reports/generate",
@@ -162,8 +163,12 @@ def test_stale_report_is_not_downloadable_while_new_revision_is_running(client):
     assert generated.status_code == 200, generated.text
 
     with get_session_factory()() as db:
+        from sqlalchemy import select
+        from app.models.auth import Company
+        cid = db.scalar(select(Company.id).where(Company.code == "DEFAULT"))
         db.add(
             ReportGenerationJob(
+                company_id=cid,
                 planning_year=2026,
                 planning_month=11,
                 trigger_reason="test_new_revision",
@@ -326,6 +331,7 @@ def test_import_actual_company_workbook_and_automatic_report_regeneration(client
 
 def test_import_duplicate_prevention_and_concurrent_report_safety(client):
     """Verify update_existing=False skips existing jobs safely and concurrent report generation never corrupts ZIP XML."""
+    auth_headers(client)
     from concurrent.futures import ThreadPoolExecutor
 
     wb = openpyxl.Workbook()

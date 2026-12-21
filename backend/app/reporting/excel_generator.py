@@ -44,42 +44,47 @@ def generate_master_schedule_excel(
     planning_month: int,
     output_path: Path,
     template_path: Optional[Path] = None,
+    company_id: Optional[int] = None,
 ) -> Path:
     """Generate Master Schedule workbook matching reference 'Monthly Planning' & 'UTILIZATION ' structure."""
     settings = get_settings()
     tz_name = settings.COMPANY_TIMEZONE
     num_days = calendar.monthrange(planning_year, planning_month)[1]
 
-    machines = (
-        db.scalars(
-            select(Machine)
-            .options(joinedload(Machine.category))
-            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
-            .order_by(Machine.sort_order, Machine.machine_code)
-        )
-        .unique()
-        .all()
+    m_stmt = (
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .order_by(Machine.sort_order, Machine.machine_code)
     )
+    if company_id is not None:
+        m_stmt = m_stmt.where(Machine.company_id == company_id)
+    machines = db.scalars(m_stmt).unique().all()
+    m_ids = [m.id for m in machines]
 
-    jobs = (
-        db.scalars(
-            select(ToolJob)
-            .options(joinedload(ToolJob.assigned_machine))
-            .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
-            .order_by(ToolJob.is_urgent.desc(), ToolJob.id)
-        )
-        .unique()
-        .all()
+    j_stmt = (
+        select(ToolJob)
+        .options(joinedload(ToolJob.assigned_machine))
+        .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
+        .order_by(ToolJob.is_urgent.desc(), ToolJob.id)
     )
+    if company_id is not None:
+        j_stmt = j_stmt.where(ToolJob.company_id == company_id)
+    jobs = db.scalars(j_stmt).unique().all()
 
     start_date = date(planning_year, planning_month, 1)
     end_date = date(planning_year, planning_month, num_days)
-    allocations = db.scalars(
-        select(DailyMachineAllocation).where(
-            DailyMachineAllocation.allocation_date >= start_date,
-            DailyMachineAllocation.allocation_date <= end_date,
-        )
-    ).all()
+    allocations = (
+        db.scalars(
+            select(DailyMachineAllocation).where(
+                DailyMachineAllocation.machine_id.in_(m_ids),
+                DailyMachineAllocation.allocation_date >= start_date,
+                DailyMachineAllocation.allocation_date <= end_date,
+            )
+        ).all()
+        if m_ids
+        else []
+    )
     alloc_map: Dict[tuple[int, int, date], int] = {
         (a.job_id, a.machine_id, a.allocation_date): a.planned_minutes for a in allocations
     }

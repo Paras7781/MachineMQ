@@ -346,7 +346,12 @@ def _resolve_or_create_category(
     category_name: Optional[str],
 ) -> int:
     if category_id is not None:
-        cat = db.get(MachineCategory, category_id)
+        cat = db.scalar(
+            select(MachineCategory).where(
+                MachineCategory.id == category_id,
+                MachineCategory.company_id == company_id,
+            )
+        )
         if not cat or cat.deleted_at is not None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or deleted machine category")
         return cat.id
@@ -502,8 +507,8 @@ def create_machine(
             },
         )
         today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
-        enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="machine_created", triggered_by_id=current_user.id)
-        emit_realtime_event(db, event_type="machine.created", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
+        enqueue_report_regeneration(db, company_id=current_user.company_id, planning_year=today.year, planning_month=today.month, trigger_reason="machine_created", triggered_by_id=current_user.id)
+        emit_realtime_event(db, company_id=current_user.company_id, event_type="machine.created", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
         db.commit()
     db.refresh(m)
     m = db.scalar(
@@ -524,7 +529,11 @@ def update_machine(
     m = db.scalar(
         select(Machine)
         .options(joinedload(Machine.category), joinedload(Machine.family), joinedload(Machine.capabilities))
-        .where(Machine.id == machine_id, Machine.deleted_at.is_(None))
+        .where(
+            Machine.id == machine_id,
+            Machine.company_id == current_user.company_id,
+            Machine.deleted_at.is_(None),
+        )
     )
     if not m:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
@@ -539,7 +548,12 @@ def update_machine(
     if payload.machine_name is not None:
         m.machine_name = payload.machine_name
     if payload.machine_family_id is not None:
-        fam = db.get(MachineFamily, payload.machine_family_id)
+        fam = db.scalar(
+            select(MachineFamily).where(
+                MachineFamily.id == payload.machine_family_id,
+                MachineFamily.company_id == current_user.company_id,
+            )
+        )
         if not fam:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid machine family")
         m.machine_family_id = fam.id
@@ -604,8 +618,8 @@ def update_machine(
             trigger_reason="machine_updated",
             commit=False,
         )
-    enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="machine_updated", triggered_by_id=current_user.id)
-    emit_realtime_event(db, event_type="machine.updated", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
+    enqueue_report_regeneration(db, company_id=current_user.company_id, planning_year=today.year, planning_month=today.month, trigger_reason="machine_updated", triggered_by_id=current_user.id)
+    emit_realtime_event(db, company_id=current_user.company_id, event_type="machine.updated", entity_type="machine", entity_id=m.id, payload={"machine_id": m.id})
     db.commit()
     m = db.scalar(
         select(Machine)
@@ -723,6 +737,7 @@ def delete_machine(
     )
     enqueue_report_regeneration(
         db,
+        company_id=current_user.company_id,
         planning_year=today.year,
         planning_month=today.month,
         trigger_reason="machine_deleted",
@@ -730,6 +745,7 @@ def delete_machine(
     )
     emit_realtime_event(
         db,
+        company_id=current_user.company_id,
         event_type="machine.deleted",
         entity_type="machine",
         entity_id=machine_id,
@@ -745,7 +761,13 @@ def get_machine_queue(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    m = db.scalar(select(Machine).where(Machine.id == machine_id, Machine.deleted_at.is_(None)))
+    m = db.scalar(
+        select(Machine).where(
+            Machine.id == machine_id,
+            Machine.company_id == current_user.company_id,
+            Machine.deleted_at.is_(None),
+        )
+    )
     if not m:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     q_rows = db.scalars(

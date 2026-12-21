@@ -1,3 +1,4 @@
+from tests.conftest import auth_headers
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -22,6 +23,7 @@ def _get_machine(client, code: str) -> dict:
 
 
 def test_shift_validation_ampm_overnight_auto_net_hours_and_overlaps(client):
+    auth_headers(client)
     m1 = _get_machine(client, "M1")
 
     # 1. Identical start/end -> 400
@@ -94,6 +96,7 @@ def test_shift_validation_ampm_overnight_auto_net_hours_and_overlaps(client):
 
 
 def test_shift_edit_delete_reassignment_recalculates_capacity_planning_reports_and_preserves_history(client):
+    auth_headers(client)
     today = _today()
     mon = _next_monday(today)
     yesterday = today - timedelta(days=1)
@@ -156,6 +159,7 @@ def test_shift_edit_delete_reassignment_recalculates_capacity_planning_reports_a
 
 
 def test_crud_and_audit_logs_for_assignments_holidays_exceptions_and_maintenance(client):
+    auth_headers(client)
     today = _today()
     mon = _next_monday(today)
     m2 = _get_machine(client, "M2")  # 22h

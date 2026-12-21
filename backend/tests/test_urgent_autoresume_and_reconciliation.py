@@ -1,3 +1,4 @@
+from tests.conftest import auth_headers
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -20,6 +21,7 @@ def test_urgent_auto_resume_with_readiness_and_ready_queue_without_readiness(cli
     - Nested urgent job U2 (5h) pauses U1; U2 completion with physical_readiness_confirmed=False places U1 next in queue (awaiting_resume=True) while A stays blocked.
     - Completing U2 cannot resume A prematurely; completing U1 with physical_readiness_confirmed=True auto-resumes A with 70h remaining & 30h completed preserved, zero fake machining minutes added, and creates a new execution session + audit log.
     """
+    auth_headers(client)
     m1 = _get_machine(client, "M1")
 
     job_a = client.post(
@@ -154,6 +156,7 @@ def test_carry_forward_reconciliation_unallocated_hours_and_current_day_elapsed_
     - Verify idempotency (second reconcile produces 0 changes).
     - Verify current-day remaining shift capacity (including overnight shift continuation) and job filter independence in planning summary rows.
     """
+    auth_headers(client)
     today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
     yesterday = today - timedelta(days=1)
     while yesterday.weekday() == 6:

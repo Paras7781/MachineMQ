@@ -11,6 +11,7 @@ class ReportTemplate(Base, TimestampMixin):
     __tablename__ = "report_templates"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[Optional[int]] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
     checksum_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
@@ -22,6 +23,7 @@ class ReportGenerationJob(Base, TimestampMixin):
     __tablename__ = "report_generation_jobs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[Optional[int]] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
     planning_year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     planning_month: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     trigger_reason: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -39,6 +41,7 @@ class GeneratedReport(Base):
     __tablename__ = "generated_reports"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[Optional[int]] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
     generation_job_id: Mapped[Optional[int]] = mapped_column(ForeignKey("report_generation_jobs.id"), nullable=True)
     template_id: Mapped[Optional[int]] = mapped_column(ForeignKey("report_templates.id"), nullable=True)
     planning_year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
@@ -60,6 +63,7 @@ class ImportBatch(Base, TimestampMixin):
     __tablename__ = "import_batches"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[Optional[int]] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_checksum: Mapped[str] = mapped_column(String(64), nullable=False)
     imported_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)

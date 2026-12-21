@@ -204,7 +204,7 @@ def _parse_legacy_workbook(
                 if current_date and m_code:
                     date_alloc_cols.append((idx, current_date, m_code))
 
-    machines = db.scalars(select(Machine)).all()
+    machines = db.scalars(select(Machine).where(Machine.company_id == actor.company_id)).all()
     machine_by_code = {m.machine_code.strip().upper(): m for m in machines}
     machine_by_name = {m.machine_name.strip().upper(): m for m in machines}
     overrides = {k.strip().upper(): v.strip().upper() for k, v in (machine_mapping_overrides or {}).items()}
@@ -446,6 +446,7 @@ def preview_or_import_excel(
         )
 
     batch = ImportBatch(
+        company_id=actor.company_id,
         filename=filename,
         file_checksum=checksum,
         imported_by_id=actor.id,
@@ -491,7 +492,7 @@ def preview_or_import_excel(
             existing = None
             if item.get("existing_job_id"):
                 cand_existing = db.get(ToolJob, item["existing_job_id"])
-                if cand_existing and cand_existing.deleted_at is None:
+                if cand_existing and cand_existing.company_id == actor.company_id and cand_existing.deleted_at is None:
                     existing = cand_existing
             if not existing:
                 existing = db.scalar(

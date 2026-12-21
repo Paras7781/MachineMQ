@@ -1,7 +1,8 @@
+"""Company-isolated real-time SSE broker backed by DB RealtimeEvent persistence."""
 import asyncio
 import json
 from threading import Lock
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
@@ -10,14 +11,14 @@ from app.models.system import RealtimeEvent
 
 class RealtimeBroker:
     def __init__(self) -> None:
-        self._subscribers: Dict[asyncio.Queue, asyncio.AbstractEventLoop] = {}
+        self._subscribers: Dict[asyncio.Queue, Tuple[asyncio.AbstractEventLoop, Optional[int]]] = {}
         self._lock = Lock()
 
-    def subscribe(self) -> asyncio.Queue:
+    def subscribe(self, company_id: Optional[int] = None) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=200)
         loop = asyncio.get_running_loop()
         with self._lock:
-            self._subscribers[q] = loop
+            self._subscribers[q] = (loop, company_id)
         return q
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
@@ -25,9 +26,13 @@ class RealtimeBroker:
             self._subscribers.pop(q, None)
 
     def publish_local(self, event_dict: Dict[str, Any]) -> None:
+        evt_cid = event_dict.get("company_id")
         with self._lock:
             subscribers = list(self._subscribers.items())
-        for q, loop in subscribers:
+        for q, (loop, sub_cid) in subscribers:
+            # Strict tenant isolation: only deliver events matching subscriber's company_id
+            if sub_cid is not None and evt_cid != sub_cid:
+                continue
             try:
                 loop.call_soon_threadsafe(self._deliver, q, event_dict)
             except RuntimeError:
@@ -44,6 +49,7 @@ class RealtimeBroker:
 
 
 broker = RealtimeBroker()
+
 
 @event.listens_for(Session, "after_commit")
 def _publish_committed_events(session: Session) -> None:
@@ -63,8 +69,29 @@ def emit_realtime_event(
     entity_type: str,
     entity_id: Optional[int],
     payload: Dict[str, Any],
+    company_id: Optional[int] = None,
 ) -> RealtimeEvent:
+    resolved_cid = company_id
+    if resolved_cid is None and isinstance(payload, dict) and payload.get("company_id") is not None:
+        resolved_cid = int(payload["company_id"])
+    if resolved_cid is None:
+        from app.models.job import ToolJob
+        from app.models.machine import Machine
+
+        if entity_type == "machine" and entity_id is not None:
+            m = db.get(Machine, entity_id)
+            resolved_cid = m.company_id if m else None
+        elif entity_type == "tool_job" and entity_id is not None:
+            j = db.get(ToolJob, entity_id)
+            resolved_cid = j.company_id if j else None
+        elif isinstance(payload, dict) and payload.get("machine_id") is not None:
+            m = db.get(Machine, int(payload["machine_id"]))
+            resolved_cid = m.company_id if m else None
+        elif isinstance(payload, dict) and payload.get("job_id") is not None:
+            j = db.get(ToolJob, int(payload["job_id"]))
+            resolved_cid = j.company_id if j else None
     row = RealtimeEvent(
+        company_id=resolved_cid,
         event_type=event_type,
         entity_type=entity_type,
         entity_id=entity_id,
@@ -75,6 +102,7 @@ def emit_realtime_event(
     db.info.setdefault("realtime_events", []).append(
         {
             "id": row.id,
+            "company_id": resolved_cid,
             "event_type": event_type,
             "entity_type": entity_type,
             "entity_id": entity_id,
@@ -83,4 +111,3 @@ def emit_realtime_event(
         }
     )
     return row
-

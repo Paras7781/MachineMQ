@@ -547,8 +547,8 @@ def accept_and_schedule_checked_job(
             "confirm_late_delivery": payload.confirm_late_delivery,
         },
     )
-    emit_realtime_event(db, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
-    enqueue_report_regeneration(db, planning_year=now_dt.year, planning_month=now_dt.month, trigger_reason="capacity_checker_accept", triggered_by_id=current_user.id)
+    emit_realtime_event(db, company_id=current_user.company_id, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    enqueue_report_regeneration(db, company_id=current_user.company_id, planning_year=now_dt.year, planning_month=now_dt.month, trigger_reason="capacity_checker_accept", triggered_by_id=current_user.id)
     db.flush()
 
     # Commit confirmed daily allocations atomically in the same transaction

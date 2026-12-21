@@ -108,6 +108,9 @@ def revoke_sync_client(db: Session, *, client_id: int, actor: WorkspaceActor) ->
 
 
 def authenticate_sync_token(db: Session, raw_token: Optional[str]) -> SyncClient:
+    from app.models.auth import Company
+    from app.services.licensing_service import build_blocked_payload, is_company_access_allowed
+
     if not raw_token or not raw_token.strip():
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing X-Sync-Token header")
     token_hash = hash_sync_token(raw_token)
@@ -116,6 +119,10 @@ def authenticate_sync_token(db: Session, raw_token: Optional[str]) -> SyncClient
     )
     if not client:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked sync token")
+    company = db.get(Company, client.company_id)
+    if not company or not is_company_access_allowed(company):
+        detail = build_blocked_payload(company) if company else "Client workspace not found"
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
     return client
 
 

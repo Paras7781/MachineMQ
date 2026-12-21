@@ -1,3 +1,4 @@
+from tests.conftest import auth_headers
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import delete
@@ -14,6 +15,7 @@ def _wipe_machines_and_families():
 
 
 def test_machine_family_empty_db_returns_no_hardcoded_families(client):
+    auth_headers(client)
     _wipe_machines_and_families()
     assert client.get("/api/v1/machines/families").json() == []
 
@@ -28,6 +30,7 @@ def test_machine_family_discovery_auto_code_editable_name_new_type_and_retired_s
     - Retiring OKUMA-03 still advances sequence -> next Okuma is OKUMA-05 (after custom-named OKUMA-04).
     - Newly created machines appear immediately in dashboard & planning endpoints.
     """
+    auth_headers(client)
     _wipe_machines_and_families()
     cats = client.get("/api/v1/machines/categories").json()
     cat_id = cats[0]["id"]
@@ -106,6 +109,7 @@ def test_machine_family_discovery_auto_code_editable_name_new_type_and_retired_s
 
 def test_concurrent_machine_creation_in_same_family_assigns_unique_codes(client):
     """Concurrent creation of multiple machines in the same family must produce strictly unique sequential codes."""
+    auth_headers(client)
     _wipe_machines_and_families()
     fam = client.post("/api/v1/machines/families", json={"name": "Makino", "code_prefix": "MAKINO"}).json()
 

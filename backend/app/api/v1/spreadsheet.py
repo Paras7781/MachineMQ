@@ -607,6 +607,7 @@ def batch_save_spreadsheet_rows(
             )
         enqueue_report_regeneration(
             db,
+            company_id=actor.company_id,
             planning_year=today.year,
             planning_month=today.month,
             trigger_reason="spreadsheet_batch_save",
@@ -614,6 +615,7 @@ def batch_save_spreadsheet_rows(
         )
         emit_realtime_event(
             db,
+            company_id=actor.company_id,
             event_type="job.updated",
             entity_type="tool_job",
             entity_id=touched_job_ids[0] if touched_job_ids else None,

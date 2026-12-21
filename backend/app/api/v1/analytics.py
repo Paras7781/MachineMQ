@@ -74,12 +74,27 @@ def get_dashboard_overview(
     plan_month = month or today.month
 
     machines = db.scalars(
-        select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_code)
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(
+            Machine.company_id == current_user.company_id,
+            Machine.is_active.is_(True),
+            Machine.deleted_at.is_(None),
+        )
+        .order_by(Machine.sort_order, Machine.machine_code)
     ).unique().all()
+    company_m_ids = [m.id for m in machines]
 
     jobs = db.scalars(
-        select(ToolJob).options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator)).where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
+        select(ToolJob)
+        .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator))
+        .where(
+            ToolJob.company_id == current_user.company_id,
+            ToolJob.status != "CANCELLED",
+            ToolJob.deleted_at.is_(None),
+        )
     ).unique().all()
+    company_j_ids = [j.id for j in jobs]
 
     total_machines = len(machines)
     running_machines = sum(1 for m in machines if m.operational_status == "RUNNING")
@@ -113,19 +128,33 @@ def get_dashboard_overview(
 
     # Machine monitoring cards
     server_utc_now = datetime.now(timezone.utc)
-    active_sessions = {
-        s.machine_id: s
-        for s in db.scalars(
-            select(JobExecutionSession)
-            .options(joinedload(JobExecutionSession.job), joinedload(JobExecutionSession.operator))
-            .where(JobExecutionSession.session_status.in_(["ACTIVE", "SETUP"]))
-        ).unique().all()
-    }
-    prior_elapsed_rows = db.execute(
-        select(JobExecutionSession.job_id, func.coalesce(func.sum(JobExecutionSession.elapsed_seconds), 0))
-        .where(JobExecutionSession.session_status.notin_(["ACTIVE", "SETUP"]))
-        .group_by(JobExecutionSession.job_id)
-    ).all()
+    active_sessions = (
+        {
+            s.machine_id: s
+            for s in db.scalars(
+                select(JobExecutionSession)
+                .options(joinedload(JobExecutionSession.job), joinedload(JobExecutionSession.operator))
+                .where(
+                    JobExecutionSession.machine_id.in_(company_m_ids),
+                    JobExecutionSession.session_status.in_(["ACTIVE", "SETUP"]),
+                )
+            ).unique().all()
+        }
+        if company_m_ids
+        else {}
+    )
+    prior_elapsed_rows = (
+        db.execute(
+            select(JobExecutionSession.job_id, func.coalesce(func.sum(JobExecutionSession.elapsed_seconds), 0))
+            .where(
+                JobExecutionSession.job_id.in_(company_j_ids),
+                JobExecutionSession.session_status.notin_(["ACTIVE", "SETUP"]),
+            )
+            .group_by(JobExecutionSession.job_id)
+        ).all()
+        if company_j_ids
+        else []
+    )
     prior_elapsed_by_job = {int(jid): int(secs or 0) for jid, secs in prior_elapsed_rows}
 
     machine_cards = []
@@ -369,9 +398,17 @@ def get_dashboard_overview(
 
     # Weekly progress (last 7 days)
     week_start = today - timedelta(days=6)
-    progress_rows = db.scalars(
-        select(JobProgressEntry).where(JobProgressEntry.work_date >= week_start, JobProgressEntry.work_date <= today)
-    ).all()
+    progress_rows = (
+        db.scalars(
+            select(JobProgressEntry).where(
+                JobProgressEntry.job_id.in_(company_j_ids),
+                JobProgressEntry.work_date >= week_start,
+                JobProgressEntry.work_date <= today,
+            )
+        ).all()
+        if company_j_ids
+        else []
+    )
     prog_by_day: dict[date, int] = defaultdict(int)
     for pr in progress_rows:
         prog_by_day[pr.work_date] += pr.minutes_delta
@@ -381,12 +418,17 @@ def get_dashboard_overview(
     ]
 
     # Recently interrupted jobs
-    recent_interruptions = db.scalars(
-        select(JobInterruption)
-        .options(joinedload(JobInterruption.interrupted_job), joinedload(JobInterruption.interrupting_job))
-        .order_by(JobInterruption.interrupted_at.desc())
-        .limit(8)
-    ).unique().all()
+    recent_interruptions = (
+        db.scalars(
+            select(JobInterruption)
+            .options(joinedload(JobInterruption.interrupted_job), joinedload(JobInterruption.interrupting_job))
+            .where(JobInterruption.machine_id.in_(company_m_ids))
+            .order_by(JobInterruption.interrupted_at.desc())
+            .limit(8)
+        ).unique().all()
+        if company_m_ids
+        else []
+    )
 
     # Upcoming deadlines
     upcoming_deadlines = [
@@ -530,7 +572,14 @@ def get_utilization_report(
         e_date = date(year, month, calendar.monthrange(year, month)[1])
 
     machines = db.scalars(
-        select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_code)
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(
+            Machine.company_id == current_user.company_id,
+            Machine.is_active.is_(True),
+            Machine.deleted_at.is_(None),
+        )
+        .order_by(Machine.sort_order, Machine.machine_code)
     ).unique().all()
 
     machine_rows = []
@@ -619,17 +668,41 @@ def get_operational_analytics(
     s_date = start_date or today.replace(day=1)
     e_date = end_date or today
 
+    company_m_ids = list(
+        db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id)).all()
+    )
+    company_j_ids = list(
+        db.scalars(select(ToolJob.id).where(ToolJob.company_id == current_user.company_id)).all()
+    )
+
     if report_type == "downtime":
-        rows = db.scalars(select(MachineDowntime).order_by(MachineDowntime.start_at.desc()).limit(200)).all()
+        rows = (
+            db.scalars(
+                select(MachineDowntime)
+                .where(MachineDowntime.machine_id.in_(company_m_ids))
+                .order_by(MachineDowntime.start_at.desc())
+                .limit(200)
+            ).all()
+            if company_m_ids
+            else []
+        )
         return {"report_type": report_type, "rows": [
             {"id": r.id, "machine_id": r.machine_id, "downtime_type": r.downtime_type, "start_at": r.start_at, "end_at": r.end_at, "duration_hours": minutes_to_hours(r.duration_minutes), "reason": r.reason, "is_resolved": r.is_resolved}
             for r in rows
         ]}
 
     if report_type == "interruptions":
-        rows = db.scalars(
-            select(JobInterruption).options(joinedload(JobInterruption.interrupted_job), joinedload(JobInterruption.interrupting_job)).order_by(JobInterruption.interrupted_at.desc()).limit(200)
-        ).unique().all()
+        rows = (
+            db.scalars(
+                select(JobInterruption)
+                .options(joinedload(JobInterruption.interrupted_job), joinedload(JobInterruption.interrupting_job))
+                .where(JobInterruption.machine_id.in_(company_m_ids))
+                .order_by(JobInterruption.interrupted_at.desc())
+                .limit(200)
+            ).unique().all()
+            if company_m_ids
+            else []
+        )
         return {"report_type": report_type, "rows": [
             {
                 "id": r.id,
@@ -646,16 +719,33 @@ def get_operational_analytics(
         ]}
 
     if report_type == "operator_activity":
-        entries = db.scalars(
-            select(JobProgressEntry).where(JobProgressEntry.work_date >= s_date, JobProgressEntry.work_date <= e_date).order_by(JobProgressEntry.recorded_at.desc())
-        ).all()
+        entries = (
+            db.scalars(
+                select(JobProgressEntry)
+                .where(
+                    JobProgressEntry.job_id.in_(company_j_ids),
+                    JobProgressEntry.work_date >= s_date,
+                    JobProgressEntry.work_date <= e_date,
+                )
+                .order_by(JobProgressEntry.recorded_at.desc())
+            ).all()
+            if company_j_ids
+            else []
+        )
         return {"report_type": report_type, "rows": [
             {"id": e.id, "job_id": e.job_id, "machine_id": e.machine_id, "recorded_by_id": e.recorded_by_id, "entry_type": e.entry_type, "hours_delta": minutes_to_hours(e.minutes_delta), "work_date": e.work_date.isoformat(), "reason": e.reason}
             for e in entries
         ]}
 
     # Default job-centric operational reports: planned_vs_actual, pending, paused, urgent, completed, delays
-    stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.deleted_at.is_(None))
+    stmt = (
+        select(ToolJob)
+        .options(joinedload(ToolJob.assigned_machine))
+        .where(
+            ToolJob.company_id == current_user.company_id,
+            ToolJob.deleted_at.is_(None),
+        )
+    )
     if machine_id is not None:
         stmt = stmt.where(ToolJob.assigned_machine_id == machine_id)
     jobs = db.scalars(stmt.order_by(ToolJob.created_at.desc())).unique().all()

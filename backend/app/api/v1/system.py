@@ -28,17 +28,16 @@ from app.services.realtime_service import broker, emit_realtime_event
 router = APIRouter(tags=["System, Audit, Notifications & Real-time"])
 
 
-def _read_realtime_events_after(last_id: int) -> list[dict]:
+def _read_realtime_events_after(last_id: int, company_id: Optional[int] = None) -> list[dict]:
     with get_session_factory()() as db:
-        rows = db.scalars(
-            select(RealtimeEvent)
-            .where(RealtimeEvent.id > last_id)
-            .order_by(RealtimeEvent.id)
-            .limit(100)
-        ).all()
+        stmt = select(RealtimeEvent).where(RealtimeEvent.id > last_id)
+        if company_id is not None:
+            stmt = stmt.where(RealtimeEvent.company_id == company_id)
+        rows = db.scalars(stmt.order_by(RealtimeEvent.id).limit(100)).all()
         return [
             {
                 "id": row.id,
+                "company_id": row.company_id,
                 "event_type": row.event_type,
                 "entity_type": row.entity_type,
                 "entity_id": row.entity_id,
@@ -49,9 +48,25 @@ def _read_realtime_events_after(last_id: int) -> list[dict]:
         ]
 
 
-def _latest_realtime_event_id() -> int:
+def _latest_realtime_event_id(company_id: Optional[int] = None) -> int:
     with get_session_factory()() as db:
-        return int(db.scalar(select(func.max(RealtimeEvent.id))) or 0)
+        stmt = select(func.max(RealtimeEvent.id))
+        if company_id is not None:
+            stmt = stmt.where(RealtimeEvent.company_id == company_id)
+        return int(db.scalar(stmt) or 0)
+
+
+def _is_session_and_license_active(raw_token: Optional[str]) -> bool:
+    if not raw_token:
+        return False
+    from app.core.security import resolve_session_actor
+
+    with get_session_factory()() as db:
+        try:
+            resolve_session_actor(db, raw_token, enforce_license=True, touch_activity=False)
+            return True
+        except HTTPException:
+            return False
 
 
 @router.get("/notifications")
@@ -60,7 +75,7 @@ def list_notifications(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Notification)
+    stmt = select(Notification).where(Notification.company_id == current_user.company_id)
     if unread_only:
         stmt = stmt.where(Notification.is_read.is_(False))
     rows = db.scalars(stmt.order_by(Notification.created_at.desc()).limit(50)).all()
@@ -83,10 +98,15 @@ def list_notifications(
 @router.post("/notifications/{notification_id}/read")
 def mark_notification_read(
     notification_id: int,
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    n = db.get(Notification, notification_id)
+    n = db.scalar(
+        select(Notification).where(
+            Notification.id == notification_id,
+            Notification.company_id == actor.company_id,
+        )
+    )
     if not n:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     n.is_read = True
@@ -97,11 +117,14 @@ def mark_notification_read(
 
 @router.post("/notifications/read-all")
 def mark_all_read(
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(
-        select(Notification).where(Notification.is_read.is_(False))
+        select(Notification).where(
+            Notification.company_id == actor.company_id,
+            Notification.is_read.is_(False),
+        )
     ).all()
     now = datetime.now(timezone.utc)
     for n in rows:
@@ -117,7 +140,12 @@ def delete_notification(
     actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    n = db.get(Notification, notification_id)
+    n = db.scalar(
+        select(Notification).where(
+            Notification.id == notification_id,
+            Notification.company_id == actor.company_id,
+        )
+    )
     if not n:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     title = n.title
@@ -125,6 +153,7 @@ def delete_notification(
     db.delete(n)
     record_audit(
         db,
+        company_id=actor.company_id,
         actor_user_id=actor.id,
         actor_username=actor.username,
         action="NOTIFICATION_DELETE",
@@ -134,6 +163,7 @@ def delete_notification(
     )
     emit_realtime_event(
         db,
+        company_id=actor.company_id,
         event_type="notifications.updated",
         entity_type="notification",
         entity_id=notification_id,
@@ -149,7 +179,7 @@ def clear_notifications(
     actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Notification)
+    stmt = select(Notification).where(Notification.company_id == actor.company_id)
     if read_only:
         stmt = stmt.where(Notification.is_read.is_(True))
     rows = db.scalars(stmt).all()
@@ -158,6 +188,7 @@ def clear_notifications(
         db.delete(row)
     record_audit(
         db,
+        company_id=actor.company_id,
         actor_user_id=actor.id,
         actor_username=actor.username,
         action="NOTIFICATION_BULK_DELETE",
@@ -167,6 +198,7 @@ def clear_notifications(
     )
     emit_realtime_event(
         db,
+        company_id=actor.company_id,
         event_type="notifications.updated",
         entity_type="notification",
         entity_id=None,
@@ -186,7 +218,7 @@ def search_audit_logs(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    stmt = select(AuditLog)
+    stmt = select(AuditLog).where(AuditLog.company_id == current_user.company_id)
     if action:
         stmt = stmt.where(AuditLog.action.ilike(f"%{action}%"))
     if entity_type:
@@ -217,12 +249,15 @@ def search_audit_logs(
 
 @router.get("/settings")
 def get_application_settings(
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(
         select(ApplicationSetting)
-        .where(ApplicationSetting.key != "workspace_passcode_hash")
+        .where(
+            ApplicationSetting.company_id == actor.company_id,
+            ApplicationSetting.key != "workspace_passcode_hash",
+        )
         .order_by(ApplicationSetting.key)
     ).all()
     return [
@@ -241,16 +276,29 @@ def update_application_settings(
     for k, v in payload.settings.items():
         if k in ("workspace_passcode_hash", "workspace_passcode_enabled"):
             continue
-        row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == k))
+        row = db.scalar(
+            select(ApplicationSetting).where(
+                ApplicationSetting.company_id == current_user.company_id,
+                ApplicationSetting.key == k,
+            )
+        )
         if row:
             prev[k] = row.value
             row.value = v
             row.updated_by_id = current_user.id
         else:
-            db.add(ApplicationSetting(key=k, value=v, updated_by_id=current_user.id))
+            db.add(
+                ApplicationSetting(
+                    company_id=current_user.company_id,
+                    key=k,
+                    value=v,
+                    updated_by_id=current_user.id,
+                )
+            )
 
     record_audit(
         db,
+        company_id=current_user.company_id,
         actor_user_id=current_user.id,
         actor_username=current_user.username,
         action="SETTINGS_UPDATE",
@@ -403,15 +451,22 @@ def configure_workspace_security(
 @router.get("/events/since")
 def get_events_since(
     last_id: int = Query(0, ge=0),
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     rows = db.scalars(
-        select(RealtimeEvent).where(RealtimeEvent.id > last_id).order_by(RealtimeEvent.id).limit(100)
+        select(RealtimeEvent)
+        .where(
+            RealtimeEvent.id > last_id,
+            RealtimeEvent.company_id == actor.company_id,
+        )
+        .order_by(RealtimeEvent.id)
+        .limit(100)
     ).all()
     return [
         {
             "id": r.id,
+            "company_id": r.company_id,
             "event_type": r.event_type,
             "entity_type": r.entity_type,
             "entity_id": r.entity_id,
@@ -425,23 +480,40 @@ def get_events_since(
 @router.get("/events/stream")
 async def stream_realtime_events(
     request: Request,
+    actor: WorkspaceActor = Depends(get_workspace_actor),
 ):
+    from app.core.security import extract_session_token
+
+    raw_token = extract_session_token(request)
+    company_id = actor.company_id
     last_event_header = request.headers.get("last-event-id")
     try:
-        last_event_id = int(last_event_header) if last_event_header else await asyncio.to_thread(_latest_realtime_event_id)
+        last_event_id = (
+            int(last_event_header)
+            if last_event_header
+            else await asyncio.to_thread(_latest_realtime_event_id, company_id)
+        )
     except ValueError:
         last_event_id = 0
-    queue = broker.subscribe()
+    queue = broker.subscribe(company_id=company_id)
 
     async def event_generator():
         nonlocal last_event_id
         last_heartbeat_at = time.monotonic()
+        last_license_check_at = time.monotonic()
         try:
-            yield f"event: connected\ndata: {json.dumps({'workspace': 'shared'})}\n\n"
+            yield f"event: connected\ndata: {json.dumps({'company_id': company_id})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
-                persisted_events = await asyncio.to_thread(_read_realtime_events_after, last_event_id)
+                # Re-verify session & license state periodically to sever expired/suspended live streams immediately
+                if time.monotonic() - last_license_check_at >= 3.0:
+                    last_license_check_at = time.monotonic()
+                    still_valid = await asyncio.to_thread(_is_session_and_license_active, raw_token)
+                    if not still_valid:
+                        yield f"event: license_revoked\ndata: {json.dumps({'reason': 'Access revoked or expired'})}\n\n"
+                        break
+                persisted_events = await asyncio.to_thread(_read_realtime_events_after, last_event_id, company_id)
                 if persisted_events:
                     for evt in persisted_events:
                         last_event_id = evt["id"]
@@ -449,7 +521,7 @@ async def stream_realtime_events(
                     continue
                 try:
                     evt = await asyncio.wait_for(queue.get(), timeout=1.0)
-                    if evt.get("id", 0) > last_event_id:
+                    if evt.get("company_id") == company_id and evt.get("id", 0) > last_event_id:
                         last_event_id = evt["id"]
                         yield f"id: {last_event_id}\nevent: {evt['event_type']}\ndata: {json.dumps(evt)}\n\n"
                 except asyncio.TimeoutError:

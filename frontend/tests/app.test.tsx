@@ -4,6 +4,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppLayout } from "../src/layouts/AppLayout";
+import { AuthProvider } from "../src/contexts/AuthContext";
 import { CapacityDashboardPage } from "../src/pages/CapacityDashboardPage";
 import { CapacityCalendarPage } from "../src/pages/CapacityCalendarPage";
 import { CapacityCheckerPage } from "../src/pages/CapacityCheckerPage";
@@ -73,18 +74,20 @@ vi.mock("../src/services/api", () => ({
 }));
 
 describe("MachinaIQ UI components", () => {
-  it("renders unified AppLayout with all functional pages accessible and no login or user management", async () => {
+  it("renders unified AppLayout with all functional pages accessible, Sign Out, and no owner admin links", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <AppLayout
-            planningYear={2026}
-            planningMonth={12}
-            setPlanningYear={vi.fn()}
-            setPlanningMonth={vi.fn()}
-          />
-        </MemoryRouter>
+        <AuthProvider>
+          <MemoryRouter>
+            <AppLayout
+              planningYear={2026}
+              planningMonth={12}
+              setPlanningYear={vi.fn()}
+              setPlanningMonth={vi.fn()}
+            />
+          </MemoryRouter>
+        </AuthProvider>
       </QueryClientProvider>
     );
     expect(screen.getByText("MachinaIQ")).toBeInTheDocument();
@@ -93,8 +96,8 @@ describe("MachinaIQ UI components", () => {
     expect(screen.getByRole("link", { name: "Production Planning" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Reports" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.queryByText(/users & roles/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /logout|sign in/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Super Admin|Owner Administration/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sign Out/i })).toBeInTheDocument();
   });
 
   it("renders StatusBadge, PriorityBadge, and ProgressBar accurately", () => {

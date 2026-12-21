@@ -33,12 +33,14 @@ def trigger_report_generation(
     latest_rev = db.scalar(
         select(ReportGenerationJob.data_revision)
         .where(
+            ReportGenerationJob.company_id == current_user.company_id,
             ReportGenerationJob.planning_year == payload.planning_year,
             ReportGenerationJob.planning_month == payload.planning_month,
         )
         .order_by(ReportGenerationJob.data_revision.desc())
     )
     job = ReportGenerationJob(
+        company_id=current_user.company_id,
         planning_year=payload.planning_year,
         planning_month=payload.planning_month,
         trigger_reason=payload.trigger_reason,
@@ -52,6 +54,7 @@ def trigger_report_generation(
 
     records = run_report_generation(
         db,
+        company_id=current_user.company_id,
         planning_year=payload.planning_year,
         planning_month=payload.planning_month,
         trigger_reason=payload.trigger_reason,
@@ -60,6 +63,7 @@ def trigger_report_generation(
     )
     record_audit(
         db,
+        company_id=current_user.company_id,
         actor_user_id=current_user.id,
         actor_username=current_user.username,
         action="REPORT_GENERATE",
@@ -89,12 +93,16 @@ def trigger_report_generation(
 def get_report_generation_status(
     year: int = Query(..., ge=2020, le=2100),
     month: int = Query(..., ge=1, le=12),
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     latest_job = db.scalar(
         select(ReportGenerationJob)
-        .where(ReportGenerationJob.planning_year == year, ReportGenerationJob.planning_month == month)
+        .where(
+            ReportGenerationJob.company_id == actor.company_id,
+            ReportGenerationJob.planning_year == year,
+            ReportGenerationJob.planning_month == month,
+        )
         .order_by(ReportGenerationJob.id.desc())
     )
     latest_reports = {}
@@ -102,6 +110,7 @@ def get_report_generation_status(
         rec = db.scalar(
             select(GeneratedReport)
             .where(
+                GeneratedReport.company_id == actor.company_id,
                 GeneratedReport.planning_year == year,
                 GeneratedReport.planning_month == month,
                 GeneratedReport.report_format == fmt,
@@ -132,10 +141,15 @@ def get_report_generation_status(
 def list_report_history(
     year: Optional[int] = Query(None),
     month: Optional[int] = Query(None),
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    stmt = select(GeneratedReport).order_by(GeneratedReport.generated_at.desc()).limit(100)
+    stmt = (
+        select(GeneratedReport)
+        .where(GeneratedReport.company_id == actor.company_id)
+        .order_by(GeneratedReport.generated_at.desc())
+        .limit(100)
+    )
     if year is not None:
         stmt = stmt.where(GeneratedReport.planning_year == year)
     if month is not None:
@@ -173,6 +187,7 @@ def download_latest_report(
     latest_job = db.scalar(
         select(ReportGenerationJob)
         .where(
+            ReportGenerationJob.company_id == current_user.company_id,
             ReportGenerationJob.planning_year == year,
             ReportGenerationJob.planning_month == month,
         )
@@ -187,6 +202,7 @@ def download_latest_report(
     rec = db.scalar(
         select(GeneratedReport)
         .where(
+            GeneratedReport.company_id == current_user.company_id,
             GeneratedReport.planning_year == year,
             GeneratedReport.planning_month == month,
             GeneratedReport.report_format == effective_format,
@@ -217,6 +233,7 @@ def download_latest_report(
     # Ephemeral container disk restarted or not generated yet -> regenerate deterministically from DB
     records = run_report_generation(
         db,
+        company_id=current_user.company_id,
         planning_year=year,
         planning_month=month,
         trigger_reason="on_demand_download",
@@ -246,6 +263,7 @@ def download_reports_zip(
 ):
     records = run_report_generation(
         db,
+        company_id=current_user.company_id,
         planning_year=year,
         planning_month=month,
         trigger_reason="zip_bundle_download",
@@ -274,7 +292,12 @@ def download_report_by_id(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    rec = db.get(GeneratedReport, report_id)
+    rec = db.scalar(
+        select(GeneratedReport).where(
+            GeneratedReport.id == report_id,
+            GeneratedReport.company_id == current_user.company_id,
+        )
+    )
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report record not found")
     path = Path(rec.history_path) if version == "history" and rec.history_path else Path(rec.file_path)
@@ -303,7 +326,12 @@ def delete_generated_report(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    rec = db.get(GeneratedReport, report_id)
+    rec = db.scalar(
+        select(GeneratedReport).where(
+            GeneratedReport.id == report_id,
+            GeneratedReport.company_id == current_user.company_id,
+        )
+    )
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report record not found")
 
@@ -327,6 +355,7 @@ def delete_generated_report(
 
     record_audit(
         db,
+        company_id=current_user.company_id,
         actor_user_id=current_user.id,
         actor_username=current_user.username,
         action="REPORT_DELETE",
@@ -337,6 +366,7 @@ def delete_generated_report(
     )
     emit_realtime_event(
         db,
+        company_id=current_user.company_id,
         event_type="report.deleted",
         entity_type="generated_report",
         entity_id=report_id,
@@ -349,7 +379,7 @@ def delete_generated_report(
 @router.get("/reports/templates/client-schedule")
 def download_client_schedule_template(
     format: str = Query("xlsx"),
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
     """Download blank 9-column client schedule template with live active machine/status dropdowns."""
@@ -362,10 +392,10 @@ def download_client_schedule_template(
     with tempfile.TemporaryDirectory() as tmpdir:
         out_path = Path(tmpdir) / f"Client_Schedule_Template.{fmt}"
         if fmt == "xlsx":
-            generate_client_schedule_excel(db, output_path=out_path, blank_template=True)
+            generate_client_schedule_excel(db, company_id=actor.company_id, output_path=out_path, blank_template=True)
             media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         else:
-            generate_client_schedule_csv(db, output_path=out_path, blank_template=True)
+            generate_client_schedule_csv(db, company_id=actor.company_id, output_path=out_path, blank_template=True)
             media_type = "text/csv; charset=utf-8"
         raw = out_path.read_bytes()
     return Response(
@@ -419,10 +449,15 @@ async def import_commit(
 
 @router.get("/imports/batches")
 def list_import_batches(
-    _actor: WorkspaceActor = Depends(get_workspace_actor),
+    actor: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    batches = db.scalars(select(ImportBatch).order_by(ImportBatch.created_at.desc()).limit(50)).all()
+    batches = db.scalars(
+        select(ImportBatch)
+        .where(ImportBatch.company_id == actor.company_id)
+        .order_by(ImportBatch.created_at.desc())
+        .limit(50)
+    ).all()
     out = []
     for b in batches:
         errs = db.scalars(select(ImportError).where(ImportError.batch_id == b.id)).all()

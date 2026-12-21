@@ -309,6 +309,7 @@ def test_compatibility_overload_holidays_leap_year_and_rbac(client):
 
 def test_section9_auto_scheduling_status_semantics_and_urgent_rebalance(client):
     """Verify Section 8 & 9 acceptance scenario: PENDING until allocated, exact Dec 17-22 distribution, and urgent rebalance."""
+    auth_headers(client)
     # Replace seeded 5 machines with exact Section 7/9 fleet: CNC-01 (22h), CNC-02 (20h), CNC-03 (18h)
     with get_session_factory()() as db:
         for m in db.query(Machine).all():
@@ -406,6 +407,7 @@ def test_section9_auto_scheduling_status_semantics_and_urgent_rebalance(client):
 
 def test_cross_month_setup_hours_and_concurrent_execution(client):
     """Verify setup-hour scheduling across Dec 30 -> Jan 1 boundary and concurrent start race rejection."""
+    auth_headers(client)
     from concurrent.futures import ThreadPoolExecutor
 
     m1_id = _get_machine_id(client, {}, "M1")  # 22h/day

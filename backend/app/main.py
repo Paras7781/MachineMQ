@@ -11,7 +11,7 @@ from app.api.v1 import api_v1_router
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory
 from app.core.logging import configure_logging, set_correlation_id
-from app.core.security import verify_workspace_access, write_rate_limiter
+from app.core.security import extract_session_token, resolve_session_actor, write_rate_limiter
 from app.services.bootstrap_service import ensure_system_baseline
 from app.workers.report_worker import ReportWorkerThread
 
@@ -82,16 +82,51 @@ async def correlation_middleware(request: Request, call_next):
     if (
         path.startswith("/api/v1/")
         and request.method != "OPTIONS"
-        and not (request.method == "GET" and path == "/api/v1/workspace/security")
-        and not (request.method == "POST" and path in {"/api/v1/workspace/unlock", "/api/v1/workspace/lock"})
+        and path not in {"/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/me"}
+        and not path.startswith("/api/v1/admin")
         and path not in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"}
     ):
-        token = request.headers.get("X-Workspace-Access") or request.cookies.get("machinaiq_ws_access")
+        from fastapi import HTTPException
+
+        raw_token = extract_session_token(request)
         with get_session_factory()() as db:
-            if not verify_workspace_access(db, token):
+            try:
+                actor, _sess, _user, _company = resolve_session_actor(
+                    db, raw_token, enforce_license=True, touch_activity=False
+                )
+                if actor.is_super_admin:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Owner accounts must use the Super Admin Panel."},
+                        headers={"X-Correlation-ID": cid},
+                    )
+            except HTTPException as exc:
+                content = exc.detail if isinstance(exc.detail, dict) else {"detail": exc.detail}
                 return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Workspace passcode required", "workspace_locked": True},
+                    status_code=exc.status_code,
+                    content=content,
+                    headers={"X-Correlation-ID": cid},
+                )
+    elif path.startswith("/api/v1/admin") and request.method != "OPTIONS":
+        from fastapi import HTTPException
+
+        raw_token = extract_session_token(request)
+        with get_session_factory()() as db:
+            try:
+                actor, _sess, _user, _company = resolve_session_actor(
+                    db, raw_token, enforce_license=False, touch_activity=False
+                )
+                if not actor.is_super_admin:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Owner administrator privileges required."},
+                        headers={"X-Correlation-ID": cid},
+                    )
+            except HTTPException as exc:
+                content = exc.detail if isinstance(exc.detail, dict) else {"detail": exc.detail}
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content=content,
                     headers={"X-Correlation-ID": cid},
                 )
     elif path in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"} and request.method != "OPTIONS":
@@ -103,9 +138,10 @@ async def correlation_middleware(request: Request, call_next):
             try:
                 authenticate_sync_token(db, sync_token)
             except HTTPException as exc:
+                content = exc.detail if isinstance(exc.detail, dict) else {"detail": exc.detail}
                 return JSONResponse(
                     status_code=exc.status_code,
-                    content={"detail": exc.detail},
+                    content=content,
                     headers={"X-Correlation-ID": cid},
                 )
 

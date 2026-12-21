@@ -366,25 +366,19 @@ def test_security_headers_passcode_lock_and_scale_latency(client):
     assert search_resp.status_code == 200
     assert search_resp.json()["total"] >= 1
 
-    # Enable workspace passcode -> fresh unauthenticated client gets 401 without token, unlock sets HttpOnly cookie, invalid returns 401
-    sec_on = client.put("/api/v1/workspace/security", json={"enabled": True, "passcode": "987654"})
-    assert sec_on.status_code == 200
-    token = sec_on.json()["access_token"]
+    # Client-specific authentication: unauthenticated client gets 401, invalid login gets 401, valid login sets HttpOnly cookie
     with TestClient(app) as anon:
         assert anon.get("/api/v1/machines").status_code == 401
         assert anon.get("/api/v1/reports/download/latest?year=2026&month=12&report_format=XLSX").status_code == 401
 
-        bad_unlock = anon.post("/api/v1/workspace/unlock", json={"passcode": "000000"})
-        assert bad_unlock.status_code == 401
+        bad_login = anon.post("/api/v1/auth/login", json={"username": "default_client", "password": "wrong-password"})
+        assert bad_login.status_code == 401
 
-        good_unlock = anon.post("/api/v1/workspace/unlock", json={"passcode": "987654"}, headers={"X-Forwarded-For": "203.0.113.10"})
-        assert good_unlock.status_code == 200
-        assert "machinaiq_ws_access=" in (good_unlock.headers.get("set-cookie") or "")
-        assert "httponly" in (good_unlock.headers.get("set-cookie") or "").lower()
+        good_login = anon.post("/api/v1/auth/login", json={"username": "default_client", "password": "ClientTestPass!9"})
+        assert good_login.status_code == 200
+        assert "machinaiq_session=" in (good_login.headers.get("set-cookie") or "")
+        assert "httponly" in (good_login.headers.get("set-cookie") or "").lower()
         assert anon.get("/api/v1/machines").status_code == 200
-
-    # Disable workspace passcode again for scale test
-    assert client.put("/api/v1/workspace/security", headers={"X-Workspace-Access": token}, json={"enabled": False}).status_code == 200
 
     # Performance & scale smoke: 20 machines, 250 jobs -> dashboard & planning < 2.0s
     with get_session_factory()() as db:

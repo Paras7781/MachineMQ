@@ -11,6 +11,10 @@ os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp_dir) / 'test.db'}"
 os.environ["STORAGE_ROOT"] = str(Path(_tmp_dir) / "storage")
 os.environ["SECRET_KEY"] = "test-secret-key-at-least-32-characters-long"
 os.environ["REPORT_DEBOUNCE_SECONDS"] = "0"
+os.environ["OWNER_ADMIN_USERNAME"] = "test_owner"
+os.environ["OWNER_ADMIN_PASSWORD"] = "OwnerTestPass!9"
+os.environ["DEFAULT_CLIENT_USERNAME"] = "default_client"
+os.environ["DEFAULT_CLIENT_PASSWORD"] = "ClientTestPass!9"
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.database import Base, get_engine, get_session_factory  # noqa: E402
@@ -53,7 +57,14 @@ def client():
         yield c
 
 
-def auth_headers(_client: TestClient, _username: str = "", _password: str = "") -> dict:
-    # Individual authentication removed; shared workspace requires no bearer token.
-    return {}
+_LEGACY_TEST_ALIASES = {"admin_test", "operator_test", "planner_test", "supervisor_test", "viewer_test"}
+
+
+def auth_headers(client: TestClient, username: str = "default_client", password: str = "ClientTestPass!9") -> dict:
+    eff_user = "default_client" if username in _LEGACY_TEST_ALIASES else username
+    eff_pass = "ClientTestPass!9" if username in _LEGACY_TEST_ALIASES else password
+    resp = client.post("/api/v1/auth/login", json={"username": eff_user, "password": eff_pass})
+    assert resp.status_code == 200, f"Test login failed for {eff_user}: {resp.status_code} {resp.text}"
+    tok = resp.json()["access_token"]
+    return {"Authorization": f"Bearer {tok}"}
 

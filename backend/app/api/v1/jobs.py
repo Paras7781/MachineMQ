@@ -259,7 +259,12 @@ def create_job(
     initial_status = "PENDING"
 
     if payload.assigned_machine_id:
-        machine = db.get(Machine, payload.assigned_machine_id)
+        machine = db.scalar(
+            select(Machine).where(
+                Machine.id == payload.assigned_machine_id,
+                Machine.company_id == current_user.company_id,
+            )
+        )
         if not machine or not machine.is_active or machine.deleted_at is not None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or inactive assigned machine")
         if payload.compatible_machine_ids and payload.assigned_machine_id not in payload.compatible_machine_ids:
@@ -315,8 +320,8 @@ def create_job(
         updated_values={"job_number": job.job_number, "required_minutes": req_mins, "machine_id": job.assigned_machine_id},
     )
     today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
-    enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="job_created", triggered_by_id=current_user.id)
-    emit_realtime_event(db, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    enqueue_report_regeneration(db, company_id=current_user.company_id, planning_year=today.year, planning_month=today.month, trigger_reason="job_created", triggered_by_id=current_user.id)
+    emit_realtime_event(db, company_id=current_user.company_id, event_type="job.created", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     db.commit()
 
     if payload.auto_schedule and payload.assigned_machine_id:
@@ -347,7 +352,11 @@ def get_job(
     job = db.scalar(
         select(ToolJob)
         .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
-        .where(ToolJob.id == job_id, ToolJob.deleted_at.is_(None))
+        .where(
+            ToolJob.id == job_id,
+            ToolJob.company_id == current_user.company_id,
+            ToolJob.deleted_at.is_(None),
+        )
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
@@ -363,7 +372,13 @@ def update_job(
     db: Session = Depends(get_db),
 ):
     job = db.scalar(
-        select(ToolJob).options(joinedload(ToolJob.compatible_machines)).where(ToolJob.id == job_id, ToolJob.deleted_at.is_(None))
+        select(ToolJob)
+        .options(joinedload(ToolJob.compatible_machines))
+        .where(
+            ToolJob.id == job_id,
+            ToolJob.company_id == current_user.company_id,
+            ToolJob.deleted_at.is_(None),
+        )
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
@@ -433,7 +448,12 @@ def update_job(
             if job.status == "SCHEDULED" and not has_allocs:
                 job.status = "PENDING"
         else:
-            machine = db.get(Machine, payload.assigned_machine_id)
+            machine = db.scalar(
+                select(Machine).where(
+                    Machine.id == payload.assigned_machine_id,
+                    Machine.company_id == current_user.company_id,
+                )
+            )
             if not machine or not machine.is_active:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or inactive assigned machine")
             compat_ids = [c.machine_id for c in job.compatible_machines] if payload.compatible_machine_ids is None else payload.compatible_machine_ids
@@ -453,8 +473,8 @@ def update_job(
         updated_values={"required_minutes": job.required_minutes, "assigned_machine_id": job.assigned_machine_id, "priority": job.priority},
     )
     today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
-    enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="job_updated", triggered_by_id=current_user.id)
-    emit_realtime_event(db, event_type="job.updated", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    enqueue_report_regeneration(db, company_id=current_user.company_id, planning_year=today.year, planning_month=today.month, trigger_reason="job_updated", triggered_by_id=current_user.id)
+    emit_realtime_event(db, company_id=current_user.company_id, event_type="job.updated", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     db.commit()
 
     if payload.auto_schedule and (needs_rebalance or payload.schedule_start_date):
@@ -494,6 +514,13 @@ def api_start_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    job_chk = db.scalar(select(ToolJob).where(ToolJob.id == job_id, ToolJob.company_id == current_user.company_id, ToolJob.deleted_at.is_(None)))
+    if not job_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
+    if payload.machine_id is not None:
+        m_chk = db.scalar(select(Machine).where(Machine.id == payload.machine_id, Machine.company_id == current_user.company_id))
+        if not m_chk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     session = start_job(
         db,
         job_id=job_id,
@@ -596,6 +623,9 @@ def api_pause_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    job_chk = db.scalar(select(ToolJob).where(ToolJob.id == job_id, ToolJob.company_id == current_user.company_id, ToolJob.deleted_at.is_(None)))
+    if not job_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     interruption = pause_job(
         db,
         job_id=job_id,
@@ -623,6 +653,9 @@ def api_resume_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    job_chk = db.scalar(select(ToolJob).where(ToolJob.id == job_id, ToolJob.company_id == current_user.company_id, ToolJob.deleted_at.is_(None)))
+    if not job_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     session = resume_job(
         db,
         job_id=job_id,
@@ -648,6 +681,9 @@ def api_complete_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    job_chk = db.scalar(select(ToolJob).where(ToolJob.id == job_id, ToolJob.company_id == current_user.company_id, ToolJob.deleted_at.is_(None)))
+    if not job_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     res = complete_job(
         db,
         job_id=job_id,
@@ -687,7 +723,13 @@ def api_cancel_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    job = db.get(ToolJob, job_id)
+    job = db.scalar(
+        select(ToolJob).where(
+            ToolJob.id == job_id,
+            ToolJob.company_id == current_user.company_id,
+            ToolJob.deleted_at.is_(None),
+        )
+    )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     if job.status == "RUNNING":
@@ -710,8 +752,8 @@ def api_cancel_job(
         reason=payload.reason,
     )
     today = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).date()
-    enqueue_report_regeneration(db, planning_year=today.year, planning_month=today.month, trigger_reason="job_cancelled", triggered_by_id=current_user.id)
-    emit_realtime_event(db, event_type="job.cancelled", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
+    enqueue_report_regeneration(db, company_id=current_user.company_id, planning_year=today.year, planning_month=today.month, trigger_reason="job_cancelled", triggered_by_id=current_user.id)
+    emit_realtime_event(db, company_id=current_user.company_id, event_type="job.cancelled", entity_type="tool_job", entity_id=job.id, payload={"job_id": job.id})
     if job.assigned_machine_id:
         rebalance_machine_schedule(
             db,
@@ -734,6 +776,9 @@ def api_delete_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    job_chk = db.scalar(select(ToolJob).where(ToolJob.id == job_id, ToolJob.company_id == current_user.company_id, ToolJob.deleted_at.is_(None)))
+    if not job_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     return delete_job_safely(db, job_id=job_id, actor=current_user, reason=reason, source="WEBSITE")
 
 
@@ -743,6 +788,13 @@ def api_insert_urgent_job(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    m_chk = db.scalar(select(Machine).where(Machine.id == payload.machine_id, Machine.company_id == current_user.company_id))
+    if not m_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
+    if payload.existing_job_id is not None:
+        j_chk = db.scalar(select(ToolJob).where(ToolJob.id == payload.existing_job_id, ToolJob.company_id == current_user.company_id))
+        if not j_chk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     res = insert_urgent_job(
         db,
         machine_id=payload.machine_id,
@@ -789,6 +841,9 @@ def api_report_breakdown(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    m_chk = db.scalar(select(Machine).where(Machine.id == payload.machine_id, Machine.company_id == current_user.company_id))
+    if not m_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     dt = report_breakdown(
         db,
         machine_id=payload.machine_id,
@@ -806,7 +861,12 @@ def get_job_history(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    job = db.get(ToolJob, job_id)
+    job = db.scalar(
+        select(ToolJob).where(
+            ToolJob.id == job_id,
+            ToolJob.company_id == current_user.company_id,
+        )
+    )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
 

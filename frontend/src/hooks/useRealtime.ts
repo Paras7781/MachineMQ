@@ -66,6 +66,12 @@ export function useRealtimeSync(enabled: boolean) {
       es.addEventListener("heartbeat", () => {
         lastHeartbeatAt = Date.now();
       });
+      es.addEventListener("license_revoked", () => {
+        closed = true;
+        es?.close();
+        setStatus("disconnected");
+        window.dispatchEvent(new CustomEvent("machinaiq:auth-required"));
+      });
 
       for (const evtName of [
         "job.created",

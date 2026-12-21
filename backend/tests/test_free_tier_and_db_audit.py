@@ -1,3 +1,4 @@
+from tests.conftest import auth_headers
 from datetime import date
 from pathlib import Path
 import time
@@ -65,6 +66,7 @@ def test_db_schema_constraints_indexes_and_rollback():
 
 
 def test_ephemeral_disk_report_recovery_and_interrupted_worker_resume(client):
+    auth_headers(client)
     gen = client.post("/api/v1/reports/generate", json={"planning_year": 2026, "planning_month": 12})
     assert gen.status_code == 200
     xlsx_info = next(r for r in gen.json()["reports"] if r["format"] == "XLSX")
@@ -112,6 +114,7 @@ def test_ephemeral_disk_report_recovery_and_interrupted_worker_resume(client):
 
 
 def test_year_boundary_decimal_hours_cancelled_job_and_spa_routing(client):
+    auth_headers(client)
     machines = client.get("/api/v1/machines").json()
     m1 = next(m for m in machines if m["machine_code"] == "M1")
 
@@ -164,6 +167,7 @@ def test_year_boundary_decimal_hours_cancelled_job_and_spa_routing(client):
 
 def test_free_tier_scale_timing_up_to_50_machines_and_1000_jobs(client):
     """Measure real latency & Python allocation overhead across 50 machines and 1000 jobs."""
+    auth_headers(client)
     tracemalloc.start()
     SessionFactory = get_session_factory()
     with SessionFactory() as db:

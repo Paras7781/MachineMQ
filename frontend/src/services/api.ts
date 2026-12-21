@@ -19,11 +19,25 @@ export function setWorkspaceAccessToken(token: string): void {
   }
 }
 
+export interface BlockedLicenseInfo {
+  detail: string;
+  access_state: "EXPIRED" | "SUSPENDED";
+  license_type?: string;
+  company_name?: string;
+  company_code?: string;
+  expires_at?: string | null;
+  suspension_reason?: string | null;
+  retention_days?: number;
+  owner_contact?: string;
+}
+
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  data?: any;
+  constructor(message: string, status: number, data?: any) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -32,33 +46,42 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const wsToken = getWorkspaceAccessToken();
-  if (wsToken && !headers.has("X-Workspace-Access")) {
-    headers.set("X-Workspace-Access", wsToken);
-  }
 
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     cache: options.cache ?? "no-store",
     headers,
-    credentials: "same-origin",
+    credentials: "include",
   });
 
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
-    let workspaceLocked = false;
+    let data: any = null;
     try {
-      const data = await res.json();
-      if (data?.workspace_locked) workspaceLocked = true;
-      if (typeof data.detail === "string") msg = data.detail;
-      else if (Array.isArray(data.detail)) msg = data.detail.map((d: any) => d.msg).join("; ");
+      data = await res.json();
+      if (data?.detail && typeof data.detail === "object") {
+        msg = data.detail.detail || msg;
+        data = data.detail;
+      } else if (typeof data?.detail === "string") {
+        msg = data.detail;
+      } else if (Array.isArray(data?.detail)) {
+        msg = data.detail.map((d: any) => d.msg).join("; ");
+      }
     } catch {
       // ignore json parse error
     }
-    if (res.status === 401 && workspaceLocked) {
-      window.dispatchEvent(new CustomEvent("machinaiq:workspace-locked"));
+    const isAuthEndpoint = path === "/auth/login" || path === "/auth/me";
+    if (res.status === 401 && !isAuthEndpoint) {
+      window.dispatchEvent(new CustomEvent("machinaiq:auth-required"));
     }
-    throw new ApiError(msg, res.status);
+    if (
+      res.status === 403 &&
+      !isAuthEndpoint &&
+      (data?.access_state === "EXPIRED" || data?.access_state === "SUSPENDED")
+    ) {
+      window.dispatchEvent(new CustomEvent("machinaiq:license-blocked", { detail: data }));
+    }
+    throw new ApiError(msg, res.status, data);
   }
 
   if (res.status === 204) return undefined as T;
@@ -66,15 +89,25 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 }
 
 export async function apiDownload(path: string, filename: string): Promise<void> {
-  const headers = new Headers();
-  const wsToken = getWorkspaceAccessToken();
-  if (wsToken) headers.set("X-Workspace-Access", wsToken);
   const res = await fetch(`${API_BASE}${path}`, {
     cache: "no-store",
-    headers,
-    credentials: "same-origin",
+    credentials: "include",
   });
   if (!res.ok) {
+    if (res.status === 401) {
+      window.dispatchEvent(new CustomEvent("machinaiq:auth-required"));
+    }
+    if (res.status === 403) {
+      try {
+        const d = await res.json();
+        const payload = d?.detail && typeof d.detail === "object" ? d.detail : d;
+        if (payload?.access_state === "EXPIRED" || payload?.access_state === "SUSPENDED") {
+          window.dispatchEvent(new CustomEvent("machinaiq:license-blocked", { detail: payload }));
+        }
+      } catch {
+        // ignore
+      }
+    }
     throw new ApiError(`Download failed (${res.status})`, res.status);
   }
   const blob = await res.blob();

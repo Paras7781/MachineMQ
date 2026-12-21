@@ -76,6 +76,7 @@ def process_pending_report_jobs_once(ignore_debounce: bool = False) -> int:
             try:
                 run_report_generation(
                     db,
+                    company_id=job.company_id,
                     planning_year=job.planning_year,
                     planning_month=job.planning_month,
                     trigger_reason=job.trigger_reason,

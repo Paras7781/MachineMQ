@@ -230,8 +230,11 @@ def test_machine_category_family_report_notification_and_calendar_deletions(clie
 
     # Notification delete & bulk clear
     with get_session_factory()() as db:
-        n1 = Notification(category="SYSTEM", severity="INFO", title="Phase8 Test N1", message="Check delete")
-        n2 = Notification(category="SYSTEM", severity="INFO", title="Phase8 Test N2", message="Check bulk", is_read=True)
+        from sqlalchemy import select
+        from app.models.auth import Company
+        cid = db.scalar(select(Company.id).where(Company.code == "DEFAULT"))
+        n1 = Notification(company_id=cid, category="SYSTEM", severity="INFO", title="Phase8 Test N1", message="Check delete")
+        n2 = Notification(company_id=cid, category="SYSTEM", severity="INFO", title="Phase8 Test N2", message="Check bulk", is_read=True)
         db.add_all([n1, n2])
         db.commit()
         n1_id, n2_id = n1.id, n2.id

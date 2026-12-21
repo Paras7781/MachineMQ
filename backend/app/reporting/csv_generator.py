@@ -62,8 +62,11 @@ def _write_csv_atomic(output_path: Path, rows: List[List[Any]]) -> Path:
     return output_path
 
 
-def get_configured_csv_profile(db: Session) -> str:
-    setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "csv_export_profile"))
+def get_configured_csv_profile(db: Session, company_id: Optional[int] = None) -> str:
+    stmt = select(ApplicationSetting).where(ApplicationSetting.key == "csv_export_profile")
+    if company_id is not None:
+        stmt = stmt.where(ApplicationSetting.company_id == company_id)
+    setting = db.scalar(stmt)
     if setting and setting.value.strip().upper() in ("FLATTENED", "MULTI_ROW"):
         return setting.value.strip().upper()
     return "FLATTENED"
@@ -76,45 +79,50 @@ def generate_monthly_planning_csv(
     planning_month: int,
     output_path: Path,
     profile: Optional[str] = None,
+    company_id: Optional[int] = None,
 ) -> Path:
     """Generate Monthly Planning CSV matching original logical column order.
     Supports 'FLATTENED' (default) and 'MULTI_ROW' (original multi-row header & top summary structure).
     All calculated values are exported as evaluated values, never formulas.
     """
     settings = get_settings()
-    eff_profile = (profile or get_configured_csv_profile(db)).upper()
+    eff_profile = (profile or get_configured_csv_profile(db, company_id)).upper()
     num_days = calendar.monthrange(planning_year, planning_month)[1]
 
-    machines = (
-        db.scalars(
-            select(Machine)
-            .options(joinedload(Machine.category))
-            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
-            .order_by(Machine.sort_order, Machine.machine_code)
-        )
-        .unique()
-        .all()
+    m_stmt = (
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .order_by(Machine.sort_order, Machine.machine_code)
     )
+    if company_id is not None:
+        m_stmt = m_stmt.where(Machine.company_id == company_id)
+    machines = db.scalars(m_stmt).unique().all()
 
-    jobs = (
-        db.scalars(
-            select(ToolJob)
-            .options(joinedload(ToolJob.assigned_machine))
-            .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
-            .order_by(ToolJob.is_urgent.desc(), ToolJob.id)
-        )
-        .unique()
-        .all()
+    j_stmt = (
+        select(ToolJob)
+        .options(joinedload(ToolJob.assigned_machine))
+        .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
+        .order_by(ToolJob.is_urgent.desc(), ToolJob.id)
     )
+    if company_id is not None:
+        j_stmt = j_stmt.where(ToolJob.company_id == company_id)
+    jobs = db.scalars(j_stmt).unique().all()
 
     start_date = date(planning_year, planning_month, 1)
     end_date = date(planning_year, planning_month, num_days)
-    allocations = db.scalars(
-        select(DailyMachineAllocation).where(
-            DailyMachineAllocation.allocation_date >= start_date,
-            DailyMachineAllocation.allocation_date <= end_date,
-        )
-    ).all()
+    m_ids = [m.id for m in machines]
+    allocations = (
+        db.scalars(
+            select(DailyMachineAllocation).where(
+                DailyMachineAllocation.machine_id.in_(m_ids),
+                DailyMachineAllocation.allocation_date >= start_date,
+                DailyMachineAllocation.allocation_date <= end_date,
+            )
+        ).all()
+        if m_ids
+        else []
+    )
     alloc_map = {(a.job_id, a.machine_id, a.allocation_date): a.planned_minutes for a in allocations}
 
     cap_ctx = build_capacity_context(db, machines[0].company_id, start_date, end_date, settings.COMPANY_TIMEZONE) if machines else None
@@ -252,19 +260,18 @@ def generate_monthly_planning_csv(
 
 
 def generate_utilization_csv(
-    db: Session, *, planning_year: int, planning_month: int, output_path: Path
+    db: Session, *, planning_year: int, planning_month: int, output_path: Path, company_id: Optional[int] = None
 ) -> Path:
     settings = get_settings()
-    machines = (
-        db.scalars(
-            select(Machine)
-            .options(joinedload(Machine.category))
-            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
-            .order_by(Machine.sort_order, Machine.machine_code)
-        )
-        .unique()
-        .all()
+    m_stmt = (
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .order_by(Machine.sort_order, Machine.machine_code)
     )
+    if company_id is not None:
+        m_stmt = m_stmt.where(Machine.company_id == company_id)
+    machines = db.scalars(m_stmt).unique().all()
 
     headers = [
         "Machine",
@@ -331,32 +338,33 @@ def generate_utilization_csv(
 
 
 def generate_normalized_allocations_csv(
-    db: Session, *, planning_year: int, planning_month: int, output_path: Path
+    db: Session, *, planning_year: int, planning_month: int, output_path: Path, company_id: Optional[int] = None
 ) -> Path:
     num_days = calendar.monthrange(planning_year, planning_month)[1]
     start_date = date(planning_year, planning_month, 1)
     end_date = date(planning_year, planning_month, num_days)
 
-    allocations = (
-        db.scalars(
-            select(DailyMachineAllocation)
-            .options(joinedload(DailyMachineAllocation.machine), joinedload(DailyMachineAllocation.job))
-            .where(
-                DailyMachineAllocation.allocation_date >= start_date,
-                DailyMachineAllocation.allocation_date <= end_date,
-            )
-            .order_by(DailyMachineAllocation.allocation_date, DailyMachineAllocation.machine_id)
+    a_stmt = (
+        select(DailyMachineAllocation)
+        .options(joinedload(DailyMachineAllocation.machine), joinedload(DailyMachineAllocation.job))
+        .where(
+            DailyMachineAllocation.allocation_date >= start_date,
+            DailyMachineAllocation.allocation_date <= end_date,
         )
-        .unique()
-        .all()
+        .order_by(DailyMachineAllocation.allocation_date, DailyMachineAllocation.machine_id)
     )
+    p_stmt = select(JobProgressEntry).where(
+        JobProgressEntry.work_date >= start_date,
+        JobProgressEntry.work_date <= end_date,
+    )
+    if company_id is not None:
+        c_mids = list(db.scalars(select(Machine.id).where(Machine.company_id == company_id)).all())
+        c_jids = list(db.scalars(select(ToolJob.id).where(ToolJob.company_id == company_id)).all())
+        a_stmt = a_stmt.where(DailyMachineAllocation.machine_id.in_(c_mids) if c_mids else DailyMachineAllocation.id == -1)
+        p_stmt = p_stmt.where(JobProgressEntry.job_id.in_(c_jids) if c_jids else JobProgressEntry.id == -1)
+    allocations = db.scalars(a_stmt).unique().all()
 
-    progress_rows = db.scalars(
-        select(JobProgressEntry).where(
-            JobProgressEntry.work_date >= start_date,
-            JobProgressEntry.work_date <= end_date,
-        )
-    ).all()
+    progress_rows = db.scalars(p_stmt).all()
     actual_map: Dict[tuple[int, int, date], int] = defaultdict(int)
     for p in progress_rows:
         if p.machine_id:

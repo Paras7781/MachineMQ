@@ -19,6 +19,14 @@ class Settings(BaseSettings):
 
     SECRET_KEY: str = "machinaiq-internal-config-no-individual-auth"
     WORKSPACE_PASSCODE: str = ""
+    OWNER_ADMIN_USERNAME: str = ""
+    OWNER_ADMIN_PASSWORD: str = ""
+    OWNER_ADMIN_EMAIL: str = ""
+    OWNER_ADMIN_FULL_NAME: str = "Application Owner"
+    OWNER_CONTACT_INFO: str = "Contact your MachinaIQ provider to renew or activate your license."
+    DEFAULT_CLIENT_USERNAME: str = ""
+    DEFAULT_CLIENT_PASSWORD: str = ""
+    SESSION_TTL_HOURS: int = 24
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"
     WRITE_RATE_LIMIT_MAX_REQUESTS: int = 120
     WRITE_RATE_LIMIT_WINDOW_SECONDS: int = 60

@@ -85,14 +85,26 @@ def get_monthly_planning_matrix(
     m_stmt = (
         select(Machine)
         .options(joinedload(Machine.category))
-        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .where(
+            Machine.company_id == current_user.company_id,
+            Machine.is_active.is_(True),
+            Machine.deleted_at.is_(None),
+        )
         .order_by(Machine.sort_order, Machine.machine_code)
     )
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).unique().all()
 
-    j_stmt = select(ToolJob).options(joinedload(ToolJob.assigned_machine)).where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
+    j_stmt = (
+        select(ToolJob)
+        .options(joinedload(ToolJob.assigned_machine))
+        .where(
+            ToolJob.company_id == current_user.company_id,
+            ToolJob.status != "CANCELLED",
+            ToolJob.deleted_at.is_(None),
+        )
+    )
     if status_filter:
         j_stmt = j_stmt.where(ToolJob.status == status_filter)
     if priority:
@@ -106,12 +118,18 @@ def get_monthly_planning_matrix(
         )
     jobs = db.scalars(j_stmt.order_by(ToolJob.is_urgent.desc(), ToolJob.serial_number, ToolJob.id)).unique().all()
 
-    allocations = db.scalars(
-        select(DailyMachineAllocation).where(
-            DailyMachineAllocation.allocation_date >= dates[0],
-            DailyMachineAllocation.allocation_date <= dates[-1],
-        )
-    ).all()
+    company_machine_ids = [m.id for m in machines]
+    allocations = (
+        db.scalars(
+            select(DailyMachineAllocation).where(
+                DailyMachineAllocation.machine_id.in_(company_machine_ids),
+                DailyMachineAllocation.allocation_date >= dates[0],
+                DailyMachineAllocation.allocation_date <= dates[-1],
+            )
+        ).all()
+        if company_machine_ids
+        else []
+    )
     alloc_lookup: Dict[str, float] = {}
     locked_cells: List[str] = []
     for a in allocations:
@@ -213,6 +231,10 @@ def upsert_allocation_endpoint(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    m_chk = db.scalar(select(Machine).where(Machine.id == payload.machine_id, Machine.company_id == current_user.company_id))
+    j_chk = db.scalar(select(ToolJob).where(ToolJob.id == payload.job_id, ToolJob.company_id == current_user.company_id))
+    if not m_chk or not j_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine or job not found")
     alloc = upsert_daily_allocation(
         db,
         machine_id=payload.machine_id,
@@ -241,6 +263,10 @@ def bulk_allocations(
 ):
     updated = 0
     for item in payload.items:
+        m_chk = db.scalar(select(Machine).where(Machine.id == item.machine_id, Machine.company_id == current_user.company_id))
+        j_chk = db.scalar(select(ToolJob).where(ToolJob.id == item.job_id, ToolJob.company_id == current_user.company_id))
+        if not m_chk or not j_chk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine or job not found")
         upsert_daily_allocation(
             db,
             machine_id=item.machine_id,
@@ -263,7 +289,12 @@ def reorder_machine_queue(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    machine = db.get(Machine, payload.machine_id)
+    machine = db.scalar(
+        select(Machine).where(
+            Machine.id == payload.machine_id,
+            Machine.company_id == current_user.company_id,
+        )
+    )
     if not machine or machine.deleted_at is not None or not machine.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found or inactive")
 
@@ -298,6 +329,7 @@ def reorder_machine_queue(
     )
     emit_realtime_event(
         db,
+        company_id=current_user.company_id,
         event_type="schedule.queue_reordered",
         entity_type="machine",
         entity_id=payload.machine_id,
@@ -330,15 +362,29 @@ def get_gantt_schedule(
     win_start = datetime.combine(start_date, datetime.min.time(), tzinfo=tz)
     win_end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=tz)
 
-    m_stmt = select(Machine).options(joinedload(Machine.category)).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order, Machine.machine_code)
+    m_stmt = (
+        select(Machine)
+        .options(joinedload(Machine.category))
+        .where(
+            Machine.company_id == current_user.company_id,
+            Machine.is_active.is_(True),
+            Machine.deleted_at.is_(None),
+        )
+        .order_by(Machine.sort_order, Machine.machine_code)
+    )
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).unique().all()
+    m_ids = [m.id for m in machines]
 
     seg_stmt = (
         select(JobScheduleSegment)
         .options(joinedload(JobScheduleSegment.job))
-        .where(JobScheduleSegment.end_at >= win_start, JobScheduleSegment.start_at <= win_end)
+        .where(
+            JobScheduleSegment.machine_id.in_(m_ids) if m_ids else JobScheduleSegment.id == -1,
+            JobScheduleSegment.end_at >= win_start,
+            JobScheduleSegment.start_at <= win_end,
+        )
         .order_by(JobScheduleSegment.start_at)
     )
     if machine_id is not None:
@@ -347,15 +393,24 @@ def get_gantt_schedule(
         seg_stmt = seg_stmt.where(JobScheduleSegment.job_id == job_id)
     segments = db.scalars(seg_stmt).unique().all()
 
-    downtime_rows = db.scalars(
-        select(MachineDowntime).where(
-            MachineDowntime.start_at <= win_end,
-            (MachineDowntime.end_at.is_(None)) | (MachineDowntime.end_at >= win_start),
-        )
-    ).all()
+    downtime_rows = (
+        db.scalars(
+            select(MachineDowntime).where(
+                MachineDowntime.machine_id.in_(m_ids),
+                MachineDowntime.start_at <= win_end,
+                (MachineDowntime.end_at.is_(None)) | (MachineDowntime.end_at >= win_start),
+            )
+        ).all()
+        if m_ids
+        else []
+    )
 
     holiday_rows = db.scalars(
-        select(Holiday).where(Holiday.holiday_date >= start_date, Holiday.holiday_date <= end_date)
+        select(Holiday).where(
+            Holiday.company_id == current_user.company_id,
+            Holiday.holiday_date >= start_date,
+            Holiday.holiday_date <= end_date,
+        )
     ).all()
 
     return {
@@ -424,13 +479,21 @@ def reschedule_segment(
     seg = db.get(JobScheduleSegment, payload.segment_id)
     if not seg:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule segment not found")
+    seg_machine = db.get(Machine, seg.machine_id)
+    if not seg_machine or seg_machine.company_id != current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule segment not found")
     if seg.is_actual:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Completed or active execution segments cannot be dragged.")
 
     duration = seg.end_at - seg.start_at
     new_end = payload.new_start_at + duration
     target_machine_id = payload.new_machine_id or seg.machine_id
-    target_machine = db.get(Machine, target_machine_id)
+    target_machine = db.scalar(
+        select(Machine).where(
+            Machine.id == target_machine_id,
+            Machine.company_id == current_user.company_id,
+        )
+    )
     if not target_machine or target_machine.deleted_at is not None or not target_machine.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target machine not found or inactive")
 

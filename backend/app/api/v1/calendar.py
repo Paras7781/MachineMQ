@@ -274,8 +274,15 @@ def list_shifts(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    shifts = db.scalars(select(Shift).order_by(Shift.code)).all()
-    assigns = db.scalars(select(MachineShiftAssignment)).all()
+    shifts = db.scalars(
+        select(Shift).where(Shift.company_id == current_user.company_id).order_by(Shift.code)
+    ).all()
+    s_ids = [s.id for s in shifts]
+    assigns = (
+        db.scalars(select(MachineShiftAssignment).where(MachineShiftAssignment.shift_id.in_(s_ids))).all()
+        if s_ids
+        else []
+    )
     counts: Dict[int, int] = {}
     for a in assigns:
         counts[a.shift_id] = counts.get(a.shift_id, 0) + 1
@@ -343,7 +350,9 @@ def update_shift(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    shift = db.get(Shift, shift_id)
+    shift = db.scalar(
+        select(Shift).where(Shift.id == shift_id, Shift.company_id == current_user.company_id)
+    )
     if not shift:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shift not found")
 
@@ -446,7 +455,9 @@ def get_shift_dependencies(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    shift = db.get(Shift, shift_id)
+    shift = db.scalar(
+        select(Shift).where(Shift.id == shift_id, Shift.company_id == current_user.company_id)
+    )
     if not shift:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shift not found")
 
@@ -489,7 +500,9 @@ def delete_shift(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    shift = db.get(Shift, shift_id)
+    shift = db.scalar(
+        select(Shift).where(Shift.id == shift_id, Shift.company_id == current_user.company_id)
+    )
     if not shift:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shift not found")
 
@@ -597,9 +610,11 @@ def list_machine_shifts(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    m_ids = list(db.scalars(select(Machine.id).where(Machine.company_id == current_user.company_id)).all())
     stmt = (
         select(MachineShiftAssignment)
         .options(joinedload(MachineShiftAssignment.machine), joinedload(MachineShiftAssignment.shift))
+        .where(MachineShiftAssignment.machine_id.in_(m_ids) if m_ids else MachineShiftAssignment.id == -1)
         .order_by(MachineShiftAssignment.machine_id, MachineShiftAssignment.day_of_week, MachineShiftAssignment.id)
     )
     if machine_id is not None:
@@ -632,8 +647,8 @@ def assign_machine_shift(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    machine = db.get(Machine, payload.machine_id)
-    shift = db.get(Shift, payload.shift_id)
+    machine = db.scalar(select(Machine).where(Machine.id == payload.machine_id, Machine.company_id == current_user.company_id))
+    shift = db.scalar(select(Shift).where(Shift.id == payload.shift_id, Shift.company_id == current_user.company_id))
     if not machine:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     if not shift:
@@ -711,6 +726,9 @@ def update_machine_shift(
     row = db.get(MachineShiftAssignment, assignment_id)
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine shift assignment not found")
+    chk_m = db.get(Machine, row.machine_id)
+    if not chk_m or chk_m.company_id != current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine shift assignment not found")
 
     old_machine_id = row.machine_id
     prev = {
@@ -724,8 +742,8 @@ def update_machine_shift(
     new_day = payload.day_of_week if payload.day_of_week is not None else row.day_of_week
     new_working = payload.is_working if payload.is_working is not None else row.is_working
 
-    machine = db.get(Machine, new_mid)
-    shift = db.get(Shift, new_sid)
+    machine = db.scalar(select(Machine).where(Machine.id == new_mid, Machine.company_id == current_user.company_id))
+    shift = db.scalar(select(Shift).where(Shift.id == new_sid, Shift.company_id == current_user.company_id))
     if not machine:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     if not shift:
@@ -794,6 +812,9 @@ def delete_machine_shift(
     row = db.get(MachineShiftAssignment, assignment_id)
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine shift assignment not found")
+    chk_m = db.get(Machine, row.machine_id)
+    if not chk_m or chk_m.company_id != current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine shift assignment not found")
     mid = row.machine_id
     prev = {
         "machine_id": row.machine_id,
@@ -828,7 +849,7 @@ def list_holidays(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Holiday).order_by(Holiday.holiday_date)
+    stmt = select(Holiday).where(Holiday.company_id == current_user.company_id).order_by(Holiday.holiday_date)
     if year:
         stmt = stmt.where(Holiday.holiday_date >= date(year, 1, 1), Holiday.holiday_date <= date(year, 12, 31))
     rows = db.scalars(stmt).all()
@@ -899,7 +920,7 @@ def update_holiday(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    h = db.get(Holiday, holiday_id)
+    h = db.scalar(select(Holiday).where(Holiday.id == holiday_id, Holiday.company_id == current_user.company_id))
     if not h:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holiday not found")
 
@@ -980,7 +1001,7 @@ def delete_holiday(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    h = db.get(Holiday, holiday_id)
+    h = db.scalar(select(Holiday).where(Holiday.id == holiday_id, Holiday.company_id == current_user.company_id))
     if not h:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holiday not found")
     d = h.holiday_date
@@ -1023,8 +1044,17 @@ def list_capacity_exceptions(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    rows = db.scalars(select(CapacityException).order_by(CapacityException.exception_date.desc())).all()
-    machines = {m.id: m for m in db.scalars(select(Machine)).all()}
+    machines = {m.id: m for m in db.scalars(select(Machine).where(Machine.company_id == current_user.company_id)).all()}
+    m_ids = list(machines.keys())
+    rows = (
+        db.scalars(
+            select(CapacityException)
+            .where(CapacityException.machine_id.in_(m_ids))
+            .order_by(CapacityException.exception_date.desc())
+        ).all()
+        if m_ids
+        else []
+    )
     return [
         {
             "id": e.id,
@@ -1048,7 +1078,7 @@ def create_capacity_exception(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    m = db.get(Machine, payload.machine_id)
+    m = db.scalar(select(Machine).where(Machine.id == payload.machine_id, Machine.company_id == current_user.company_id))
     if not m:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     exc = CapacityException(
@@ -1098,6 +1128,9 @@ def update_capacity_exception(
 ):
     exc = db.get(CapacityException, exception_id)
     if not exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Capacity exception not found")
+    chk_m = db.get(Machine, exc.machine_id)
+    if not chk_m or chk_m.company_id != current_user.company_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Capacity exception not found")
     old_mid = exc.machine_id
     old_date = exc.exception_date
@@ -1167,6 +1200,9 @@ def delete_capacity_exception(
     exc = db.get(CapacityException, exception_id)
     if not exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Capacity exception not found")
+    chk_m = db.get(Machine, exc.machine_id)
+    if not chk_m or chk_m.company_id != current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Capacity exception not found")
     mid = exc.machine_id
     d = exc.exception_date
     prev = {
@@ -1203,8 +1239,18 @@ def list_downtime(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    rows = db.scalars(select(MachineDowntime).order_by(MachineDowntime.start_at.desc()).limit(100)).all()
-    machines = {m.id: m for m in db.scalars(select(Machine)).all()}
+    machines = {m.id: m for m in db.scalars(select(Machine).where(Machine.company_id == current_user.company_id)).all()}
+    m_ids = list(machines.keys())
+    rows = (
+        db.scalars(
+            select(MachineDowntime)
+            .where(MachineDowntime.machine_id.in_(m_ids))
+            .order_by(MachineDowntime.start_at.desc())
+            .limit(100)
+        ).all()
+        if m_ids
+        else []
+    )
     return [
         {
             "id": d.id,
@@ -1228,7 +1274,7 @@ def schedule_machine_downtime(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    m = db.get(Machine, payload.machine_id)
+    m = db.scalar(select(Machine).where(Machine.id == payload.machine_id, Machine.company_id == current_user.company_id))
     if not m:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
@@ -1293,6 +1339,9 @@ def update_machine_downtime(
 ):
     dt = db.get(MachineDowntime, downtime_id)
     if not dt:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Downtime record not found")
+    chk_m = db.get(Machine, dt.machine_id)
+    if not chk_m or chk_m.company_id != current_user.company_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Downtime record not found")
     tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
     old_mid = dt.machine_id
@@ -1387,6 +1436,9 @@ def delete_machine_downtime(
     dt = db.get(MachineDowntime, downtime_id)
     if not dt:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Downtime record not found")
+    chk_m = db.get(Machine, dt.machine_id)
+    if not chk_m or chk_m.company_id != current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Downtime record not found")
     tz = ZoneInfo(get_settings().COMPANY_TIMEZONE)
     mid = dt.machine_id
     st_date = (dt.start_at if dt.start_at.tzinfo else dt.start_at.replace(tzinfo=timezone.utc)).astimezone(tz).date()
@@ -1435,6 +1487,12 @@ def resolve_machine_downtime(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    dt_chk = db.get(MachineDowntime, downtime_id)
+    if not dt_chk:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Downtime record not found")
+    m_chk = db.get(Machine, dt_chk.machine_id)
+    if not m_chk or m_chk.company_id != current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Downtime record not found")
     dt = resolve_downtime(db, downtime_id=downtime_id, actor=current_user)
     return {"id": dt.id, "is_resolved": dt.is_resolved}
 
@@ -1447,7 +1505,13 @@ def capacity_preview(
     db: Session = Depends(get_db),
 ):
     tz_name = get_settings().COMPANY_TIMEZONE
-    machines = db.scalars(select(Machine).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order)).all()
+    machines = db.scalars(
+        select(Machine).where(
+            Machine.company_id == current_user.company_id,
+            Machine.is_active.is_(True),
+            Machine.deleted_at.is_(None),
+        ).order_by(Machine.sort_order)
+    ).all()
     days = (end_date - start_date).days + 1
     if days > 62:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Preview range limited to 62 days")

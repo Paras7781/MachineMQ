@@ -1,3 +1,4 @@
+from tests.conftest import auth_headers
 import csv
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -30,6 +31,7 @@ def test_machine_queue_exclusivity_reassign_complete_and_urgent_order(client):
     - URGENT jobs appear ahead of PAUSED normal jobs on M1.
     - Completing or cancelling a job removes all queue entries across machines.
     """
+    auth_headers(client)
     m1 = _get_machine(client, "M1")
     m2 = _get_machine(client, "M2")
 
@@ -114,6 +116,7 @@ def test_urgent_lifecycle_blocks_premature_resume_and_allows_post_urgent_resume(
     - Once urgent job finishes, normal job resumes cleanly with 30h done / 70h rem preserved.
     - Attempting to start the already-running job on another machine simultaneously returns 409/400.
     """
+    auth_headers(client)
     m1 = _get_machine(client, "M1")
     m2 = _get_machine(client, "M2")
 
@@ -205,6 +208,7 @@ def test_dec17_to_dec22_urgent_plus_normal_exact_distribution(client, monkeypatc
       Dec 22 (Tue): Normal 2.5h
     Totals: Urgent = 20.5h, Normal = 70.0h, Combined = 90.5h.
     """
+    auth_headers(client)
     monkeypatch.setattr(sched_engine, "_local_today", lambda tz="Asia/Kolkata": date(2026, 12, 17))
     m1 = _get_machine(client, "M1")
 
@@ -278,6 +282,7 @@ def test_overrun_unplanned_execution_estimate_revision_and_dashboard_kpis(client
     - Dashboard summary KPIs compute per-job remaining cleanly (100/30 + 50/66 + 20/0 => 170 / 96 / 90).
     - Estimate revision adds remaining work while preserving 66h completed.
     """
+    auth_headers(client)
     m1 = _get_machine(client, "M1")
     m2 = _get_machine(client, "M2")
 
@@ -349,6 +354,7 @@ def test_historical_multiday_range_midnight_split_and_reattribute(client):
     Verify multi-day historical actual hour attribution (no more forced 66h on one single date),
     per-entry reattribution, and automatic overnight session splitting across midnight.
     """
+    auth_headers(client)
     m1 = _get_machine(client, "M1")
     j = client.post(
         "/api/v1/jobs",
@@ -419,6 +425,7 @@ def test_reports_export_reflects_overrun_remaining_and_concurrent_start_safe(cli
     Verify generated XLSX & CSV reports match updated remaining/completed/overrun values
     and concurrent start requests on the same machine only let one job run.
     """
+    auth_headers(client)
     m1 = _get_machine(client, "M1")
     j1 = client.post(
         "/api/v1/jobs",

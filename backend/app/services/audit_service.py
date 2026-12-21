@@ -34,8 +34,16 @@ def record_audit(
     updated_values: Optional[Dict[str, Any]] = None,
     reason: Optional[str] = None,
     approved_by_username: Optional[str] = None,
+    company_id: Optional[int] = None,
 ) -> AuditLog:
+    resolved_cid = company_id
+    if resolved_cid is None and actor_user_id is not None:
+        from app.models.auth import User
+        row = db.get(User, actor_user_id)
+        if row is not None and not row.is_super_admin:
+            resolved_cid = row.company_id
     entry = AuditLog(
+        company_id=resolved_cid,
         actor_user_id=actor_user_id,
         actor_username=actor_username,
         action=action,
