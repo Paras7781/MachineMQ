@@ -6,7 +6,7 @@ MachinaIQ uses a **modular monolithic architecture** designed for reliable on-pr
 ```mermaid
 flowchart TB
     Browser["Shop-Floor / Planner / Management Browsers (LAN)"] --> Nginx["Nginx Reverse Proxy (HTTP/HTTPS)"]
-    Nginx --> Frontend["React + TypeScript SPA (Static Bundle)"]
+    Nginx --> Frontend["HTML5 + CSS3 + JavaScript (ES6+) + React.js SPA (Static Bundle)"]
     Nginx --> Backend["FastAPI Modular Monolith (/api/v1 + SSE)"]
     Backend --> DB["PostgreSQL 16 (Single Source of Truth)"]
     Worker["Dedicated Report & Backup Worker"] --> DB

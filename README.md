@@ -1,6 +1,6 @@
 # MachinaIQ — Machine Shop Capacity Planning & Production Scheduling System
 
-MachinaIQ is a centralized, web-based **Machine Capacity Calculation and Production Planning System** for mechanical manufacturing companies. Built with React, TypeScript, Vite, FastAPI, SQLAlchemy, Alembic, and PostgreSQL, it replaces manual Excel capacity spreadsheets with real-time shared planning and automated Excel/CSV report generation.
+MachinaIQ is a centralized, web-based **Machine Capacity Calculation and Production Planning System** for mechanical manufacturing companies. Built with HTML5, CSS3, JavaScript (ES6+), React.js, Vite, FastAPI, SQLAlchemy, Alembic, and PostgreSQL, it replaces manual Excel capacity spreadsheets with real-time shared planning and automated Excel/CSV report generation.
 
 ## Core Capabilities
 
