@@ -65,10 +65,17 @@ export function OperatorWorkspacePage({ planningYear, planningMonth, }) {
                 });
             }
             if (action.kind === "pause" && activeCard.current_job) {
+                const cleanedReason = pauseReason.trim();
+                if (cleanedReason.length < 2) {
+                    throw new Error("Please enter a pause reason (at least 2 characters) before pausing the job.");
+                }
+                if (!safeStop) {
+                    throw new Error("Please confirm the machining operation has reached a safe stopping point.");
+                }
                 return apiFetch(`/jobs/${activeCard.current_job.id}/pause`, {
                     method: "POST",
                     body: JSON.stringify({
-                        pause_reason: pauseReason,
+                        pause_reason: cleanedReason,
                         safe_stop_confirmed: safeStop,
                         hours_completed_delta: Number(hoursVal) || 0,
                         work_date: workDateMode === "single" && workDate ? workDate : undefined,

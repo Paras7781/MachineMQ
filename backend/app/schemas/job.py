@@ -147,12 +147,20 @@ class JobReviseEstimateRequest(BaseModel):
 
 
 class JobPauseRequest(BaseModel):
-    pause_reason: str = Field(..., min_length=2)
+    pause_reason: str = Field(...)
     safe_stop_confirmed: bool
     hours_completed_delta: float = Field(0.0, ge=0)
     work_date: Optional[date] = None
     work_date_start: Optional[date] = None
     work_date_end: Optional[date] = None
+
+    @field_validator("pause_reason")
+    @classmethod
+    def validate_pause_reason(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if len(cleaned) < 2:
+            raise ValueError("Please enter a pause reason (at least 2 characters).")
+        return cleaned
 
 
 class JobResumeRequest(BaseModel):
