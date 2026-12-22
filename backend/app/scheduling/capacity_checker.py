@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import get_settings
 from app.models.machine import Machine, MachineCategory
 from app.scheduling.calculations import (
+    build_capacity_context,
     compute_utilization_pct,
     get_machine_day_summary,
     hours_to_minutes,
@@ -93,6 +94,12 @@ def evaluate_new_job_capacity(
     ]
 
     horizon_end = max(delivery_deadline, earliest_start_date) + timedelta(days=60)
+    # Preload shifts/holidays/downtime/allocations once to avoid N*days query amplification
+    cap_ctx = None
+    if compatible:
+        ctx_company_id = company_id if company_id is not None else compatible[0].company_id
+        if all(m.company_id == ctx_company_id for m in compatible):
+            cap_ctx = build_capacity_context(db, ctx_company_id, earliest_start_date, horizon_end, tz_name)
     candidates: List[Dict[str, Any]] = []
 
     for m in compatible:
@@ -111,7 +118,7 @@ def evaluate_new_job_capacity(
         proposed_allocations: List[Dict[str, Any]] = []
 
         while cursor <= horizon_end:
-            day_res = get_machine_day_summary(db, m, cursor, tz_name)
+            day_res = get_machine_day_summary(db, m, cursor, tz_name, ctx=cap_ctx)
             free_mins = max(0, day_res.available_minutes - day_res.planned_minutes)
 
             if cursor <= delivery_deadline:

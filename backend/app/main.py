@@ -149,6 +149,10 @@ async def correlation_middleware(request: Request, call_next):
     response.headers["X-Correlation-ID"] = cid
     if request.url.path.startswith("/api/v1/"):
         response.headers["Cache-Control"] = "no-store"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     return response
 
 

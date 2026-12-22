@@ -148,7 +148,9 @@ def build_capacity_context(
             DailyMachineAllocation.allocation_date,
             func.coalesce(func.sum(DailyMachineAllocation.planned_minutes), 0),
         )
+        .join(Machine, Machine.id == DailyMachineAllocation.machine_id)
         .where(
+            Machine.company_id == company_id,
             DailyMachineAllocation.allocation_date >= start_date,
             DailyMachineAllocation.allocation_date <= end_date,
         )
@@ -162,7 +164,9 @@ def build_capacity_context(
             JobProgressEntry.work_date,
             func.coalesce(func.sum(JobProgressEntry.minutes_delta), 0),
         )
+        .join(Machine, Machine.id == JobProgressEntry.machine_id)
         .where(
+            Machine.company_id == company_id,
             JobProgressEntry.machine_id.is_not(None),
             JobProgressEntry.work_date >= start_date,
             JobProgressEntry.work_date <= end_date,
