@@ -44,6 +44,7 @@ def _matches_specifications(
 def evaluate_new_job_capacity(
     db: Session,
     *,
+    company_id: Optional[int] = None,
     job_order: Optional[str] = None,
     tool_name: Optional[str] = None,
     required_hours: float,
@@ -64,23 +65,25 @@ def evaluate_new_job_capacity(
 
     category_name: Optional[str] = None
     if category_id is not None:
-        cat = db.scalar(select(MachineCategory).where(MachineCategory.id == category_id, MachineCategory.deleted_at.is_(None)))
+        cat_stmt = select(MachineCategory).where(MachineCategory.id == category_id, MachineCategory.deleted_at.is_(None))
+        if company_id is not None:
+            cat_stmt = cat_stmt.where(MachineCategory.company_id == company_id)
+        cat = db.scalar(cat_stmt)
         category_name = cat.name if cat else None
 
     effective_machine_ids = list(compatible_machine_ids or [])
     if selected_machine_id is not None:
         effective_machine_ids = [selected_machine_id]
 
-    machines = (
-        db.scalars(
-            select(Machine)
-            .options(joinedload(Machine.category), joinedload(Machine.capabilities))
-            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
-            .order_by(Machine.sort_order, Machine.machine_code)
-        )
-        .unique()
-        .all()
+    m_stmt = (
+        select(Machine)
+        .options(joinedload(Machine.category), joinedload(Machine.capabilities))
+        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .order_by(Machine.sort_order, Machine.machine_code)
     )
+    if company_id is not None:
+        m_stmt = m_stmt.where(Machine.company_id == company_id)
+    machines = db.scalars(m_stmt).unique().all()
     machines = [m for m in machines if not (m.category and m.category.deleted_at is not None)]
 
     compatible = [

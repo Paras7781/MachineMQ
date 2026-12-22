@@ -30,17 +30,25 @@ def test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasi
     m1 = next(m for m in machines if m["machine_code"] == "M1")  # 22h/day Finish
     m2 = next(m for m in machines if m["machine_code"] == "M2")  # 22h/day Finish
 
-    # Give M1 a 4h planned maintenance in IST on 2026-12-22 + 85h allocated across 2026-12-21..26 -> late finish
+    # Deterministic future Mon..Sun window (Mon..Sat = 6 working days * 22h = 132h, Sun = off)
+    today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    days_to_mon = (7 - today_ist.weekday()) % 7 or 7
+    d0 = today_ist + timedelta(days=days_to_mon)  # Monday
+    d1 = d0 + timedelta(days=1)  # Tuesday (4h maintenance)
+    d2 = d0 + timedelta(days=2)
+    d3 = d0 + timedelta(days=3)
+    d4 = d0 + timedelta(days=4)
+    d6 = d0 + timedelta(days=6)  # Sunday (deadline)
+
+    # Give M1 a 4h planned maintenance in IST on d1 + 85h allocated across d0..d4 -> late finish
     tz = ZoneInfo("Asia/Kolkata")
     with get_session_factory()() as db:
         db.add(
             MachineDowntime(
                 machine_id=m1["id"],
                 downtime_type="PLANNED_MAINTENANCE",
-                start_at=datetime.combine(date(2026, 12, 22), dtime(10, 0), tzinfo=tz).astimezone(timezone.utc),
-                end_at=datetime.combine(date(2026, 12, 22), dtime(14, 0), tzinfo=timezone.utc)
-                if False
-                else datetime.combine(date(2026, 12, 22), dtime(14, 0), tzinfo=tz).astimezone(timezone.utc),
+                start_at=datetime.combine(d1, dtime(10, 0), tzinfo=tz).astimezone(timezone.utc),
+                end_at=datetime.combine(d1, dtime(14, 0), tzinfo=tz).astimezone(timezone.utc),
                 duration_minutes=240,
                 reason="4h Spindle Maintenance",
                 is_resolved=False,
@@ -48,34 +56,34 @@ def test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasi
         )
         db.commit()
 
-    # Load M1 with 85h across Dec 21..24 and saturate M2 with 120h across Dec 21..26 so only M1 is "best available late"
+    # Load M1 with 85h across d0..d4 and saturate M2 with 110h across d0..d4 so only M1 is "best available late"
     j_load_1 = client.post(
         "/api/v1/jobs",
         headers=h,
-        json={"job_number": "LOAD-M1", "serial_number": "L1", "tool_name": "Load 1", "required_hours": 85.0, "assigned_machine_id": m1["id"]},
+        json={"job_number": "LOAD-M1", "serial_number": "L1", "tool_name": "Load 1", "required_hours": 85.0, "assigned_machine_id": m1["id"], "auto_schedule": False},
     ).json()
-    for d_str, hrs in [("2026-12-21", 22.0), ("2026-12-22", 18.0), ("2026-12-23", 22.0), ("2026-12-24", 22.0), ("2026-12-25", 1.0)]:
+    for d_val, hrs in [(d0, 22.0), (d1, 18.0), (d2, 22.0), (d3, 22.0), (d4, 1.0)]:
         r = client.put(
             "/api/v1/planning/allocations",
             headers=h,
-            json={"machine_id": m1["id"], "job_id": j_load_1["id"], "allocation_date": d_str, "planned_hours": hrs, "is_locked": True},
+            json={"machine_id": m1["id"], "job_id": j_load_1["id"], "allocation_date": d_val.isoformat(), "planned_hours": hrs, "is_locked": True},
         )
         assert r.status_code == 200, r.text
 
     j_load_2 = client.post(
         "/api/v1/jobs",
         headers=h,
-        json={"job_number": "LOAD-M2", "serial_number": "L2", "tool_name": "Load 2", "required_hours": 110.0, "assigned_machine_id": m2["id"]},
+        json={"job_number": "LOAD-M2", "serial_number": "L2", "tool_name": "Load 2", "required_hours": 110.0, "assigned_machine_id": m2["id"], "auto_schedule": False},
     ).json()
-    for d_str, hrs in [("2026-12-21", 22.0), ("2026-12-22", 22.0), ("2026-12-23", 22.0), ("2026-12-24", 22.0), ("2026-12-25", 22.0)]:
+    for d_val, hrs in [(d0, 22.0), (d1, 22.0), (d2, 22.0), (d3, 22.0), (d4, 22.0)]:
         r = client.put(
             "/api/v1/planning/allocations",
             headers=h,
-            json={"machine_id": m2["id"], "job_id": j_load_2["id"], "allocation_date": d_str, "planned_hours": hrs, "is_locked": True},
+            json={"machine_id": m2["id"], "job_id": j_load_2["id"], "allocation_date": d_val.isoformat(), "planned_hours": hrs, "is_locked": True},
         )
         assert r.status_code == 200, r.text
 
-    # Evaluate JO-TEST-001 against Finish category -> neither can meet 2026-12-27 (Dec 27 is Sunday!)
+    # Evaluate JO-TEST-001 against Finish category -> neither can meet Sunday d6
     ev = client.post(
         "/api/v1/capacity/checker/evaluate",
         headers=h,
@@ -84,8 +92,8 @@ def test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasi
             "required_hours": 100.0,
             "setup_hours": 0.5,
             "category_id": m1["category_id"],
-            "earliest_start_date": "2026-12-21",
-            "delivery_deadline": "2026-12-27",
+            "earliest_start_date": d0.isoformat(),
+            "delivery_deadline": d6.isoformat(),
         },
     ).json()
     assert ev["can_accept_within_deadline"] is False
@@ -115,7 +123,7 @@ def test_capacity_checker_late_best_available_atomic_rollback_and_hardford_feasi
             "required_hours": 100.0,
             "setup_hours": 0.5,
             "machine_id": m1["id"],
-            "delivery_deadline": "2026-12-27",
+            "delivery_deadline": d6.isoformat(),
             "confirm_late_delivery": False,
             "allocations": [{"allocation_date": a["date"], "hours": a["hours"]} for a in m1_cand["proposed_allocations"]],
         },

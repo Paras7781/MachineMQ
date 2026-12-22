@@ -98,11 +98,14 @@ def test_shift_validation_ampm_overnight_auto_net_hours_and_overlaps(client):
 def test_shift_edit_delete_reassignment_recalculates_capacity_planning_reports_and_preserves_history(client):
     auth_headers(client)
     today = _today()
-    mon = _next_monday(today)
+    # Pick the next working day (Mon..Sat) after today so 100h remaining at 22h/day always covers it regardless of weekday
+    mon = today + timedelta(days=1)
+    if mon.weekday() == 6:  # Sunday is non-working
+        mon += timedelta(days=1)
     yesterday = today - timedelta(days=1)
     m1 = _get_machine(client, "M1")  # default 22h/d
 
-    # Create job with 20h historical actual progress (< today) + 100h remaining so it spans past Mon
+    # Create job with 20h historical actual progress (< today) + 100h remaining so it spans past target working day
     job = client.post(
         "/api/v1/jobs",
         json={"job_number": "SHF-J1", "serial_number": "1", "tool_name": "Shift Plan Tool", "required_hours": 120.0, "setup_hours": 0.0, "assigned_machine_id": m1["id"]},
@@ -118,8 +121,8 @@ def test_shift_edit_delete_reassignment_recalculates_capacity_planning_reports_a
     s2 = client.post("/api/v1/calendar/shifts", json={"code": "S8", "name": "Eight Hour Shift", "start_time": "08:00", "end_time": "16:30", "is_overnight": False, "break_minutes": 30}).json()
     assert s1["net_capacity_hours"] == 10.0
 
-    # Assign S10 to M1 for Monday (mon.weekday() == 0)
-    assign_res = client.post("/api/v1/calendar/machine-shifts", json={"machine_id": m1["id"], "shift_id": s1["id"], "day_of_week": 0, "is_working": True})
+    # Assign S10 to M1 for target working day's weekday
+    assign_res = client.post("/api/v1/calendar/machine-shifts", json={"machine_id": m1["id"], "shift_id": s1["id"], "day_of_week": mon.weekday(), "is_working": True})
     assert assign_res.status_code == 200
 
     # Verify M1 capacity on `mon` became 10.0h and job future allocation on `mon` capped at 10.0h

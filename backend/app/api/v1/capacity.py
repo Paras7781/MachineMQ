@@ -18,7 +18,7 @@ from app.models.job import (
     MachineJobQueue,
     ToolJob,
 )
-from app.models.machine import Machine
+from app.models.machine import Machine, MachineCategory
 from app.scheduling.calculations import (
     build_capacity_context,
     compute_balance_minutes,
@@ -146,7 +146,11 @@ def get_capacity_dashboard(
         db.scalars(
             select(Machine)
             .options(joinedload(Machine.category), joinedload(Machine.capabilities))
-            .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+            .where(
+                Machine.company_id == current_user.company_id,
+                Machine.is_active.is_(True),
+                Machine.deleted_at.is_(None),
+            )
             .order_by(Machine.sort_order, Machine.machine_code)
         )
         .unique()
@@ -157,7 +161,11 @@ def get_capacity_dashboard(
         db.scalars(
             select(ToolJob)
             .options(joinedload(ToolJob.assigned_machine))
-            .where(ToolJob.status != "CANCELLED", ToolJob.deleted_at.is_(None))
+            .where(
+                ToolJob.company_id == current_user.company_id,
+                ToolJob.status != "CANCELLED",
+                ToolJob.deleted_at.is_(None),
+            )
         )
         .unique()
         .all()
@@ -204,19 +212,28 @@ def get_capacity_dashboard(
     planned_util = compute_utilization_pct(alloc_m, net_m)
     actual_util = compute_utilization_pct(prod_m, net_m)
 
-    # Upcoming queued job per machine
+    # Upcoming queued job per machine (strictly scoped to current company)
+    company_machine_ids = [m.id for m in machines]
     q_rows = (
         db.scalars(
             select(MachineJobQueue)
             .options(joinedload(MachineJobQueue.job))
+            .where(MachineJobQueue.machine_id.in_(company_machine_ids))
             .order_by(MachineJobQueue.queue_position)
         )
         .unique()
         .all()
+        if company_machine_ids
+        else []
     )
     next_job_by_machine: dict[int, ToolJob] = {}
     for q in q_rows:
-        if q.machine_id not in next_job_by_machine and q.job and q.job.status not in ("COMPLETED", "CANCELLED"):
+        if (
+            q.machine_id not in next_job_by_machine
+            and q.job
+            and q.job.company_id == current_user.company_id
+            and q.job.status not in ("COMPLETED", "CANCELLED")
+        ):
             next_job_by_machine[q.machine_id] = q.job
 
     machine_rows = []
@@ -353,7 +370,11 @@ def get_machine_wise_capacity(
     m_stmt = (
         select(Machine)
         .options(joinedload(Machine.category))
-        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .where(
+            Machine.company_id == current_user.company_id,
+            Machine.is_active.is_(True),
+            Machine.deleted_at.is_(None),
+        )
         .order_by(Machine.sort_order, Machine.machine_code)
     )
     if machine_id is not None:
@@ -384,7 +405,7 @@ def get_machine_wise_capacity(
                 "remaining_hours": minutes_to_hours(q.job.remaining_minutes),
             }
             for q in q_rows
-            if q.job and q.job.status not in ("COMPLETED", "CANCELLED")
+            if q.job and q.job.company_id == current_user.company_id and q.job.status not in ("COMPLETED", "CANCELLED")
         ]
         out.append(
             {
@@ -425,8 +446,42 @@ def evaluate_capacity_for_new_job(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Delivery deadline cannot be earlier than earliest start date.",
         )
+    if payload.category_id is not None:
+        cat_chk = db.scalar(
+            select(MachineCategory.id).where(
+                MachineCategory.id == payload.category_id,
+                MachineCategory.company_id == current_user.company_id,
+                MachineCategory.deleted_at.is_(None),
+            )
+        )
+        if not cat_chk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
+    if payload.selected_machine_id is not None:
+        m_chk = db.scalar(
+            select(Machine.id).where(
+                Machine.id == payload.selected_machine_id,
+                Machine.company_id == current_user.company_id,
+                Machine.deleted_at.is_(None),
+            )
+        )
+        if not m_chk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected machine not found")
+    if payload.compatible_machine_ids:
+        found_ids = set(
+            db.scalars(
+                select(Machine.id).where(
+                    Machine.id.in_(payload.compatible_machine_ids),
+                    Machine.company_id == current_user.company_id,
+                    Machine.deleted_at.is_(None),
+                )
+            ).all()
+        )
+        if len(found_ids) != len(set(payload.compatible_machine_ids)):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="One or more compatible machines not found")
+
     return evaluate_new_job_capacity(
         db,
+        company_id=current_user.company_id,
         job_order=payload.job_order,
         tool_name=payload.tool_name,
         required_hours=payload.required_hours,
@@ -451,6 +506,7 @@ def accept_and_schedule_checked_job(
         apply_row_lock(
             select(Machine).where(
                 Machine.id == payload.machine_id,
+                Machine.company_id == current_user.company_id,
                 Machine.deleted_at.is_(None),
             ),
             db,
@@ -458,6 +514,19 @@ def accept_and_schedule_checked_job(
     )
     if not machine or not machine.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected machine not found or inactive")
+
+    if payload.compatible_machine_ids:
+        valid_compat = set(
+            db.scalars(
+                select(Machine.id).where(
+                    Machine.id.in_(payload.compatible_machine_ids),
+                    Machine.company_id == current_user.company_id,
+                    Machine.deleted_at.is_(None),
+                )
+            ).all()
+        )
+        if len(valid_compat) != len(set(payload.compatible_machine_ids)):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="One or more compatible machines not found")
 
     tz_name = get_settings().COMPANY_TIMEZONE
     tz = ZoneInfo(tz_name)

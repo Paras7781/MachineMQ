@@ -2415,6 +2415,7 @@ def reconcile_overdue_schedules(
     db: Session,
     *,
     actor: Optional[WorkspaceActor] = None,
+    company_id: Optional[int] = None,
     machine_id: Optional[int] = None,
     now_local: Optional[datetime] = None,
     account_elapsed_today: bool = False,
@@ -2425,12 +2426,15 @@ def reconcile_overdue_schedules(
     Idempotently detect & carry forward unfinished work from past dates (< today) or under-planned schedules,
     recovering missed rollovers after midnight or Render sleep/restart while preserving historical records.
     """
+    eff_company_id = company_id if company_id is not None else (actor.company_id if actor is not None else None)
     tz_name = get_settings().COMPANY_TIMEZONE
     tz = ZoneInfo(tz_name)
     cur_local = (now_local.astimezone(tz) if now_local and now_local.tzinfo else (now_local.replace(tzinfo=tz) if now_local else datetime.now(tz)))
     today = cur_local.date()
 
     m_stmt = select(Machine).where(Machine.is_active.is_(True), Machine.deleted_at.is_(None)).order_by(Machine.sort_order)
+    if eff_company_id is not None:
+        m_stmt = m_stmt.where(Machine.company_id == eff_company_id)
     if machine_id is not None:
         m_stmt = m_stmt.where(Machine.id == machine_id)
     machines = db.scalars(m_stmt).all()
@@ -2495,18 +2499,38 @@ def reconcile_overdue_schedules(
                 )
                 reconciled_machines.append(res)
 
-    setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "last_reconciled_local_date"))
-    if setting:
-        setting.value = today.isoformat()
-    else:
-        db.add(
-            ApplicationSetting(
-                key="last_reconciled_local_date",
-                value=today.isoformat(),
-                value_type="STRING",
-                description="Last local business date automatically reconciled for unfinished allocations",
+    if eff_company_id is not None:
+        setting = db.scalar(
+            select(ApplicationSetting).where(
+                ApplicationSetting.company_id == eff_company_id,
+                ApplicationSetting.key == "last_reconciled_local_date",
             )
         )
+        if setting:
+            setting.value = today.isoformat()
+        else:
+            db.add(
+                ApplicationSetting(
+                    company_id=eff_company_id,
+                    key="last_reconciled_local_date",
+                    value=today.isoformat(),
+                    value_type="STRING",
+                    description="Last local business date automatically reconciled for unfinished allocations",
+                )
+            )
+    else:
+        setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "last_reconciled_local_date"))
+        if setting:
+            setting.value = today.isoformat()
+        else:
+            db.add(
+                ApplicationSetting(
+                    key="last_reconciled_local_date",
+                    value=today.isoformat(),
+                    value_type="STRING",
+                    description="Last local business date automatically reconciled for unfinished allocations",
+                )
+            )
     if commit:
         db.commit()
     return {

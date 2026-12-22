@@ -68,11 +68,17 @@ def get_monthly_planning_matrix(
     today_dt = now_local.date()
 
     # Lazily reconcile if local calendar rolled past last_reconciled_local_date (e.g. Render wake)
-    rec_setting = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "last_reconciled_local_date"))
+    rec_setting = db.scalar(
+        select(ApplicationSetting).where(
+            ApplicationSetting.company_id == current_user.company_id,
+            ApplicationSetting.key == "last_reconciled_local_date",
+        )
+    )
     if not rec_setting or rec_setting.value != today_dt.isoformat():
         reconcile_overdue_schedules(
             db,
             actor=current_user,
+            company_id=current_user.company_id,
             now_local=now_local,
             account_elapsed_today=False,
             trigger_reason="rollover_on_planning_view",
@@ -309,6 +315,15 @@ def reorder_machine_queue(
             by_job[jid].queue_position = pos
             pos += 1
         else:
+            j_chk = db.scalar(
+                select(ToolJob.id).where(
+                    ToolJob.id == jid,
+                    ToolJob.company_id == current_user.company_id,
+                    ToolJob.deleted_at.is_(None),
+                )
+            )
+            if not j_chk:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
             db.add(MachineJobQueue(machine_id=payload.machine_id, job_id=jid, queue_position=pos))
             pos += 1
 
@@ -589,6 +604,15 @@ def api_rebalance_schedule(
 ):
     """Recalculate remaining-hours-based future allocations across active machines (respecting locked manual cells unless include_locked=True)."""
     if payload.machine_id is not None:
+        m_chk = db.scalar(
+            select(Machine.id).where(
+                Machine.id == payload.machine_id,
+                Machine.company_id == current_user.company_id,
+                Machine.deleted_at.is_(None),
+            )
+        )
+        if not m_chk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
         return {
             "machines": [
                 rebalance_machine_schedule(
@@ -606,7 +630,11 @@ def api_rebalance_schedule(
 
     machine_ids = db.scalars(
         select(Machine.id)
-        .where(Machine.is_active.is_(True), Machine.deleted_at.is_(None))
+        .where(
+            Machine.company_id == current_user.company_id,
+            Machine.is_active.is_(True),
+            Machine.deleted_at.is_(None),
+        )
         .order_by(Machine.sort_order)
     ).all()
     results = [
@@ -632,9 +660,20 @@ def api_reconcile_schedule(
     db: Session = Depends(get_db),
 ):
     """Automatically carry forward unfinished work from prior dates while respecting shifts, capacity, and priority."""
+    if payload.machine_id is not None:
+        m_chk = db.scalar(
+            select(Machine.id).where(
+                Machine.id == payload.machine_id,
+                Machine.company_id == current_user.company_id,
+                Machine.deleted_at.is_(None),
+            )
+        )
+        if not m_chk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     return reconcile_overdue_schedules(
         db,
         actor=current_user,
+        company_id=current_user.company_id,
         machine_id=payload.machine_id,
         account_elapsed_today=payload.account_elapsed_today,
         trigger_reason="manual_reconciliation",

@@ -239,3 +239,76 @@ def test_alembic_upgrade_preserves_legacy_default_production_data():
             assert r3.returncode == 0
         finally:
             eng.dispose()
+
+
+def test_capacity_and_planning_tenant_isolation(client):
+    """Regression test: Capacity Dashboard, Machine Capacity, Capacity Checker & Planning strictly isolate tenants."""
+    owner_h = _owner_headers(client)
+    _, a_user, a_pass = _create_client_workspace(client, owner_h, "CAPA", "Cap Alpha Co", "capa_admin", "DEMO", 15)
+    _, b_user, b_pass = _create_client_workspace(client, owner_h, "CAPB", "Cap Beta Co", "capb_admin", "DEMO", 15)
+    a_h = auth_headers(client, a_user, a_pass)
+    b_h = auth_headers(client, b_user, b_pass)
+
+    a_cat = client.post("/api/v1/machines/categories", headers=a_h, json={"code": "VMC-A", "name": "Alpha VMC"}).json()
+    b_cat = client.post("/api/v1/machines/categories", headers=b_h, json={"code": "VMC-B", "name": "Beta VMC"}).json()
+    a_m = client.post("/api/v1/machines", headers=a_h, json={"machine_code": "A-M1", "machine_name": "Alpha Mill", "category_id": a_cat["id"], "daily_available_hours": 20}).json()
+    b_m = client.post("/api/v1/machines", headers=b_h, json={"machine_code": "B-M1", "machine_name": "Beta Mill", "category_id": b_cat["id"], "daily_available_hours": 18}).json()
+
+    a_job = client.post("/api/v1/jobs", headers=a_h, json={"job_number": "CAPA-1", "serial_number": "1", "tool_name": "Alpha Shaft", "operation_type": "VMC", "required_hours": 30, "assigned_machine_id": a_m["id"]}).json()
+    b_job = client.post("/api/v1/jobs", headers=b_h, json={"job_number": "CAPB-1", "serial_number": "1", "tool_name": "Beta Cavity", "operation_type": "VMC", "required_hours": 50, "assigned_machine_id": b_m["id"]}).json()
+
+    # 1. Capacity Dashboard isolates machines, remaining workload & upcoming jobs
+    a_dash = client.get("/api/v1/capacity/dashboard?period=monthly", headers=a_h).json()
+    b_dash = client.get("/api/v1/capacity/dashboard?period=monthly", headers=b_h).json()
+    assert {m["machine_code"] for m in a_dash["machine_capacity_rows"]} == {"A-M1"}
+    assert {m["machine_code"] for m in b_dash["machine_capacity_rows"]} == {"B-M1"}
+    assert a_dash["summary"]["remaining_job_workload_hours"] == 30.0
+    assert b_dash["summary"]["remaining_job_workload_hours"] == 50.0
+    assert "CAPB-1" not in json.dumps(a_dash)
+    assert "CAPA-1" not in json.dumps(b_dash)
+
+    # 2. Machine Capacity isolates machines & rejects foreign machine_id filter (empty list)
+    a_mc = client.get("/api/v1/capacity/machines", headers=a_h).json()
+    assert {m["machine_code"] for m in a_mc["machines"]} == {"A-M1"}
+    assert "CAPB-1" not in json.dumps(a_mc)
+    assert client.get(f"/api/v1/capacity/machines?machine_id={b_m['id']}", headers=a_h).json()["machines"] == []
+
+    # 3. Capacity Checker evaluate isolates candidates & blocks foreign machine/category IDs (404)
+    from datetime import date, timedelta
+    d_start = date.today().isoformat()
+    d_end = (date.today() + timedelta(days=10)).isoformat()
+    ev_a = client.post("/api/v1/capacity/checker/evaluate", headers=a_h, json={
+        "job_order": "ALPHA-FREE-TEXT-01", "required_hours": 10, "setup_hours": 0,
+        "earliest_start_date": d_start, "delivery_deadline": d_end,
+    })
+    assert ev_a.status_code == 200
+    assert {c["machine_code"] for c in ev_a.json()["candidates"]} == {"A-M1"}
+    assert client.post("/api/v1/capacity/checker/evaluate", headers=a_h, json={
+        "job_order": "TAMPER-M", "required_hours": 10, "selected_machine_id": b_m["id"],
+        "earliest_start_date": d_start, "delivery_deadline": d_end,
+    }).status_code == 404
+    assert client.post("/api/v1/capacity/checker/evaluate", headers=a_h, json={
+        "job_order": "TAMPER-CAT", "required_hours": 10, "category_id": b_cat["id"],
+        "earliest_start_date": d_start, "delivery_deadline": d_end,
+    }).status_code == 404
+    assert client.post("/api/v1/capacity/checker/evaluate", headers=a_h, json={
+        "job_order": "TAMPER-COMPAT", "required_hours": 10, "compatible_machine_ids": [a_m["id"], b_m["id"]],
+        "earliest_start_date": d_start, "delivery_deadline": d_end,
+    }).status_code == 404
+
+    # 4. Capacity Checker accept blocks scheduling onto another company's machine or compatible_machine_ids (404)
+    assert client.post("/api/v1/capacity/checker/accept", headers=a_h, json={
+        "job_order": "TAMPER-ACCEPT", "required_hours": 10, "machine_id": b_m["id"], "delivery_deadline": d_end,
+    }).status_code == 404
+    assert client.post("/api/v1/capacity/checker/accept", headers=a_h, json={
+        "job_order": "TAMPER-COMPAT-ACC", "required_hours": 10, "machine_id": a_m["id"],
+        "compatible_machine_ids": [b_m["id"]], "delivery_deadline": d_end,
+    }).status_code == 404
+
+    # 5. Planning rebalance, reconcile & queue reorder block foreign IDs and never rebalance other tenants
+    assert client.post("/api/v1/planning/rebalance", headers=a_h, json={"machine_id": b_m["id"]}).status_code == 404
+    reb_all = client.post("/api/v1/planning/rebalance", headers=a_h, json={})
+    assert reb_all.status_code == 200
+    assert {m["machine_id"] for m in reb_all.json()["machines"]} == {a_m["id"]}
+    assert client.post("/api/v1/planning/reconcile", headers=a_h, json={"machine_id": b_m["id"]}).status_code == 404
+    assert client.post("/api/v1/planning/queue/reorder", headers=a_h, json={"machine_id": a_m["id"], "ordered_job_ids": [b_job["id"]]}).status_code == 404
