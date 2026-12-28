@@ -84,6 +84,12 @@ class User(Base, TimestampMixin):
     email: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_super_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(32), default="CLIENT_ADMIN", nullable=False, index=True)  # SUPER_ADMIN | CLIENT_ADMIN | OPERATOR
+    activation_status: Mapped[str] = mapped_column(String(32), default="ACTIVE", nullable=False, index=True)  # PENDING_ACTIVATION | ACTIVE
+    email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    pending_email: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    activated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    deactivated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -124,4 +130,24 @@ class UserRole(Base):
 
     user: Mapped["User"] = relationship(back_populates="user_roles")
     role: Mapped["Role"] = relationship(back_populates="user_roles")
+
+
+class AccountToken(Base):
+    """Single-use, time-limited, SHA-256 hashed tokens for activation, password reset & email verification."""
+
+    __tablename__ = "account_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    company_id: Mapped[Optional[int]] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False, index=True)  # ACTIVATION | PASSWORD_RESET | EMAIL_VERIFICATION
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    target_email: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
 

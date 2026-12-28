@@ -146,11 +146,16 @@ describe("MachinaIQ UI components", () => {
         const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         const consoleError = vi.spyOn(console, "error").mockImplementation(() => { });
         render(<QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <SettingsPage />
-        </MemoryRouter>
+        <AuthProvider>
+          <MemoryRouter>
+            <SettingsPage />
+          </MemoryRouter>
+        </AuthProvider>
       </QueryClientProvider>);
         expect(await screen.findByRole("heading", { name: /Application & Report Policy Settings/i })).toBeInTheDocument();
+        expect(screen.getByText(/My Account & Security/i)).toBeInTheDocument();
+        expect(screen.getByText(/Team & Employee Accounts/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Optional Shared Workspace Passcode/i)).not.toBeInTheDocument();
         await new Promise((resolve) => setTimeout(resolve, 50));
         expect(consoleError.mock.calls.some(([message]) => String(message).includes("Maximum update depth exceeded"))).toBe(false);
         consoleError.mockRestore();

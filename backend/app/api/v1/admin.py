@@ -14,16 +14,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import WorkspaceActor, hash_password, require_super_admin
 from app.models.auth import AuthSession, Company, User
-from app.models.job import DailyMachineAllocation, ToolJob
-from app.models.machine import Machine, MachineCategory, MachineFamily
+from app.models.job import ToolJob
+from app.models.machine import Machine
 from app.models.sync import SyncClient
-from app.models.system import ApplicationSetting, AuditLog, Notification
-from app.models.calendar import Holiday, Shift
-from app.reporting.client_schedule_codec import generate_client_schedule_csv, generate_client_schedule_excel
+from app.models.system import AuditLog
+from app.services.account_token_service import PURPOSE_ACTIVATION, issue_account_token
 from app.services.audit_service import record_audit
+from app.services.email_service import send_activation_email
 from app.services.licensing_service import (
     ACCESS_ACTIVE_DEMO,
     ACCESS_ACTIVE_PURCHASED,
@@ -57,7 +58,6 @@ class CreateClientRequest(BaseModel):
     admin_username: str = Field(..., min_length=3, max_length=64)
     admin_full_name: Optional[str] = Field(None, max_length=150)
     admin_email: Optional[str] = Field(None, max_length=200)
-    admin_password: Optional[str] = Field(None, min_length=8, max_length=256)
 
 
 class UpdateClientRequest(BaseModel):
@@ -96,8 +96,8 @@ class ReactivateRequest(BaseModel):
 class CreateClientUserRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
     full_name: str = Field(..., min_length=2, max_length=150)
-    email: Optional[str] = Field(None, max_length=200)
-    password: Optional[str] = Field(None, min_length=8, max_length=256)
+    email: str = Field(..., min_length=5, max_length=200)
+    role: str = Field("CLIENT_ADMIN", max_length=32)
 
 
 class ResetPasswordRequest(BaseModel):
@@ -254,23 +254,49 @@ def create_client(
         else:
             company.is_lifetime = True
 
+    admin_email = (payload.admin_email or payload.contact_email or "").strip().lower()
+    if not admin_email or "@" not in admin_email:
+        raise HTTPException(
+            status_code=400,
+            detail="A valid registered client administrator email address is required to send the private activation link.",
+        )
+
     db.add(company)
     db.flush()
     ensure_company_default_settings(db, company.id)
 
-    raw_password = payload.admin_password or generate_secure_password(14)
+    # Create Client Admin in PENDING_ACTIVATION with unusable random password hash.
+    # The platform owner NEVER sets, sees, or receives the client password or activation token!
     client_user = User(
         company_id=company.id,
         employee_id=f"{code}-ADMIN-1"[:32],
         username=uname,
         full_name=(payload.admin_full_name or payload.contact_name or payload.name).strip()[:150],
-        email=(payload.admin_email or payload.contact_email or "").strip() or None,
-        password_hash=hash_password(raw_password),
+        email=admin_email,
+        password_hash=hash_password(generate_secure_password(32)),
         is_super_admin=False,
+        role="CLIENT_ADMIN",
+        activation_status="PENDING_ACTIVATION",
         is_active=True,
     )
     db.add(client_user)
     db.flush()
+
+    raw_tok, _tok_row = issue_account_token(
+        db,
+        user=client_user,
+        purpose=PURPOSE_ACTIVATION,
+        target_email=admin_email,
+        created_by_user_id=owner.id,
+    )
+    delivery = send_activation_email(
+        to_email=admin_email,
+        full_name=client_user.full_name,
+        company_name=company.name,
+        username=client_user.username,
+        raw_token=raw_tok,
+        ttl_hours=int(get_settings().ACTIVATION_TOKEN_TTL_HOURS),
+    )
 
     record_audit(
         db,
@@ -287,17 +313,24 @@ def create_client(
             "is_lifetime": company.is_lifetime,
             "expires_at": company.expires_at.isoformat() if company.expires_at else None,
             "initial_username": uname,
+            "activation_status": "PENDING_ACTIVATION",
+            "delivery_status": delivery["delivery_status"],
         },
+        audit_scope="PLATFORM",
     )
     db.commit()
 
     return {
         "client": _enrich_client(db, company),
-        "credentials": {
+        "admin_account": {
+            "id": client_user.id,
             "username": client_user.username,
-            "temporary_password": raw_password,
             "full_name": client_user.full_name,
+            "email": client_user.email,
+            "role": client_user.role,
+            "activation_status": client_user.activation_status,
         },
+        "email_delivery": delivery,
     }
 
 
@@ -324,6 +357,9 @@ def get_client_detail(
                 "full_name": u.full_name,
                 "email": u.email,
                 "employee_id": u.employee_id,
+                "role": (getattr(u, "role", None) or "CLIENT_ADMIN").upper(),
+                "activation_status": getattr(u, "activation_status", "ACTIVE") or "ACTIVE",
+                "email_verified": bool(getattr(u, "email_verified_at", None)),
                 "is_active": u.is_active,
                 "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
                 "created_at": u.created_at.isoformat() if u.created_at else None,
@@ -571,20 +607,44 @@ def add_client_user(
     uname = payload.username.strip()
     if db.scalar(select(User.id).where(User.username == uname)):
         raise HTTPException(status_code=409, detail=f"Username '{uname}' already exists.")
+    role = (payload.role or "CLIENT_ADMIN").strip().upper()
+    if role not in ("CLIENT_ADMIN", "OPERATOR"):
+        raise HTTPException(status_code=400, detail="Role must be CLIENT_ADMIN or OPERATOR.")
+    email = payload.email.strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="A valid email address is required for private account activation.")
+
     cnt = int(db.scalar(select(func.count(User.id)).where(User.company_id == company.id)) or 0) + 1
-    raw_password = payload.password or generate_secure_password(14)
     user = User(
         company_id=company.id,
         employee_id=f"{company.code}-USR-{cnt}"[:32],
         username=uname,
         full_name=payload.full_name.strip()[:150],
-        email=(payload.email or "").strip() or None,
-        password_hash=hash_password(raw_password),
+        email=email,
+        password_hash=hash_password(generate_secure_password(32)),
         is_super_admin=False,
+        role=role,
+        activation_status="PENDING_ACTIVATION",
         is_active=True,
     )
     db.add(user)
     db.flush()
+
+    raw_tok, _tok_row = issue_account_token(
+        db,
+        user=user,
+        purpose=PURPOSE_ACTIVATION,
+        target_email=email,
+        created_by_user_id=owner.id,
+    )
+    delivery = send_activation_email(
+        to_email=email,
+        full_name=user.full_name,
+        company_name=company.name,
+        username=user.username,
+        raw_token=raw_tok,
+        ttl_hours=int(get_settings().ACTIVATION_TOKEN_TTL_HOURS),
+    )
     record_audit(
         db,
         company_id=company.id,
@@ -593,12 +653,80 @@ def add_client_user(
         action="ADMIN_CLIENT_USER_CREATED",
         entity_type="user",
         entity_id=user.id,
-        updated_values={"username": uname, "company_code": company.code},
+        updated_values={
+            "username": uname,
+            "company_code": company.code,
+            "role": role,
+            "activation_status": "PENDING_ACTIVATION",
+            "delivery_status": delivery["delivery_status"],
+        },
+        audit_scope="PLATFORM",
     )
     db.commit()
     return {
-        "user": {"id": user.id, "username": user.username, "full_name": user.full_name, "email": user.email, "is_active": user.is_active},
-        "temporary_password": raw_password,
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "full_name": user.full_name,
+            "email": user.email,
+            "role": user.role,
+            "activation_status": user.activation_status,
+            "is_active": user.is_active,
+        },
+        "email_delivery": delivery,
+    }
+
+
+@router.post("/clients/{company_id}/users/{user_id}/resend-activation")
+def resend_client_user_activation(
+    company_id: int,
+    user_id: int,
+    owner: WorkspaceActor = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+):
+    company = db.get(Company, company_id)
+    if not company:
+        raise HTTPException(status_code=404, detail="Client workspace not found.")
+    user = db.scalar(
+        select(User).where(User.id == user_id, User.company_id == company_id, User.is_super_admin.is_(False))
+    )
+    if not user:
+        raise HTTPException(status_code=404, detail="Client user not found.")
+    if (getattr(user, "activation_status", "ACTIVE") or "ACTIVE") != "PENDING_ACTIVATION":
+        raise HTTPException(status_code=400, detail="This account is already activated.")
+    if not user.email:
+        raise HTTPException(status_code=400, detail="Account has no registered email address.")
+    raw_tok, _tok_row = issue_account_token(
+        db,
+        user=user,
+        purpose=PURPOSE_ACTIVATION,
+        target_email=user.email,
+        created_by_user_id=owner.id,
+    )
+    delivery = send_activation_email(
+        to_email=user.email,
+        full_name=user.full_name,
+        company_name=company.name,
+        username=user.username,
+        raw_token=raw_tok,
+        ttl_hours=int(get_settings().ACTIVATION_TOKEN_TTL_HOURS),
+    )
+    record_audit(
+        db,
+        company_id=company_id,
+        actor_user_id=owner.id,
+        actor_username=owner.username,
+        action="ACCOUNT_ACTIVATION_RESENT",
+        entity_type="user",
+        entity_id=user.id,
+        updated_values={"delivery_status": delivery["delivery_status"]},
+        audit_scope="PLATFORM",
+    )
+    db.commit()
+    return {
+        "user_id": user.id,
+        "activation_status": user.activation_status,
+        "email_delivery": delivery,
     }
 
 
@@ -606,33 +734,28 @@ def add_client_user(
 def reset_client_user_password(
     company_id: int,
     user_id: int,
-    payload: ResetPasswordRequest,
+    _payload: ResetPasswordRequest,
     owner: WorkspaceActor = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
-    user = db.scalar(
-        select(User).where(User.id == user_id, User.company_id == company_id, User.is_super_admin.is_(False))
-    )
-    if not user:
-        raise HTTPException(status_code=404, detail="Client user not found.")
-    raw_password = payload.new_password or generate_secure_password(14)
-    user.password_hash = hash_password(raw_password)
-    user.failed_login_attempts = 0
-    now = datetime.now(timezone.utc)
-    for s in db.scalars(select(AuthSession).where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))).all():
-        s.revoked_at = now
+    """Blocked for client privacy: Platform owners cannot set or reset client passwords."""
+    safe_cid = company_id if db.get(Company, company_id) is not None else None
     record_audit(
         db,
-        company_id=company_id,
+        company_id=safe_cid,
         actor_user_id=owner.id,
         actor_username=owner.username,
-        action="ADMIN_USER_PASSWORD_RESET",
+        action="ADMIN_PASSWORD_RESET_DENIED",
         entity_type="user",
-        entity_id=user.id,
-        reason="Owner reset client user password and revoked existing sessions",
+        entity_id=user_id,
+        reason="Denied owner attempt to set/reset client password",
+        audit_scope="PLATFORM",
     )
     db.commit()
-    return {"username": user.username, "temporary_password": raw_password}
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Platform owners cannot set or reset client passwords. Clients must use the self-service Forgot Password recovery link.",
+    )
 
 
 @router.patch("/clients/{company_id}/users/{user_id}")
@@ -673,140 +796,23 @@ def export_client_data(
     owner: WorkspaceActor = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
-    """Export an isolated ZIP backup containing ONLY the specified company's workspace data."""
-    company = db.get(Company, company_id)
-    if not company:
-        raise HTTPException(status_code=404, detail="Client workspace not found.")
-
-    cats = db.scalars(select(MachineCategory).where(MachineCategory.company_id == company.id)).all()
-    fams = db.scalars(select(MachineFamily).where(MachineFamily.company_id == company.id)).all()
-    machines = db.scalars(select(Machine).where(Machine.company_id == company.id)).all()
-    machine_ids = [m.id for m in machines]
-    jobs = db.scalars(select(ToolJob).where(ToolJob.company_id == company.id)).all()
-    allocs = (
-        db.scalars(select(DailyMachineAllocation).where(DailyMachineAllocation.machine_id.in_(machine_ids))).all()
-        if machine_ids
-        else []
-    )
-    shifts = db.scalars(select(Shift).where(Shift.company_id == company.id)).all()
-    holidays = db.scalars(select(Holiday).where(Holiday.company_id == company.id)).all()
-    settings = db.scalars(select(ApplicationSetting).where(ApplicationSetting.company_id == company.id)).all()
-    notifs = db.scalars(select(Notification).where(Notification.company_id == company.id).limit(500)).all()
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("workspace_metadata.json", json.dumps(serialize_company_license(company), indent=2, default=str))
-        zf.writestr(
-            "categories.json",
-            json.dumps([{"id": c.id, "code": c.code, "name": c.name, "deleted_at": c.deleted_at} for c in cats], indent=2, default=str),
-        )
-        zf.writestr(
-            "families.json",
-            json.dumps([{"id": f.id, "name": f.name, "code_prefix": f.code_prefix, "next_sequence": f.next_sequence} for f in fams], indent=2, default=str),
-        )
-        zf.writestr(
-            "machines.json",
-            json.dumps(
-                [
-                    {
-                        "id": m.id,
-                        "machine_code": m.machine_code,
-                        "machine_name": m.machine_name,
-                        "daily_available_hours": round(m.daily_available_minutes / 60.0, 2),
-                        "is_active": m.is_active,
-                        "operational_status": m.operational_status,
-                        "deleted_at": m.deleted_at,
-                    }
-                    for m in machines
-                ],
-                indent=2,
-                default=str,
-            ),
-        )
-        zf.writestr(
-            "jobs.json",
-            json.dumps(
-                [
-                    {
-                        "id": j.id,
-                        "job_number": j.job_number,
-                        "job_order_no": j.job_order_no,
-                        "item_no": j.item_no,
-                        "tool_name": j.tool_name,
-                        "required_hours": round(j.required_minutes / 60.0, 2),
-                        "completed_hours": round(j.completed_minutes / 60.0, 2),
-                        "remaining_hours": round(j.remaining_minutes / 60.0, 2),
-                        "status": j.status,
-                        "priority": j.priority,
-                        "deleted_at": j.deleted_at,
-                    }
-                    for j in jobs
-                ],
-                indent=2,
-                default=str,
-            ),
-        )
-        zf.writestr(
-            "allocations.json",
-            json.dumps(
-                [
-                    {
-                        "machine_id": a.machine_id,
-                        "job_id": a.job_id,
-                        "allocation_date": a.allocation_date.isoformat(),
-                        "planned_hours": round(a.planned_minutes / 60.0, 2),
-                        "is_locked": a.is_locked,
-                    }
-                    for a in allocs
-                ],
-                indent=2,
-                default=str,
-            ),
-        )
-        zf.writestr(
-            "shifts.json",
-            json.dumps([{"code": s.code, "name": s.name, "start": str(s.start_time), "end": str(s.end_time)} for s in shifts], indent=2, default=str),
-        )
-        zf.writestr(
-            "holidays.json",
-            json.dumps([{"date": h.holiday_date.isoformat(), "name": h.name, "type": h.holiday_type} for h in holidays], indent=2, default=str),
-        )
-        zf.writestr(
-            "settings.json",
-            json.dumps({s.key: s.value for s in settings if "hash" not in s.key.lower() and "passcode" not in s.key.lower()}, indent=2),
-        )
-        zf.writestr(
-            "notifications.json",
-            json.dumps([{"title": n.title, "message": n.message, "created_at": n.created_at} for n in notifs], indent=2, default=str),
-        )
-        try:
-            zf.writestr(
-                f"{company.code}_Master_Schedule.xlsx",
-                generate_client_schedule_excel(db, company_id=company.id, include_completed=True, include_cancelled=True),
-            )
-            zf.writestr(
-                f"{company.code}_Master_Schedule.csv",
-                generate_client_schedule_csv(db, company_id=company.id, include_completed=True, include_cancelled=True),
-            )
-        except Exception:
-            pass
-
+    """Blocked for client privacy: Platform owners cannot export confidential client operational data."""
+    safe_cid = company_id if db.get(Company, company_id) is not None else None
     record_audit(
         db,
-        company_id=company.id,
+        company_id=safe_cid,
         actor_user_id=owner.id,
         actor_username=owner.username,
-        action="ADMIN_CLIENT_EXPORT",
+        action="ADMIN_CLIENT_EXPORT_DENIED",
         entity_type="company",
-        entity_id=company.id,
-        reason=f"Owner exported workspace data archive for {company.code}",
+        entity_id=company_id,
+        reason="Denied owner attempt to export confidential client operational data",
+        audit_scope="PLATFORM",
     )
     db.commit()
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="MachinaIQ_{company.code}_Export.zip"'},
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Platform owners cannot export confidential client operational data. Client Admins may export their own workspace data from Settings.",
     )
 
 
@@ -817,7 +823,7 @@ def list_platform_audit_logs(
     _owner: WorkspaceActor = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
-    stmt = select(AuditLog)
+    stmt = select(AuditLog).where(AuditLog.audit_scope == "PLATFORM")
     if company_id is not None:
         stmt = stmt.where(AuditLog.company_id == company_id)
     rows = db.scalars(stmt.order_by(AuditLog.created_at.desc()).limit(page_size)).all()
@@ -827,6 +833,7 @@ def list_platform_audit_logs(
             "id": r.id,
             "company_id": r.company_id,
             "company_code": comp_map.get(r.company_id) if r.company_id else "PLATFORM",
+            "audit_scope": r.audit_scope,
             "actor_username": r.actor_username,
             "action": r.action,
             "entity_type": r.entity_type,

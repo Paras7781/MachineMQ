@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Loader2, Lock, ShieldCheck } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 export function LoginPage() {
     const { login } = useAuth();
@@ -56,6 +57,12 @@ export function LoginPage() {
             {submitting ? <Loader2 className="h-4 w-4 animate-spin"/> : <Lock className="h-4 w-4"/>}
             Sign In to Workspace
           </button>
+
+          <div className="text-center text-xs">
+            <Link to="/forgot-password" className="font-medium text-navy-800 hover:underline dark:text-blue-400">
+              Forgot password?
+            </Link>
+          </div>
         </form>
 
         <div className="mt-5 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">

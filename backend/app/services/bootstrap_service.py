@@ -63,11 +63,14 @@ def ensure_system_baseline(db: Session) -> Company:
                     email=settings.OWNER_ADMIN_EMAIL or None,
                     password_hash=hash_password(owner_pass),
                     is_super_admin=True,
+                    role="SUPER_ADMIN",
+                    activation_status="ACTIVE",
                     is_active=True,
                 )
             )
         elif existing_owner.is_super_admin:
-            # Keep owner password synced when env var is explicitly rotated
+            existing_owner.role = "SUPER_ADMIN"
+            existing_owner.activation_status = "ACTIVE"
             existing_owner.is_active = True
 
     # Optional env-var bootstrap for existing DEFAULT client workspace login
@@ -84,9 +87,13 @@ def ensure_system_baseline(db: Session) -> Company:
                     full_name=settings.COMPANY_NAME,
                     password_hash=hash_password(def_pass),
                     is_super_admin=False,
+                    role="CLIENT_ADMIN",
+                    activation_status="ACTIVE",
                     is_active=True,
                 )
             )
+        elif not existing_client.is_super_admin and not existing_client.role:
+            existing_client.role = "CLIENT_ADMIN"
 
     db.flush()
     return company

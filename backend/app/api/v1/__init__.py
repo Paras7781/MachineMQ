@@ -13,11 +13,13 @@ from app.api.v1 import (
     spreadsheet,
     sync,
     system,
+    workspace,
 )
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(auth.router)
 api_v1_router.include_router(admin.router)
+api_v1_router.include_router(workspace.router)
 api_v1_router.include_router(machines.router)
 api_v1_router.include_router(spreadsheet.router)
 api_v1_router.include_router(jobs.router)

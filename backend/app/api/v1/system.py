@@ -218,7 +218,10 @@ def search_audit_logs(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    stmt = select(AuditLog).where(AuditLog.company_id == current_user.company_id)
+    stmt = select(AuditLog).where(
+        AuditLog.company_id == current_user.company_id,
+        AuditLog.audit_scope == "CLIENT",
+    )
     if action:
         stmt = stmt.where(AuditLog.action.ilike(f"%{action}%"))
     if entity_type:
@@ -396,56 +399,10 @@ def configure_workspace_security(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
-    if payload.enabled:
-        clean_pass = (payload.passcode or "").strip()
-        existing_hash = (
-            db.scalar(select(ApplicationSetting.value).where(ApplicationSetting.key == "workspace_passcode_hash")) or ""
-        ).strip()
-        if not clean_pass and not existing_hash:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Passcode is required when enabling workspace protection",
-            )
-        if clean_pass and len(clean_pass) < 4:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Passcode must be at least 4 characters",
-            )
-        new_hash = hash_workspace_passcode(clean_pass) if clean_pass else existing_hash
-        for k, v in (("workspace_passcode_enabled", "true"), ("workspace_passcode_hash", new_hash)):
-            row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == k))
-            if row:
-                row.value = v
-                row.updated_by_id = current_user.id
-            else:
-                db.add(ApplicationSetting(key=k, value=v, updated_by_id=current_user.id))
-        token = make_workspace_access_token(new_hash)
-        response.set_cookie(
-            key="machinaiq_ws_access",
-            value=token,
-            httponly=True,
-            samesite="lax",
-            secure=_is_https_request(request),
-            path="/",
-        )
-    else:
-        row = db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == "workspace_passcode_enabled"))
-        if row:
-            row.value = "false"
-            row.updated_by_id = current_user.id
-        token = ""
-        response.delete_cookie(key="machinaiq_ws_access", path="/")
-
-    record_audit(
-        db,
-        actor_user_id=current_user.id,
-        actor_username=current_user.username,
-        action="WORKSPACE_SECURITY_UPDATE",
-        entity_type="application_setting",
-        updated_values={"workspace_passcode_enabled": payload.enabled},
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Legacy shared workspace passcode is disabled. MachinaIQ uses individual account authentication and RBAC.",
     )
-    db.commit()
-    return {"passcode_enabled": payload.enabled, "access_token": token}
 
 
 @router.get("/events/since")

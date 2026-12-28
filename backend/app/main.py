@@ -11,7 +11,12 @@ from app.api.v1 import api_v1_router
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory
 from app.core.logging import configure_logging, set_correlation_id
-from app.core.security import extract_session_token, resolve_session_actor, write_rate_limiter
+from app.core.security import (
+    extract_session_token,
+    is_operator_route_allowed,
+    resolve_session_actor,
+    write_rate_limiter,
+)
 from app.services.bootstrap_service import ensure_system_baseline
 from app.workers.report_worker import ReportWorkerThread
 
@@ -82,7 +87,15 @@ async def correlation_middleware(request: Request, call_next):
     if (
         path.startswith("/api/v1/")
         and request.method != "OPTIONS"
-        and path not in {"/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/me"}
+        and path not in {
+            "/api/v1/auth/login",
+            "/api/v1/auth/logout",
+            "/api/v1/auth/me",
+            "/api/v1/auth/activate",
+            "/api/v1/auth/forgot-password",
+            "/api/v1/auth/reset-password",
+            "/api/v1/auth/verify-email",
+        }
         and not path.startswith("/api/v1/admin")
         and path not in {"/api/v1/sync/state", "/api/v1/sync/push", "/api/v1/sync/confirm-delete"}
     ):
@@ -98,6 +111,12 @@ async def correlation_middleware(request: Request, call_next):
                     return JSONResponse(
                         status_code=403,
                         content={"detail": "Owner accounts must use the Super Admin Panel."},
+                        headers={"X-Correlation-ID": cid},
+                    )
+                if actor.role == "OPERATOR" and not is_operator_route_allowed(request.method, path):
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Operator accounts do not have permission for this management action."},
                         headers={"X-Correlation-ID": cid},
                     )
             except HTTPException as exc:

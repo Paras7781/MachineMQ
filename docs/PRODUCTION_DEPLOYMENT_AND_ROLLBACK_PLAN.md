@@ -1,4 +1,54 @@
-# MachinaIQ Staged Fail-Closed Production Deployment & Rollback Plan (Render Free + Neon Free)
+# MachinaIQ Production Deployment & Rollback Plan (Render Free + Neon Free)
+
+## 0. Current Feature Release: Client Privacy & 3-Role RBAC Upgrade (`feat/client-privacy-rbac`)
+
+**Migration:** `h8d4e5f6a701` -> `i9e5f6a7b801` (non-destructive, idempotent; preserves all existing companies, machines, jobs, schedules, reports, and active user accounts!).
+- Existing `is_super_admin = true` accounts backfill to `role = 'SUPER_ADMIN'`, `activation_status = 'ACTIVE'`.
+- Existing client accounts backfill to `role = 'CLIENT_ADMIN'`, `activation_status = 'ACTIVE'`.
+- Adds `account_tokens` table (stores **SHA-256 salted hashes only** — never plaintext tokens).
+- Adds `audit_logs.audit_scope` (`PLATFORM` vs `CLIENT`) and backfills existing rows accurately.
+
+**Required Render Environment Variables for Email Delivery (SMTP):**
+> **Important:** Until SMTP is configured, onboarding & forgot-password flows honestly report `EMAIL_NOT_CONFIGURED` and never display passwords or tokens to the platform owner.
+
+| Variable | Example / Description |
+| :--- | :--- |
+| `APP_PUBLIC_URL` | `https://machinemq.onrender.com` |
+| `SMTP_HOST` | e.g., `smtp.gmail.com` or transactional SMTP host |
+| `SMTP_PORT` | `587` (STARTTLS) or `465` (SSL) |
+| `SMTP_USERNAME` | SMTP login username |
+| `SMTP_PASSWORD` | SMTP password / app password (**secret**) |
+| `SMTP_USE_TLS` | `true` (for port `587`) |
+| `SMTP_USE_SSL` | `false` (`true` for port `465`) |
+| `SMTP_FROM_EMAIL` | Verified sender email address |
+| `SMTP_FROM_NAME` | `MachinaIQ` |
+
+**Optional Token TTL Overrides (defaults shown):**
+- `ACTIVATION_TOKEN_TTL_HOURS=48`
+- `PASSWORD_RESET_TOKEN_TTL_MINUTES=60`
+- `EMAIL_VERIFY_TOKEN_TTL_HOURS=24`
+
+**Safe Cutover Steps (ONLY after explicit owner approval — not yet deployed):**
+1. Take a fresh Neon branch backup of `production` and run read-only `pg_dump` parity check.
+2. Set the SMTP environment variables above in **Render Dashboard → Environment** (or accept `EMAIL_NOT_CONFIGURED` until SMTP credentials are ready). Keep `Auto-Deploy = Off`.
+3. Merge `feat/client-privacy-rbac` into `main` and trigger **Manual Deploy → Deploy latest commit**.
+4. Container startup runs `alembic upgrade head` (`h8d4e5f6a701` -> `i9e5f6a7b801`). Verify `/api/health` (`200`), `/api/ready` (`200`), `/docs` (`404`).
+5. **Private Legacy Credential Rotation (Post-Deploy):**
+   - Existing `DEFAULT` client logs in once with its prior password, immediately changes it under **Settings → My Account & Security → Change Password**, and sets/verifies a registered recovery email.
+   - Revoke and re-issue any legacy desktop `MachinaIQ_Sync.exe` tokens from **Settings → Windows Desktop Two-Way Sync**.
+6. **Verify Privacy & RBAC Live:**
+   - Super Admin sees **no `ZIP` button**, **no password input**, **no password reset**, `403` on `/api/v1/machines`, `/jobs`, `/admin/clients/{id}/export`, `/admin/clients/{id}/users/{uid}/reset-password`, and only `PLATFORM` scope in `/api/v1/admin/audit-logs`.
+   - Client Admin sees all 17 pages + `Settings → Team & Employee Accounts` + `Export Company Data (ZIP)`.
+   - Operator sees 5 sidebar links and receives `403` on management/planning/reports/settings/export/admin endpoints.
+7. **Rollback Plan:**
+   - Revert deployment on Render to `ac3eadc` (keeping `Auto-Deploy = Off`).
+   - Only run `alembic downgrade h8d4e5f6a701` if zero new `account_tokens` or `OPERATOR` accounts need to be preserved; otherwise **fix forward** so no customer data or account audit history is lost.
+8. **Infrastructure Privacy Disclosure:**
+   - Application-level RBAC prevents platform owners from accessing client data, passwords, or exports **inside MachinaIQ**. However, anyone holding direct **Neon PostgreSQL owner credentials**, **Render Dashboard access**, raw database backups, or SMTP provider logs still possesses infrastructure-level access. Client-held encryption keys are not implemented without separate approval.
+
+---
+
+## Historical Cutover Record: Initial Release (`5bd6edc` -> `g7c3d4e5f601`)
 
 **Target Release:** `feat/client-requirements-upgrade` -> `main`  
 **Current Live `main`:** `5bd6edc` (`https://machinemq.onrender.com`, unauthenticated legacy code + 256-bit `SECRET_KEY`)  
