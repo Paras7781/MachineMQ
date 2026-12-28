@@ -448,3 +448,213 @@ def test_alembic_i9_migration_preserves_existing_users_and_audit_scopes():
             assert r4.returncode == 0, f"{r4.stdout}\n{r4.stderr}"
         finally:
             eng.dispose()
+
+
+def test_real_local_smtp_activation_and_recovery_delivery(client):
+    """Verify actual smtplib email transmission over TCP to an isolated local loopback SMTP sink."""
+    import email
+    import socket
+    import threading
+    from app.core.config import get_settings
+
+    received_messages: list[str] = []
+    ready = threading.Event()
+    stop_flag = threading.Event()
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    srv.settimeout(0.2)
+    smtp_port = srv.getsockname()[1]
+
+    def _serve_smtp():
+        ready.set()
+        while not stop_flag.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.sendall(b"220 localhost MachinaIQ-Test-SMTP\r\n")
+                buf = b""
+                in_data = False
+                data_lines: list[bytes] = []
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\r\n" in buf:
+                        line, buf = buf.split(b"\r\n", 1)
+                        if in_data:
+                            if line == b".":
+                                in_data = False
+                                received_messages.append(b"\r\n".join(data_lines).decode("utf-8", errors="replace"))
+                                data_lines = []
+                                conn.sendall(b"250 OK\r\n")
+                            else:
+                                data_lines.append(line[1:] if line.startswith(b"..") else line)
+                        else:
+                            upper = line.upper()
+                            if upper.startswith(b"EHLO") or upper.startswith(b"HELO"):
+                                conn.sendall(b"250-localhost\r\n250 OK\r\n")
+                            elif upper.startswith(b"MAIL FROM") or upper.startswith(b"RCPT TO"):
+                                conn.sendall(b"250 OK\r\n")
+                            elif upper.startswith(b"DATA"):
+                                in_data = True
+                                conn.sendall(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                            elif upper.startswith(b"QUIT"):
+                                conn.sendall(b"221 Bye\r\n")
+                                break
+                            else:
+                                conn.sendall(b"250 OK\r\n")
+
+    t = threading.Thread(target=_serve_smtp, daemon=True)
+    t.start()
+    ready.wait(timeout=3)
+
+    s = get_settings()
+    saved = (s.SMTP_HOST, s.SMTP_PORT, s.SMTP_USE_TLS, s.SMTP_USE_SSL, s.SMTP_USERNAME, s.SMTP_PASSWORD, s.SMTP_FROM_EMAIL, s.APP_PUBLIC_URL)
+    s.SMTP_HOST = "127.0.0.1"
+    s.SMTP_PORT = smtp_port
+    s.SMTP_USE_TLS = False
+    s.SMTP_USE_SSL = False
+    s.SMTP_USERNAME = ""
+    s.SMTP_PASSWORD = ""
+    s.SMTP_FROM_EMAIL = "noreply@machinaiq.test"
+    s.APP_PUBLIC_URL = "https://machinemq.onrender.com"
+
+    try:
+        owner_h = _owner_headers(client)
+        r = client.post(
+            "/api/v1/admin/clients",
+            headers=owner_h,
+            json={
+                "code": "SMTPSINK",
+                "name": "SMTP Sink Works",
+                "contact_email": "sink@example.test",
+                "admin_username": "sink_admin",
+                "license_type": "DEMO",
+                "duration_days": 14,
+            },
+        )
+        assert r.status_code == 201, r.text
+        assert r.json()["email_delivery"]["email_sent"] is True
+        assert r.json()["email_delivery"]["delivery_status"] == "SENT"
+        assert len(received_messages) == 1
+        act_msg = email.message_from_string(received_messages[0])
+        act_body = act_msg.get_payload(decode=True).decode("utf-8") if act_msg.is_multipart() is False else ""
+        assert "https://machinemq.onrender.com/activate?token=" in act_body
+        act_tok = re.search(r"/activate\?token=([A-Za-z0-9_\-]+)", act_body).group(1)
+
+        # Complete activation using real emailed token
+        act_res = client.post("/api/v1/auth/activate", json={"token": act_tok, "new_password": "SinkUser!2026", "confirm_password": "SinkUser!2026"})
+        assert act_res.status_code == 200, act_res.text
+
+        # Trigger real password recovery email
+        fp = client.post("/api/v1/auth/forgot-password", json={"email": "sink@example.test"})
+        assert fp.status_code == 200 and fp.json()["email_delivery_configured"] is True
+        assert len(received_messages) == 2
+        rst_msg = email.message_from_string(received_messages[1])
+        rst_body = rst_msg.get_payload(decode=True).decode("utf-8")
+        assert "https://machinemq.onrender.com/reset-password?token=" in rst_body
+        rst_tok = re.search(r"/reset-password\?token=([A-Za-z0-9_\-]+)", rst_body).group(1)
+
+        rst_res = client.post("/api/v1/auth/reset-password", json={"token": rst_tok, "new_password": "SinkReset!99", "confirm_password": "SinkReset!99"})
+        assert rst_res.status_code == 200
+        assert _login(client, "sink_admin", "SinkUser!2026").status_code == 401
+        assert _login(client, "sink_admin", "SinkReset!99").status_code == 200
+    finally:
+        stop_flag.set()
+        srv.close()
+        t.join(timeout=2)
+        (s.SMTP_HOST, s.SMTP_PORT, s.SMTP_USE_TLS, s.SMTP_USE_SSL, s.SMTP_USERNAME, s.SMTP_PASSWORD, s.SMTP_FROM_EMAIL, s.APP_PUBLIC_URL) = saved
+
+
+def test_owner_cannot_add_users_redirect_email_read_legacy_audits_or_reset_via_bootstrap(client):
+    from app.services.bootstrap_service import ensure_system_baseline
+    from app.core.config import get_settings
+
+    owner_h = _owner_headers(client)
+    comp, admin_acc, admin_pw, _ = _provision_and_activate(
+        client, owner_h, "HARDEN", "Hardened Mfg", "harden_admin", "legit@harden.example.com"
+    )
+    a_h = auth_headers(client, "harden_admin", admin_pw)
+
+    # 1. Super Admin CANNOT create an additional admin/user inside an existing client workspace (403)
+    add_u = client.post(
+        f"/api/v1/admin/clients/{comp['company_id']}/users",
+        headers=owner_h,
+        json={"username": "rogue_admin", "full_name": "Rogue", "email": "attacker@evil.example.com", "role": "CLIENT_ADMIN"},
+    )
+    assert add_u.status_code == 403
+
+    # 2. Super Admin PATCH user ignores email/role/password tampering
+    client.patch(
+        f"/api/v1/admin/clients/{comp['company_id']}/users/{admin_acc['id']}",
+        headers=owner_h,
+        json={"is_active": True, "email": "attacker@evil.example.com", "role": "SUPER_ADMIN", "password": "hacked"},
+    )
+    me = client.get("/api/v1/auth/me", headers=a_h).json()
+    assert me["email"] == "legit@harden.example.com"
+    assert me["role"] == "CLIENT_ADMIN"
+
+    # 3. Historical/malformed audit row with JOB_CREATE marked PLATFORM or NULL company_id MUST NOT leak
+    with get_session_factory()() as db:
+        db.add(AuditLog(
+            company_id=None,
+            audit_scope="PLATFORM",
+            actor_username="legacy_user",
+            action="JOB_CREATE",
+            entity_type="tool_job",
+            updated_values_json=json.dumps({"tool_name": "ULTRA_CONFIDENTIAL_DIE", "customer": "SecretCorp"}),
+            reason="Legacy operational row",
+            correlation_id="legacy-cid-1",
+        ))
+        db.add(AuditLog(
+            company_id=comp["company_id"],
+            audit_scope="PLATFORM",
+            actor_username="test_owner",
+            action="ADMIN_CLIENT_UPDATED",
+            entity_type="company",
+            updated_values_json=json.dumps({"name": "Hardened Mfg", "tool_name": "MUST_BE_STRIPPED"}),
+            reason="Updated metadata",
+            correlation_id="legacy-cid-2",
+        ))
+        db.commit()
+
+    plat = client.get("/api/v1/admin/audit-logs?page_size=200", headers=owner_h)
+    assert plat.status_code == 200
+    blob = json.dumps(plat.json())
+    assert "ULTRA_CONFIDENTIAL_DIE" not in blob
+    assert "SecretCorp" not in blob
+    assert "MUST_BE_STRIPPED" not in blob
+
+    # 4. Restarting bootstrap NEVER resets existing client or owner credentials!
+    s = get_settings()
+    orig_def_u, orig_def_p = s.DEFAULT_CLIENT_USERNAME, s.DEFAULT_CLIENT_PASSWORD
+    orig_own_u, orig_own_p = s.OWNER_ADMIN_USERNAME, s.OWNER_ADMIN_PASSWORD
+    try:
+        s.DEFAULT_CLIENT_USERNAME = "default_client"
+        s.DEFAULT_CLIENT_PASSWORD = "OriginalDefault!9"
+        s.OWNER_ADMIN_USERNAME = "test_owner"
+        s.OWNER_ADMIN_PASSWORD = "OwnerTestPass!9"
+
+        # Change default_client password privately
+        d_h = auth_headers(client, "default_client", "ClientTestPass!9")
+        ch = client.post("/api/v1/auth/change-password", headers=d_h, json={"current_password": "ClientTestPass!9", "new_password": "RotatedClient!99", "confirm_password": "RotatedClient!99"})
+        assert ch.status_code == 200, ch.text
+
+        # Simulate server restart calling ensure_system_baseline()
+        with get_session_factory()() as db:
+            ensure_system_baseline(db)
+            db.commit()
+
+        assert _login(client, "default_client", "ClientTestPass!9").status_code == 401
+        assert _login(client, "default_client", "OriginalDefault!9").status_code == 401
+        assert _login(client, "default_client", "RotatedClient!99").status_code == 200
+    finally:
+        s.DEFAULT_CLIENT_USERNAME, s.DEFAULT_CLIENT_PASSWORD = orig_def_u, orig_def_p
+        s.OWNER_ADMIN_USERNAME, s.OWNER_ADMIN_PASSWORD = orig_own_u, orig_own_p

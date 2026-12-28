@@ -3,12 +3,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { AlertOctagon, CheckCircle2, Clock, PauseCircle, Play, Wrench, Zap } from "lucide-react";
 import { apiFetch } from "../services/api";
+import { useAuth } from "../contexts/AuthContext";
 import { PriorityBadge, ProgressBar, StatusBadge } from "../components/ui/Badges";
 import { LiveTimer } from "../components/ui/LiveTimer";
 import { Modal } from "../components/ui/Modal";
 import { formatIstTime } from "../utils/time";
 export function OperatorWorkspacePage({ planningYear, planningMonth, }) {
     const queryClient = useQueryClient();
+    const { user } = useAuth();
+    const isOperator = user?.role === "OPERATOR";
     const { data: overview, isLoading } = useQuery({
         queryKey: ["dashboard", planningYear, planningMonth],
         queryFn: () => apiFetch(`/dashboard/overview?year=${planningYear}&month=${planningMonth}`),
@@ -147,15 +150,19 @@ export function OperatorWorkspacePage({ planningYear, planningMonth, }) {
         return (<div className="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center text-xs dark:border-slate-700 dark:bg-slate-900">
         <Wrench className="mx-auto h-7 w-7 text-slate-400"/>
         <div className="mt-2 text-sm font-bold text-slate-800 dark:text-slate-100">No Active Machines Configured</div>
-        <p className="mt-1 text-slate-500">Add machines in Machine Master before tracking shop-floor execution.</p>
-        <div className="mt-4 flex justify-center gap-2">
+        <p className="mt-1 text-slate-500">
+          {isOperator
+            ? "Contact your Client Administrator to configure machines before tracking shop-floor execution."
+            : "Add machines in Machine Master before tracking shop-floor execution."}
+        </p>
+        {!isOperator && (<div className="mt-4 flex justify-center gap-2">
           <Link to="/machines" className="rounded bg-navy-800 px-3.5 py-2 font-semibold text-white hover:bg-navy-700">
             Open Machine Master
           </Link>
           <Link to="/" className="rounded border border-slate-300 px-3.5 py-2 font-semibold hover:bg-slate-50 dark:border-slate-700">
             Capacity Dashboard
           </Link>
-        </div>
+        </div>)}
       </div>);
     }
     const pausedQueue = (queueData?.queue || []).filter((q) => q.status === "PAUSED");

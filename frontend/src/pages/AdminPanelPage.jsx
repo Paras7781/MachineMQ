@@ -91,12 +91,6 @@ export function AdminPanelPage() {
   const [suspendReason, setSuspendReason] = useState("Subscription paused by administrator");
   const [actionModal, setActionModal] = useState(null);
   const [retentionVal, setRetentionVal] = useState(90);
-  const [newUserForm, setNewUserForm] = useState({
-    username: "",
-    full_name: "",
-    email: "",
-    role: "CLIENT_ADMIN",
-  });
 
   const { data: overview } = useQuery({
     queryKey: ["admin-overview"],
@@ -252,30 +246,6 @@ export function AdminPanelPage() {
       refreshAll();
     },
     onError: (e) => setNotice({ type: "err", text: e?.message || "Retention update failed" }),
-  });
-
-  const addUserMut = useMutation({
-    mutationFn: () =>
-      apiFetch(`/admin/clients/${selectedClient?.company_id}/users`, {
-        method: "POST",
-        body: JSON.stringify({
-          username: newUserForm.username.trim(),
-          full_name: newUserForm.full_name.trim(),
-          email: newUserForm.email.trim(),
-          role: newUserForm.role,
-        }),
-      }),
-    onSuccess: (res) => {
-      setNotice(
-        deliveryNotice(
-          res.email_delivery,
-          `Account '${res.user?.username}' created in Pending Activation state.`
-        )
-      );
-      setNewUserForm({ username: "", full_name: "", email: "", role: "CLIENT_ADMIN" });
-      refreshAll();
-    },
-    onError: (e) => setNotice({ type: "err", text: e?.message || "Failed to create client user" }),
   });
 
   const resendActivationMut = useMutation({
@@ -1074,51 +1044,9 @@ export function AdminPanelPage() {
             </table>
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              addUserMut.mutate();
-            }}
-            className="grid grid-cols-1 gap-2 rounded border border-slate-200 bg-slate-50 p-2.5 sm:grid-cols-5"
-          >
-            <input
-              required
-              placeholder="Username"
-              value={newUserForm.username}
-              onChange={(e) => setNewUserForm({ ...newUserForm, username: e.target.value })}
-              className="rounded border border-slate-300 bg-white px-2 py-1"
-            />
-            <input
-              required
-              placeholder="Full name"
-              value={newUserForm.full_name}
-              onChange={(e) => setNewUserForm({ ...newUserForm, full_name: e.target.value })}
-              className="rounded border border-slate-300 bg-white px-2 py-1"
-            />
-            <input
-              required
-              type="email"
-              placeholder="Registered email"
-              value={newUserForm.email}
-              onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
-              className="rounded border border-slate-300 bg-white px-2 py-1"
-            />
-            <select
-              value={newUserForm.role}
-              onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
-              className="rounded border border-slate-300 bg-white px-2 py-1"
-            >
-              <option value="CLIENT_ADMIN">Client Admin</option>
-              <option value="OPERATOR">Operator</option>
-            </select>
-            <button
-              type="submit"
-              disabled={addUserMut.isPending}
-              className="rounded bg-navy-800 px-2 py-1 font-semibold text-white hover:bg-navy-700 disabled:opacity-50"
-            >
-              Send Invite
-            </button>
-          </form>
+          <div className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">
+            For client privacy, platform owners cannot add users or administrators to existing client workspaces. Client Admins manage their own employees privately under <strong>Settings → Team &amp; Employee Accounts</strong>.
+          </div>
         </div>
       </Modal>
     </div>

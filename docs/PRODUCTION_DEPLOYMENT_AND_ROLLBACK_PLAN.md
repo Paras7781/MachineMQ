@@ -9,15 +9,34 @@
 - Adds `audit_logs.audit_scope` (`PLATFORM` vs `CLIENT`) and backfills existing rows accurately.
 
 **Required Render Environment Variables for Email Delivery (SMTP):**
-> **Important:** Until SMTP is configured, onboarding & forgot-password flows honestly report `EMAIL_NOT_CONFIGURED` and never display passwords or tokens to the platform owner.
+> **Important:** Until SMTP is configured, onboarding & forgot-password flows honestly report `EMAIL_NOT_CONFIGURED` and never display passwords or tokens to the platform owner. **Note:** Render Free blocks outbound port `25` only — standard TLS/SSL SMTP ports **`587`** and **`465`** work reliably.
+
+**Simplest Secure SMTP Setup on Render Free (Choose One):**
+1. **Option A — Brevo (Sendinblue) Free Tier *(Recommended — no personal email exposure, 300 free emails/day)*:**
+   - Create a free account at `https://www.brevo.com`, verify your sender email address under **Senders & IP**, then generate an **SMTP Key** under **SMTP & API**.
+   - In **Render Dashboard → Environment**, set:
+     - `APP_PUBLIC_URL=https://machinemq.onrender.com`
+     - `SMTP_HOST=smtp-relay.brevo.com`
+     - `SMTP_PORT=587`
+     - `SMTP_USERNAME=<your Brevo SMTP login>`
+     - `SMTP_PASSWORD=<your Brevo SMTP key>` *(mark secret)*
+     - `SMTP_USE_TLS=true`
+     - `SMTP_USE_SSL=false`
+     - `SMTP_FROM_EMAIL=<verified sender email>`
+     - `SMTP_FROM_NAME=MachinaIQ`
+2. **Option B — Google Workspace / Gmail App Password *(Fastest for small pilot, requires 2-Step Verification)*:**
+   - Enable 2-Step Verification on the sender Google account → **Security → App passwords** → generate a 16-character App Password (never use your real Gmail password).
+   - Set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, `SMTP_USE_SSL=false`, `SMTP_USERNAME=<sender@gmail.com>`, `SMTP_PASSWORD=<16-char app password>`, `SMTP_FROM_EMAIL=<sender@gmail.com>`.
+3. **Option C — Resend SMTP *(Simple transactional option, 100 free emails/day)*:**
+   - Verify domain at `https://resend.com`, set `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=465`, `SMTP_USE_TLS=false`, `SMTP_USE_SSL=true`, `SMTP_USERNAME=resend`, `SMTP_PASSWORD=<API key>`.
 
 | Variable | Example / Description |
 | :--- | :--- |
 | `APP_PUBLIC_URL` | `https://machinemq.onrender.com` |
-| `SMTP_HOST` | e.g., `smtp.gmail.com` or transactional SMTP host |
+| `SMTP_HOST` | e.g., `smtp-relay.brevo.com` / `smtp.gmail.com` |
 | `SMTP_PORT` | `587` (STARTTLS) or `465` (SSL) |
 | `SMTP_USERNAME` | SMTP login username |
-| `SMTP_PASSWORD` | SMTP password / app password (**secret**) |
+| `SMTP_PASSWORD` | SMTP password / API key / app password (**secret**) |
 | `SMTP_USE_TLS` | `true` (for port `587`) |
 | `SMTP_USE_SSL` | `false` (`true` for port `465`) |
 | `SMTP_FROM_EMAIL` | Verified sender email address |
@@ -27,6 +46,24 @@
 - `ACTIVATION_TOKEN_TTL_HOURS=48`
 - `PASSWORD_RESET_TOKEN_TTL_MINUTES=60`
 - `EMAIL_VERIFY_TOKEN_TTL_HOURS=24`
+
+**Hardening Confirmed on Release Candidate (`feat/client-privacy-rbac`):**
+- `POST /api/v1/admin/clients/{company_id}/users` returns **`403 Forbidden`** (audited as `ADMIN_CLIENT_USER_CREATE_DENIED`); owners cannot add admins or operators to existing client workspaces or redirect activation emails.
+- `PATCH /api/v1/admin/clients/{company_id}/users/{user_id}` accepts only `is_active` and ignores injected `email`, `role`, or `password` fields.
+- `POST /api/v1/admin/clients/{company_id}/users/{user_id}/resend-activation` accepts no email parameter, sends strictly to `user.email`, and fails `400` once activated.
+- `GET /api/v1/admin/audit-logs` enforces both `audit_scope == 'PLATFORM'` **and** an explicit platform-action allowlist plus metadata-safe `updated_values` key filtering; `i9e5f6a7b801` no longer marks arbitrary `company_id IS NULL` rows as `PLATFORM`.
+- Zero impersonation endpoints exist anywhere in `backend/app/api/`.
+- `ensure_system_baseline()` in `bootstrap_service.py` never overwrites existing `password_hash`, `email`, `activation_status`, or `is_active` on restarts.
+
+**Private Password Rotation Procedure for Existing Clients (Zero Owner Exposure):**
+1. Do **not** ask clients for their new passwords or reset them from Super Admin (blocked `403`).
+2. After deploying `i9e5f6a7b801` and configuring SMTP on Render, ask each existing client administrator (including `DEFAULT`):
+   - Sign in with their existing password **once**.
+   - Open **Settings → My Account & Security → Change Password**: enter current password, choose a new strong private password (8+ chars, letters & numbers), confirm, and click **Update Password** *(automatically signs out all other active devices)*.
+   - Open **Settings → My Account & Security → Update Recovery Email (Verified)**: enter current password + their own company email, then click the verification link delivered to that inbox.
+   - Verify future self-service recovery works via **Forgot password?** on `/login`.
+3. Optionally **revoke and regenerate** any legacy desktop `MachinaIQ_Sync.exe` tokens under **Settings → Windows Desktop Two-Way Sync**.
+4. **Once rotated, Render restart will NOT revert the password** — even if `DEFAULT_CLIENT_PASSWORD` still exists in Render env vars (and removing `DEFAULT_CLIENT_PASSWORD` from Render env after rotation is recommended for cleanliness).
 
 **Safe Cutover Steps (ONLY after explicit owner approval — not yet deployed):**
 1. Take a fresh Neon branch backup of `production` and run read-only `pg_dump` parity check.

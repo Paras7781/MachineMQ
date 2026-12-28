@@ -11,7 +11,7 @@ import zipfile
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -23,7 +23,7 @@ from app.models.machine import Machine
 from app.models.sync import SyncClient
 from app.models.system import AuditLog
 from app.services.account_token_service import PURPOSE_ACTIVATION, issue_account_token
-from app.services.audit_service import record_audit
+from app.services.audit_service import PLATFORM_AUDIT_ACTIONS, record_audit
 from app.services.email_service import send_activation_email
 from app.services.licensing_service import (
     ACCESS_ACTIVE_DEMO,
@@ -597,84 +597,28 @@ def set_retention(
 @router.post("/clients/{company_id}/users", status_code=status.HTTP_201_CREATED)
 def add_client_user(
     company_id: int,
-    payload: CreateClientUserRequest,
+    _payload: CreateClientUserRequest,
     owner: WorkspaceActor = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
-    company = db.get(Company, company_id)
-    if not company:
-        raise HTTPException(status_code=404, detail="Client workspace not found.")
-    uname = payload.username.strip()
-    if db.scalar(select(User.id).where(User.username == uname)):
-        raise HTTPException(status_code=409, detail=f"Username '{uname}' already exists.")
-    role = (payload.role or "CLIENT_ADMIN").strip().upper()
-    if role not in ("CLIENT_ADMIN", "OPERATOR"):
-        raise HTTPException(status_code=400, detail="Role must be CLIENT_ADMIN or OPERATOR.")
-    email = payload.email.strip().lower()
-    if "@" not in email or "." not in email.split("@")[-1]:
-        raise HTTPException(status_code=400, detail="A valid email address is required for private account activation.")
-
-    cnt = int(db.scalar(select(func.count(User.id)).where(User.company_id == company.id)) or 0) + 1
-    user = User(
-        company_id=company.id,
-        employee_id=f"{company.code}-USR-{cnt}"[:32],
-        username=uname,
-        full_name=payload.full_name.strip()[:150],
-        email=email,
-        password_hash=hash_password(generate_secure_password(32)),
-        is_super_admin=False,
-        role=role,
-        activation_status="PENDING_ACTIVATION",
-        is_active=True,
-    )
-    db.add(user)
-    db.flush()
-
-    raw_tok, _tok_row = issue_account_token(
-        db,
-        user=user,
-        purpose=PURPOSE_ACTIVATION,
-        target_email=email,
-        created_by_user_id=owner.id,
-    )
-    delivery = send_activation_email(
-        to_email=email,
-        full_name=user.full_name,
-        company_name=company.name,
-        username=user.username,
-        raw_token=raw_tok,
-        ttl_hours=int(get_settings().ACTIVATION_TOKEN_TTL_HOURS),
-    )
+    """Blocked for client privacy: Platform owners cannot add accounts into existing client workspaces."""
+    safe_cid = company_id if db.get(Company, company_id) is not None else None
     record_audit(
         db,
-        company_id=company.id,
+        company_id=safe_cid,
         actor_user_id=owner.id,
         actor_username=owner.username,
-        action="ADMIN_CLIENT_USER_CREATED",
-        entity_type="user",
-        entity_id=user.id,
-        updated_values={
-            "username": uname,
-            "company_code": company.code,
-            "role": role,
-            "activation_status": "PENDING_ACTIVATION",
-            "delivery_status": delivery["delivery_status"],
-        },
+        action="ADMIN_CLIENT_USER_CREATE_DENIED",
+        entity_type="company",
+        entity_id=company_id,
+        reason="Denied owner attempt to create an additional account inside an existing client workspace",
         audit_scope="PLATFORM",
     )
     db.commit()
-    return {
-        "user": {
-            "id": user.id,
-            "username": user.username,
-            "full_name": user.full_name,
-            "email": user.email,
-            "role": user.role,
-            "activation_status": user.activation_status,
-            "is_active": user.is_active,
-        },
-        "email_delivery": delivery,
-    }
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Platform owners cannot add users or administrators to existing client workspaces. Client Admins manage their own employees privately in Settings.",
+    )
 
 
 @router.post("/clients/{company_id}/users/{user_id}/resend-activation")
@@ -816,6 +760,38 @@ def export_client_data(
     )
 
 
+_SAFE_PLATFORM_DETAIL_KEYS = {
+    "code",
+    "name",
+    "company_code",
+    "license_type",
+    "license_status",
+    "is_lifetime",
+    "expires_at",
+    "days",
+    "retention_days",
+    "initial_username",
+    "activation_status",
+    "delivery_status",
+    "revoked_sessions",
+    "is_active",
+    "role",
+}
+
+
+def _filter_platform_details(raw_json: Optional[str]) -> Optional[dict]:
+    if not raw_json:
+        return None
+    try:
+        parsed = json.loads(raw_json)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    filtered = {k: v for k, v in parsed.items() if k in _SAFE_PLATFORM_DETAIL_KEYS}
+    return filtered or None
+
+
 @router.get("/audit-logs")
 def list_platform_audit_logs(
     company_id: Optional[int] = Query(None),
@@ -823,7 +799,13 @@ def list_platform_audit_logs(
     _owner: WorkspaceActor = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
-    stmt = select(AuditLog).where(AuditLog.audit_scope == "PLATFORM")
+    stmt = select(AuditLog).where(
+        AuditLog.audit_scope == "PLATFORM",
+        or_(
+            AuditLog.action.like("ADMIN_%"),
+            AuditLog.action.in_(PLATFORM_AUDIT_ACTIONS),
+        ),
+    )
     if company_id is not None:
         stmt = stmt.where(AuditLog.company_id == company_id)
     rows = db.scalars(stmt.order_by(AuditLog.created_at.desc()).limit(page_size)).all()
@@ -839,7 +821,7 @@ def list_platform_audit_logs(
             "entity_type": r.entity_type,
             "entity_id": r.entity_id,
             "reason": r.reason,
-            "updated_values": json.loads(r.updated_values_json) if r.updated_values_json else None,
+            "updated_values": _filter_platform_details(r.updated_values_json),
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in rows

@@ -455,9 +455,11 @@ describe("MachinaIQ UI components", () => {
         });
         const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         render(<QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <OperatorWorkspacePage planningYear={2026} planningMonth={12}/>
-        </MemoryRouter>
+        <AuthProvider>
+          <MemoryRouter>
+            <OperatorWorkspacePage planningYear={2026} planningMonth={12}/>
+          </MemoryRouter>
+        </AuthProvider>
       </QueryClientProvider>);
         // M2 runs active overrun unplanned job first
         expect(await screen.findByText(/Unplanned \/ Extra Machining/i)).toBeInTheDocument();

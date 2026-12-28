@@ -97,8 +97,7 @@ def upgrade() -> None:
         """
         UPDATE audit_logs
         SET audit_scope = 'PLATFORM'
-        WHERE company_id IS NULL
-           OR action LIKE 'ADMIN_%'
+        WHERE action LIKE 'ADMIN_%'
            OR action IN (
                'OWNER_LOGIN',
                'LOGIN_BLOCKED_LICENSE',
@@ -108,7 +107,8 @@ def upgrade() -> None:
                'PASSWORD_RESET_REQUESTED',
                'PASSWORD_RESET_COMPLETED',
                'EMAIL_CHANGE_REQUESTED',
-               'EMAIL_CHANGE_VERIFIED'
+               'EMAIL_CHANGE_VERIFIED',
+               'WORKSPACE_SECURITY_UPDATE'
            )
         """
     )

@@ -60,7 +60,7 @@ def _sanitize(data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 def _infer_audit_scope(action: str, resolved_company_id: Optional[int], explicit_scope: Optional[str]) -> str:
     if explicit_scope in ("PLATFORM", "CLIENT"):
         return explicit_scope
-    if resolved_company_id is None or action.startswith("ADMIN_") or action in PLATFORM_AUDIT_ACTIONS:
+    if action.startswith("ADMIN_") or action in PLATFORM_AUDIT_ACTIONS:
         return "PLATFORM"
     return "CLIENT"
 
