@@ -658,3 +658,161 @@ def test_owner_cannot_add_users_redirect_email_read_legacy_audits_or_reset_via_b
     finally:
         s.DEFAULT_CLIENT_USERNAME, s.DEFAULT_CLIENT_PASSWORD = orig_def_u, orig_def_p
         s.OWNER_ADMIN_USERNAME, s.OWNER_ADMIN_PASSWORD = orig_own_u, orig_own_p
+
+
+def test_brevo_https_api_provider_activation_recovery_email_verify_and_errors(client, caplog):
+    """Verify Brevo v3 HTTPS API payload format, full token flows, timeouts, error statuses & zero secret logging."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import logging
+    import threading
+    import time
+    from app.core.config import get_settings
+
+    captured_reqs: list[dict] = []
+    mode = {"status": 201, "delay": 0.0}
+
+    class _BrevoHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            captured_reqs.append({
+                "path": self.path,
+                "api_key": self.headers.get("api-key"),
+                "content_type": self.headers.get("Content-Type"),
+                "body": json.loads(raw),
+            })
+            if mode["delay"] > 0:
+                time.sleep(mode["delay"])
+            self.send_response(mode["status"])
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if 200 <= mode["status"] < 300:
+                self.wfile.write(b'{"messageId":"<mock@brevo.test>"}')
+            else:
+                self.wfile.write(b'{"code":"unauthorized","message":"sensitive-provider-echo"}')
+
+    httpd = HTTPServer(("127.0.0.1", 0), _BrevoHandler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+
+    s = get_settings()
+    saved = (
+        s.EMAIL_PROVIDER,
+        s.BREVO_API_KEY,
+        s.BREVO_API_URL,
+        s.EMAIL_FROM_EMAIL,
+        s.EMAIL_FROM_NAME,
+        s.EMAIL_TIMEOUT_SECONDS,
+        s.APP_PUBLIC_URL,
+    )
+    test_api_key = "xkeysib-TEST-SECRET-API-KEY-DO-NOT-LOG"
+    s.EMAIL_PROVIDER = "brevo_api"
+    s.BREVO_API_KEY = test_api_key
+    s.BREVO_API_URL = f"http://127.0.0.1:{port}/v3/smtp/email"
+    s.EMAIL_FROM_EMAIL = "noreply@machinaiq.test"
+    s.EMAIL_FROM_NAME = "MachinaIQ Test"
+    s.EMAIL_TIMEOUT_SECONDS = 3
+    s.APP_PUBLIC_URL = "https://machinemq.onrender.com"
+
+    try:
+        caplog.set_level(logging.WARNING)
+        owner_h = _owner_headers(client)
+
+        # 1. Activation email sent via Brevo HTTPS JSON API
+        r = client.post(
+            "/api/v1/admin/clients",
+            headers=owner_h,
+            json={
+                "code": "BREVO",
+                "name": "Brevo Precision Pvt Ltd",
+                "contact_email": "brevo.client@example.test",
+                "admin_username": "brevo_admin",
+                "license_type": "DEMO",
+                "duration_days": 14,
+            },
+        )
+        assert r.status_code == 201, r.text
+        deliv = r.json()["email_delivery"]
+        assert deliv["email_sent"] is True
+        assert deliv["delivery_status"] == "SENT"
+        assert deliv["provider"] == "brevo_api"
+        assert test_api_key not in json.dumps(r.json())
+
+        assert len(captured_reqs) == 1
+        req1 = captured_reqs[0]
+        assert req1["path"] == "/v3/smtp/email"
+        assert req1["api_key"] == test_api_key
+        assert req1["content_type"] == "application/json"
+        assert req1["body"]["sender"] == {"name": "MachinaIQ Test", "email": "noreply@machinaiq.test"}
+        assert req1["body"]["to"] == [{"email": "brevo.client@example.test"}]
+        act_tok = re.search(r"https://machinemq\.onrender\.com/activate\?token=([A-Za-z0-9_\-]+)", req1["body"]["textContent"]).group(1)
+        assert act_tok not in json.dumps(r.json())
+
+        assert client.post("/api/v1/auth/activate", json={"token": act_tok, "new_password": "BrevoPass!2026", "confirm_password": "BrevoPass!2026"}).status_code == 200
+
+        # 2. Password reset via Brevo API
+        fp = client.post("/api/v1/auth/forgot-password", json={"email": "brevo.client@example.test"})
+        assert fp.status_code == 200 and fp.json()["email_delivery_configured"] is True
+        assert len(captured_reqs) == 2
+        rst_tok = re.search(r"/reset-password\?token=([A-Za-z0-9_\-]+)", captured_reqs[1]["body"]["textContent"]).group(1)
+        assert client.post("/api/v1/auth/reset-password", json={"token": rst_tok, "new_password": "BrevoReset!99", "confirm_password": "BrevoReset!99"}).status_code == 200
+
+        # 3. Email verification via Brevo API
+        bh = auth_headers(client, "brevo_admin", "BrevoReset!99")
+        ev = client.post("/api/v1/auth/request-email-change", headers=bh, json={"current_password": "BrevoReset!99", "new_email": "new.brevo@example.test"})
+        assert ev.status_code == 200 and ev.json()["email_sent"] is True
+        ver_tok = re.search(r"/verify-email\?token=([A-Za-z0-9_\-]+)", captured_reqs[2]["body"]["textContent"]).group(1)
+        assert client.post("/api/v1/auth/verify-email", json={"token": ver_tok}).status_code == 200
+        assert client.get("/api/v1/auth/me", headers=bh).json()["email"] == "new.brevo@example.test"
+
+        # 4. Auth failure (HTTP 401), rate limit (429), insecure non-local HTTP URL, and missing API key
+        mode["status"] = 401
+        res_401 = email_service._send_brevo_api("secret.rcpt@example.test", "Subj", "https://machinemq.onrender.com/activate?token=SECRET_TOK_401")
+        assert res_401["email_sent"] is False and res_401["delivery_status"] == "DELIVERY_FAILED"
+        assert "authentication failed" in res_401["message"].lower()
+
+        mode["status"] = 429
+        res_429 = email_service._send_brevo_api("secret.rcpt@example.test", "Subj", "body")
+        assert res_429["email_sent"] is False and "rate limit" in res_429["message"].lower()
+
+        mode["status"] = 201
+        mode["delay"] = 3.6
+        res_to = email_service._send_brevo_api("secret.rcpt@example.test", "Subj", "body")
+        assert res_to["email_sent"] is False and res_to["delivery_status"] == "DELIVERY_FAILED"
+        mode["delay"] = 0.0
+
+        s.BREVO_API_URL = "http://api.brevo.com/v3/smtp/email"
+        res_http = email_service._send_brevo_api("secret.rcpt@example.test", "Subj", "body")
+        assert res_http["email_sent"] is False and "https" in res_http["message"].lower()
+
+        s.BREVO_API_URL = f"http://127.0.0.1:{port}/v3/smtp/email"
+        s.BREVO_API_KEY = ""
+        res_nocfg = email_service._dispatch_email("secret.rcpt@example.test", "Subj", "body")
+        assert res_nocfg["email_sent"] is False and res_nocfg["delivery_status"] == "EMAIL_NOT_CONFIGURED"
+
+        # 5. Confirm zero secrets, tokens, or recipient emails leaked into logs!
+        log_blob = caplog.text
+        assert test_api_key not in log_blob
+        assert act_tok not in log_blob
+        assert rst_tok not in log_blob
+        assert ver_tok not in log_blob
+        assert "SECRET_TOK_401" not in log_blob
+        assert "secret.rcpt@example.test" not in log_blob
+        assert "sensitive-provider-echo" not in log_blob
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        t.join(timeout=2)
+        (
+            s.EMAIL_PROVIDER,
+            s.BREVO_API_KEY,
+            s.BREVO_API_URL,
+            s.EMAIL_FROM_EMAIL,
+            s.EMAIL_FROM_NAME,
+            s.EMAIL_TIMEOUT_SECONDS,
+            s.APP_PUBLIC_URL,
+        ) = saved

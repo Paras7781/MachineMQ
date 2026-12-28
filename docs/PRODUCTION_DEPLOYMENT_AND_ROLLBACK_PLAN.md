@@ -8,39 +8,31 @@
 - Adds `account_tokens` table (stores **SHA-256 salted hashes only** — never plaintext tokens).
 - Adds `audit_logs.audit_scope` (`PLATFORM` vs `CLIENT`) and backfills existing rows accurately.
 
-**Required Render Environment Variables for Email Delivery (SMTP):**
-> **Important:** Until SMTP is configured, onboarding & forgot-password flows honestly report `EMAIL_NOT_CONFIGURED` and never display passwords or tokens to the platform owner. **Note:** Render Free blocks outbound port `25` only — standard TLS/SSL SMTP ports **`587`** and **`465`** work reliably.
+**Required Render Environment Variables for Email Delivery (Brevo HTTPS API):**
+> **Important:** Render Free blocks **all** outbound SMTP ports (**`25`**, **`465`**, and **`587`**). On Render Free, use **Brevo's HTTPS transactional API** (`https://api.brevo.com/v3/smtp/email`, outbound port **`443`**). The existing SMTP sender remains preserved in code as an optional provider for paid/self-hosted environments allowing outbound SMTP.
+> Until a provider is configured, onboarding & forgot-password flows honestly report `EMAIL_NOT_CONFIGURED` and never display passwords or tokens to the platform owner.
 
-**Simplest Secure SMTP Setup on Render Free (Choose One):**
-1. **Option A — Brevo (Sendinblue) Free Tier *(Recommended — no personal email exposure, 300 free emails/day)*:**
-   - Create a free account at `https://www.brevo.com`, verify your sender email address under **Senders & IP**, then generate an **SMTP Key** under **SMTP & API**.
-   - In **Render Dashboard → Environment**, set:
-     - `APP_PUBLIC_URL=https://machinemq.onrender.com`
-     - `SMTP_HOST=smtp-relay.brevo.com`
-     - `SMTP_PORT=587`
-     - `SMTP_USERNAME=<your Brevo SMTP login>`
-     - `SMTP_PASSWORD=<your Brevo SMTP key>` *(mark secret)*
-     - `SMTP_USE_TLS=true`
-     - `SMTP_USE_SSL=false`
-     - `SMTP_FROM_EMAIL=<verified sender email>`
-     - `SMTP_FROM_NAME=MachinaIQ`
-2. **Option B — Google Workspace / Gmail App Password *(Fastest for small pilot, requires 2-Step Verification)*:**
-   - Enable 2-Step Verification on the sender Google account → **Security → App passwords** → generate a 16-character App Password (never use your real Gmail password).
-   - Set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, `SMTP_USE_SSL=false`, `SMTP_USERNAME=<sender@gmail.com>`, `SMTP_PASSWORD=<16-char app password>`, `SMTP_FROM_EMAIL=<sender@gmail.com>`.
-3. **Option C — Resend SMTP *(Simple transactional option, 100 free emails/day)*:**
-   - Verify domain at `https://resend.com`, set `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=465`, `SMTP_USE_TLS=false`, `SMTP_USE_SSL=true`, `SMTP_USERNAME=resend`, `SMTP_PASSWORD=<API key>`.
+**Recommended Setup — Brevo HTTPS API (Render Free Compatible, 300 free emails/day):**
+1. Create a free account at `https://www.brevo.com`, verify your sender email address under **Senders, Domains & Dedicated IPs**, and generate an **API Key** (not SMTP key) under **SMTP & API → API Keys**.
+2. In **Render Dashboard → Environment**, set:
+   - `APP_PUBLIC_URL=https://machinemq.onrender.com`
+   - `EMAIL_PROVIDER=brevo_api` *(or leave `auto` — automatically selects `brevo_api` when `BREVO_API_KEY` is set)*
+   - `BREVO_API_KEY=<your Brevo v3 API key>` *(mark secret)*
+   - `EMAIL_FROM_EMAIL=<verified sender email>`
+   - `EMAIL_FROM_NAME=MachinaIQ`
 
-| Variable | Example / Description |
-| :--- | :--- |
-| `APP_PUBLIC_URL` | `https://machinemq.onrender.com` |
-| `SMTP_HOST` | e.g., `smtp-relay.brevo.com` / `smtp.gmail.com` |
-| `SMTP_PORT` | `587` (STARTTLS) or `465` (SSL) |
-| `SMTP_USERNAME` | SMTP login username |
-| `SMTP_PASSWORD` | SMTP password / API key / app password (**secret**) |
-| `SMTP_USE_TLS` | `true` (for port `587`) |
-| `SMTP_USE_SSL` | `false` (`true` for port `465`) |
-| `SMTP_FROM_EMAIL` | Verified sender email address |
-| `SMTP_FROM_NAME` | `MachinaIQ` |
+**Optional SMTP Fallback (Paid Render / Self-Hosted Only — Blocked on Render Free):**
+- Set `EMAIL_PROVIDER=smtp`, `SMTP_HOST`, `SMTP_PORT` (`587`/`465`), `SMTP_USERNAME`, `SMTP_PASSWORD` *(secret)*, `SMTP_USE_TLS`, `SMTP_USE_SSL`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`.
+
+| Variable | Example / Default | Required | Purpose |
+| :--- | :--- | :---: | :--- |
+| `APP_PUBLIC_URL` | `https://machinemq.onrender.com` | Yes | Base URL used inside emailed activation, reset & verification links |
+| `EMAIL_PROVIDER` | `auto` (`brevo_api` \| `smtp` \| `none`) | Optional | Selects email transport (`auto` prefers `brevo_api`) |
+| `BREVO_API_KEY` | *(secret)* | Yes (Render Free) | Brevo v3 transactional HTTPS API key |
+| `BREVO_API_URL` | `https://api.brevo.com/v3/smtp/email` | Optional | Must use HTTPS (loopback HTTP allowed only for local tests) |
+| `EMAIL_FROM_EMAIL` | Verified sender email | Yes | Sender address (falls back to `SMTP_FROM_EMAIL`) |
+| `EMAIL_FROM_NAME` | `MachinaIQ` | Optional | Sender display name |
+| `EMAIL_TIMEOUT_SECONDS` | `15` | Optional | Bounded request timeout (`3`–`60` seconds) |
 
 **Optional Token TTL Overrides (defaults shown):**
 - `ACTIVATION_TOKEN_TTL_HOURS=48`

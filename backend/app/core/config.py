@@ -49,7 +49,15 @@ class Settings(BaseSettings):
     OPENAPI_ENABLED: bool = True
 
     # Transactional email delivery (optional; never fakes delivery when unconfigured)
+    # EMAIL_PROVIDER: "auto" | "brevo_api" | "smtp" | "none"
+    # Render Free blocks outbound SMTP ports 25/465/587, so "brevo_api" (HTTPS 443) is recommended on Render.
     APP_PUBLIC_URL: str = ""
+    EMAIL_PROVIDER: str = "auto"
+    EMAIL_FROM_EMAIL: str = ""
+    EMAIL_FROM_NAME: str = ""
+    EMAIL_TIMEOUT_SECONDS: int = 15
+    BREVO_API_KEY: str = ""
+    BREVO_API_URL: str = "https://api.brevo.com/v3/smtp/email"
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USERNAME: str = ""

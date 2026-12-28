@@ -42,26 +42,28 @@ MachinaIQ enforces strict separation across three backend-verified roles. All pe
 
 ## 3. Email Delivery Infrastructure & Required Render Environment Variables
 
-Current codebase inspection found **no SMTP or transactional email provider configured**. MachinaIQ uses Python's standard-library `smtplib` + TLS/SSL (`backend/app/services/email_service.py`) with zero new runtime dependencies.
+Render Free blocks outbound SMTP ports **`25`, `465`, and `587`**. MachinaIQ uses Python's standard library (`backend/app/services/email_service.py`, zero new runtime dependencies) with two configurable providers:
+- **Primary (Render Free compatible):** Brevo HTTPS transactional API (`https://api.brevo.com/v3/smtp/email`, outbound port **`443`**).
+- **Optional fallback (hosts allowing SMTP):** Standard `smtplib` + TLS/SSL.
 
-When SMTP is not configured:
+When no email provider is configured:
 - MachinaIQ **does not pretend emails were sent**.
 - MachinaIQ **does not expose activation/recovery tokens to the Super Admin or API caller**.
 - Responses honestly report `email_sent: false` and `delivery_status: "EMAIL_NOT_CONFIGURED"`.
 
-Required environment variables to enable live email delivery on Render:
+Required environment variables on Render Free (`EMAIL_PROVIDER=brevo_api` or `auto`):
 
 | Variable | Example / Default | Required | Purpose |
 | --- | --- | :---: | --- |
 | `APP_PUBLIC_URL` | `https://machinemq.onrender.com` | Yes | Base URL used inside emailed activation, reset, and verification links |
-| `SMTP_HOST` | `smtp.resend.com` / `smtp.gmail.com` / `smtp-relay.brevo.com` | Yes | SMTP relay hostname |
-| `SMTP_PORT` | `587` (STARTTLS) or `465` (SSL) | Yes | SMTP port |
-| `SMTP_USERNAME` | *(secret)* | Yes | SMTP auth username / API user |
-| `SMTP_PASSWORD` | *(secret)* | Yes | SMTP auth password / app password / API key |
-| `SMTP_USE_TLS` | `true` | Optional | Enable STARTTLS (`587`) |
-| `SMTP_USE_SSL` | `false` | Optional | Enable implicit TLS (`465`) |
-| `SMTP_FROM_EMAIL` | `noreply@yourdomain.com` | Yes | Verified sender email address |
-| `SMTP_FROM_NAME` | `MachinaIQ` | Optional | Sender display name |
+| `EMAIL_PROVIDER` | `auto` (`brevo_api` \| `smtp` \| `none`) | Optional | Selects transport (`auto` prefers `brevo_api`, then `smtp`) |
+| `BREVO_API_KEY` | *(secret)* | Yes (Render Free) | Brevo v3 HTTPS API key (`api-key` header) |
+| `BREVO_API_URL` | `https://api.brevo.com/v3/smtp/email` | Optional | HTTPS endpoint (loopback HTTP allowed for local tests only) |
+| `EMAIL_FROM_EMAIL` | `noreply@yourdomain.com` | Yes | Verified sender address (falls back to `SMTP_FROM_EMAIL`) |
+| `EMAIL_FROM_NAME` | `MachinaIQ` | Optional | Sender display name |
+| `EMAIL_TIMEOUT_SECONDS` | `15` | Optional | Bounded request timeout (`3`–`60` seconds) |
+
+Optional SMTP variables (only for environments allowing outbound SMTP `587`/`465`): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `SMTP_USE_SSL`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`.
 
 ## 4. Audit Log Separation
 
