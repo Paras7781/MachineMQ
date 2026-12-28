@@ -25,6 +25,7 @@ const EDITABLE_KEYS = [
     "machine_name",
 ];
 function fromServerRow(r) {
+    const isIncomplete = Boolean(r.is_incomplete) || Number(r.required_hr) <= 0;
     return {
         client_row_id: `db-${r.job_id}`,
         job_id: r.job_id,
@@ -33,10 +34,11 @@ function fromServerRow(r) {
         job_order_no: r.job_order_no,
         item_description: r.item_description,
         item_no: r.item_no,
-        required_hr: String(r.required_hr),
+        required_hr: isIncomplete && Number(r.required_hr) === 0 ? "" : String(r.required_hr),
         completed_hrs: String(r.completed_hrs),
         work_status: r.work_status,
         machine_name: r.machine_name || "",
+        is_incomplete: isIncomplete,
         is_urgent: r.is_urgent,
         is_dirty: false,
         is_draft: false,
@@ -47,10 +49,12 @@ function fromServerRow(r) {
     };
 }
 function calcBalance(reqStr, compStr) {
+    if (String(reqStr ?? "").trim() === "")
+        return { bal: null, overrun: 0 };
     const req = Number(reqStr);
     const comp = Number(compStr || 0);
-    if (!Number.isFinite(req) || !Number.isFinite(comp))
-        return { bal: 0, overrun: 0 };
+    if (!Number.isFinite(req) || !Number.isFinite(comp) || req <= 0)
+        return { bal: null, overrun: 0 };
     const diff = req - comp;
     return {
         bal: Math.round(Math.max(0, diff) * 100) / 100,
@@ -77,7 +81,17 @@ function isRowReadyToSave(r) {
     if (!r.is_dirty)
         return false;
     if (r.is_draft) {
-        return Boolean(r.job_order_no.trim() && r.item_description.trim() && r.required_hr.trim() !== "");
+        const compTrim = String(r.completed_hrs ?? "").trim();
+        const hasComp = compTrim !== "" && compTrim !== "0" && compTrim !== "0.0";
+        const hasStat = String(r.work_status ?? "").trim() !== "" && String(r.work_status).toUpperCase() !== "PENDING";
+        return Boolean(
+            String(r.job_order_no ?? "").trim() ||
+            String(r.item_description ?? "").trim() ||
+            String(r.required_hr ?? "").trim() !== "" ||
+            String(r.machine_name ?? "").trim() ||
+            hasComp ||
+            hasStat
+        );
     }
     return true;
 }
@@ -110,6 +124,7 @@ export function SpreadsheetView() {
     const [importOpen, setImportOpen] = useState(false);
     const [importFile, setImportFile] = useState(null);
     const [importUpdateExisting, setImportUpdateExisting] = useState(true);
+    const [importOverwriteBlanks, setImportOverwriteBlanks] = useState(false);
     const [importPreview, setImportPreview] = useState(null);
     const [importErr, setImportErr] = useState(null);
     const gridRef = useRef(null);
@@ -224,6 +239,9 @@ export function SpreadsheetView() {
                     return r;
                 if (outcome.status === "saved" && outcome.server_row) {
                     return fromServerRow(outcome.server_row);
+                }
+                if (outcome.status === "skipped") {
+                    return { ...r, is_dirty: false, error_msg: null, error_col: null };
                 }
                 if (outcome.status === "conflict") {
                     conflictCount += 1;
@@ -662,6 +680,7 @@ export function SpreadsheetView() {
                 throw new Error("Choose an .xlsx or .csv file first.");
             const fd = new FormData();
             fd.append("file", importFile);
+            fd.append("overwrite_blanks", String(importOverwriteBlanks));
             if (commit)
                 fd.append("update_existing", String(importUpdateExisting));
             return apiFetch(commit ? "/imports/commit" : "/imports/preview", {
@@ -853,10 +872,14 @@ export function SpreadsheetView() {
                     {COLUMNS.slice(1).map((col) => {
                     if (col.key === "balance_hrs") {
                         return (<td key="balance_hrs" className="border-r border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums dark:border-slate-800 dark:bg-slate-800/30">
-                            <span>{bal}</span>
-                            {overrun > 0 && (<span className="ml-1 rounded bg-red-100 px-1 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">
-                                +{overrun}
-                              </span>)}
+                            {bal === null ? (<span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" title="Enter Required hr to calculate Balance Hrs and enable scheduling">
+                                Incomplete
+                              </span>) : (<>
+                                <span>{bal}</span>
+                                {overrun > 0 && (<span className="ml-1 rounded bg-red-100 px-1 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                                    +{overrun}
+                                  </span>)}
+                              </>)}
                           </td>);
                     }
                     const edIdx = EDITABLE_KEYS.indexOf(col.key);
@@ -972,6 +995,10 @@ export function SpreadsheetView() {
               <input type="checkbox" checked={importUpdateExisting} onChange={(e) => setImportUpdateExisting(e.target.checked)}/>
               Update matching existing jobs
             </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={importOverwriteBlanks} onChange={(e) => setImportOverwriteBlanks(e.target.checked)}/>
+              Overwrite existing values with blank cells
+            </label>
           </div>
           <div className="flex gap-2">
             <button type="button" disabled={!importFile || importMut.isPending} onClick={() => importMut.mutate(false)} className="rounded border border-navy-700 px-3 py-1.5 font-semibold text-navy-800 hover:bg-navy-50 disabled:opacity-50">
@@ -987,8 +1014,12 @@ export function SpreadsheetView() {
                 <span>Mode: <strong>{importPreview.is_dry_run ? "PREVIEW" : "IMPORTED"}</strong></span>
                 <span className="text-emerald-700">Valid: <strong>{importPreview.valid_rows}</strong></span>
                 <span className="text-red-700">Errors: <strong>{importPreview.error_rows}</strong></span>
+                {importPreview.warnings?.length > 0 && <span className="text-amber-700">Warnings: <strong>{importPreview.warnings.length}</strong></span>}
                 {!importPreview.is_dry_run && (<span>Created: <strong>{importPreview.created_jobs_count}</strong> • Updated: <strong>{importPreview.updated_jobs_count}</strong></span>)}
               </div>
+              {importPreview.warnings?.length > 0 && (<div className="max-h-32 overflow-y-auto rounded border border-amber-200 bg-amber-50 p-2 text-amber-900">
+                  {importPreview.warnings.map((w, idx) => (<div key={idx}>Row {w.row_number}: {w.message}</div>))}
+                </div>)}
               {importPreview.errors?.length > 0 && (<div className="max-h-40 overflow-y-auto rounded border border-red-200 bg-red-50 p-2 text-red-900">
                   {importPreview.errors.map((er, idx) => (<div key={idx}>Row {er.row_number} ({er.column_name}): {er.message}</div>))}
                 </div>)}

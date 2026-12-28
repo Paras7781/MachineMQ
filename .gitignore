@@ -6,6 +6,8 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
 *.db
@@ -46,8 +48,14 @@ sync_client/build/
 sync_client/dist/
 sync_client/*.spec
 
-# Logs & OS
+# Logs, Temp, Excel Lock Files & OS
 logs/
 *.log
+*.tmp
+*.tmp.xlsx
+*.bak
+~$*.xlsx
+~$*.xls
+*.swp
 .DS_Store
 Thumbs.db

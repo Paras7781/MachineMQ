@@ -2,8 +2,10 @@ import csv
 import io
 import re
 import uuid
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
 
 import openpyxl
 from openpyxl.styles import Alignment, Font
@@ -12,6 +14,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import get_settings
 from app.models.job import ToolJob
 from app.models.machine import Machine
 from app.reporting.csv_generator import sanitize_csv_cell
@@ -80,11 +83,67 @@ def _normalize_col_key(val: Any) -> str:
 
 
 def is_client_schedule_headers(raw_headers: List[Any]) -> bool:
-    norm = {_normalize_col_key(v) for v in raw_headers if v is not None and str(v).strip() != ""}
+    """Detect 9-column client schedule headers (even when optional columns are omitted).
+
+    Returns False for Monthly Planning matrix headers (e.g. 'Tool' + 'Required Machine'
+    or flattened 'YYYY-MM-DD_M1' columns) so they route to the planning-header parser.
+    """
+    non_empty = [str(v).strip() for v in raw_headers if v is not None and str(v).strip() != ""]
+    if not non_empty:
+        return False
+    norm = {_normalize_col_key(v) for v in non_empty}
+    has_date_matrix = any(re.match(r"^\d{4}-\d{2}-\d{2}_[A-Za-z0-9_-]+$", s) for s in non_empty)
+    has_legacy_planning = bool(norm & {"tool", "tool_name"}) and (
+        bool(norm & {"required_machine", "assigned_machine"}) or has_date_matrix
+    )
+    if has_legacy_planning or has_date_matrix:
+        return False
+    if "job_no" in norm and bool(norm & {"tool", "tool_name"}) and not (norm & {"job_order_no", "job_order_number", "job_order"}):
+        return False
     has_order = bool(norm & {"job_order_no", "job_order_number", "job_order"})
-    has_desc = bool(norm & {"item_description", "item_desc", "tool_name"})
+    has_desc = bool(norm & {"item_description", "item_desc"})
+    has_item_no = bool(norm & {"item_no", "item_number"})
     has_req = bool(norm & {"required_hr", "required_hrs", "required_hours"})
-    return has_order and (has_desc or has_req)
+    has_comp = bool(norm & {"completed_hrs", "completed_hr", "completed_hours"})
+    has_stat = bool(norm & {"work_status", "status"})
+    has_mach = bool(norm & {"machine_name", "machine_code", "machine"})
+    has_bal = bool(norm & {"balance_hrs", "balance_hr", "balance_hours"})
+    if has_order:
+        return True
+    recognized_count = sum([has_desc, has_item_no, has_req, has_comp, has_bal, has_stat, has_mach])
+    if has_desc and recognized_count >= 1:
+        return True
+    return recognized_count >= 2
+
+
+def generate_auto_job_number(
+    db: Session,
+    *,
+    company_id: int,
+    allocated_numbers: Optional[Set[str]] = None,
+) -> str:
+    """Generate a unique internal job identifier (AUTO-YYYYMM-NNNN) scoped to the company."""
+    ym = datetime.now(ZoneInfo(get_settings().COMPANY_TIMEZONE)).strftime("%Y%m")
+    prefix = f"AUTO-{ym}-"
+    existing_nums = db.scalars(
+        select(ToolJob.job_number).where(
+            ToolJob.company_id == company_id,
+            ToolJob.job_number.ilike(f"{prefix}%"),
+        )
+    ).all()
+    taken = {str(n).lower() for n in existing_nums}
+    if allocated_numbers:
+        taken |= {str(n).lower() for n in allocated_numbers}
+    max_seq = 0
+    for n in taken:
+        if n.startswith(prefix.lower()):
+            tail = n[len(prefix):]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+    seq = max_seq + 1
+    while f"{prefix}{seq:04d}".lower() in taken:
+        seq += 1
+    return f"{prefix}{seq:04d}"
 
 
 def _clean_item_no(val: Any, fallback: str = "1") -> str:
@@ -260,9 +319,10 @@ def generate_client_schedule_excel(
             ws.cell(row=r, column=2, value=item["job_order_no"]).font = base_font
             ws.cell(row=r, column=3, value=item["item_description"]).font = base_font
             ws.cell(row=r, column=4, value=item_no_val).font = base_font
-            ws.cell(row=r, column=5, value=item["required_hr"]).font = base_font
+            ws.cell(row=r, column=5, value=(item["required_hr"] if item["required_hr"] > 0 else None)).font = base_font
             ws.cell(row=r, column=6, value=item["completed_hrs"]).font = base_font
-            ws.cell(row=r, column=7, value=f"=MAX(0,E{r}-F{r})").font = base_font
+            bal_formula = f"=MAX(0,E{r}-F{r})" if item["required_hr"] > 0 else f'=IF(E{r}="","",MAX(0,E{r}-N(F{r})))'
+            ws.cell(row=r, column=7, value=bal_formula).font = base_font
             ws.cell(row=r, column=8, value=item["work_status"]).font = base_font
             ws.cell(row=r, column=9, value=item["machine_name"] or None).font = base_font
         max_validation_row = max(500, 2 + len(rows) + 100)
@@ -365,9 +425,10 @@ def parse_client_schedule_rows(
     machine_mapping_overrides: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
-    Parse either client-format XLSX (Sheet1 with 9 columns) or client-format CSV.
-    Validates machine names, work statuses, required/completed numbers, and duplicate keys
-    without silently discarding invalid rows.
+    Parse either client-format XLSX (Sheet1 with up to 9 columns) or client-format CSV.
+    Accepts partially filled rows and missing optional columns while strictly rejecting
+    invalid values (negative hours, formula errors, unknown machines, invalid statuses,
+    and explicit duplicate Job order no + Item no keys).
     """
     lower = filename.lower()
     raw_rows: List[Tuple[int, List[Any]]] = []
@@ -410,12 +471,12 @@ def parse_client_schedule_rows(
                 return idx
         return None
 
-    col_sr = _find(["sr_no", "s_no", "sno"])
+    col_sr = _find(["sr_no", "s_no", "sno", "serial"])
     col_order = _find(["job_order_no", "job_order_number", "job_order"])
-    col_desc = _find(["item_description", "item_desc", "tool_name", "description"])
+    col_desc = _find(["item_description", "item_desc", "tool_name", "description", "tool"])
     col_item = _find(["item_no", "item_number"])
-    col_req = _find(["required_hr", "required_hrs", "required_hours"])
-    col_comp = _find(["completed_hrs", "completed_hr", "completed_hours"])
+    col_req = _find(["required_hr", "required_hrs", "required_hours", "req_hrs"])
+    col_comp = _find(["completed_hrs", "completed_hr", "completed_hours", "comp_hrs"])
     col_stat = _find(["work_status", "status"])
     col_mach = _find(["machine_name", "machine_code", "machine"])
 
@@ -429,6 +490,7 @@ def parse_client_schedule_rows(
 
     parsed_rows: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
     seen_keys: set[Tuple[str, str]] = set()
     allocated_job_numbers: set[str] = set()
 
@@ -453,83 +515,78 @@ def parse_client_schedule_rows(
         v_mach = _cell(vals, col_mach)
         v_sr = _cell(vals, col_sr)
 
-        # Skip blank template rows (even when Sr no 2..7 is pre-filled, like reference Master_Schedule_2026_12.xlsx!)
+        # Ignore completely empty rows & blank template rows (even when Sr no is pre-filled)
         payload_cells = [v_order, v_desc, v_item, v_req, v_comp, v_stat, v_mach]
         if all(c is None or str(c).strip() == "" for c in payload_cells):
             continue
 
-        order_str = _clean_item_no(v_order, "")
+        provided_fields: Set[str] = set()
+        order_raw_str = _clean_item_no(v_order, "")
         desc_str = str(v_desc or "").strip()
         sr_str = _clean_item_no(v_sr, str(r_num - header_row_idx))
+        item_raw_present = v_item is not None and str(v_item).strip() != ""
         item_str = _clean_item_no(v_item, "1")
 
-        if not order_str:
-            errors.append(
-                {
-                    "sheet_name": sheet_name,
-                    "row_number": r_num,
-                    "column_name": "Job order no",
-                    "message": "Job order no is required",
-                    "raw_value": str(v_order or ""),
-                }
-            )
-            continue
+        if order_raw_str:
+            provided_fields.add("job_order_no")
+        if desc_str:
+            provided_fields.add("item_description")
+        if item_raw_present:
+            provided_fields.add("item_no")
 
-        if not desc_str:
-            errors.append(
-                {
-                    "sheet_name": sheet_name,
-                    "row_number": r_num,
-                    "column_name": "Item description",
-                    "message": "Item description is required",
-                    "raw_value": str(v_desc or ""),
-                }
-            )
-            continue
+        # Duplicate validation applies to explicitly provided (Job order no, Item no)
+        if order_raw_str:
+            dedup_key = (order_raw_str.lower(), item_str.lower())
+            if dedup_key in seen_keys:
+                errors.append(
+                    {
+                        "sheet_name": sheet_name,
+                        "row_number": r_num,
+                        "column_name": "Job order no / Item no",
+                        "message": f"Duplicate Job order no '{order_raw_str}' + Item no '{item_str}' in workbook",
+                        "raw_value": f"{order_raw_str}:{item_str}",
+                    }
+                )
+                continue
+            seen_keys.add(dedup_key)
 
-        dedup_key = (order_str.lower(), item_str.lower())
-        if dedup_key in seen_keys:
-            errors.append(
-                {
-                    "sheet_name": sheet_name,
-                    "row_number": r_num,
-                    "column_name": "Job order no / Item no",
-                    "message": f"Duplicate Job order no '{order_str}' + Item no '{item_str}' in workbook",
-                    "raw_value": f"{order_str}:{item_str}",
-                }
-            )
-            continue
-        seen_keys.add(dedup_key)
+        # Required hr is optional (incomplete job saved with 0.0h until entered)
+        req_h = 0.0
+        has_req = v_req is not None and str(v_req).strip() != ""
+        if has_req:
+            if _is_err(v_req):
+                errors.append(
+                    {
+                        "sheet_name": sheet_name,
+                        "row_number": r_num,
+                        "column_name": "Required hr",
+                        "message": f"Formula error '{v_req}' in Required hr",
+                        "raw_value": str(v_req),
+                    }
+                )
+                continue
+            try:
+                req_h = float(v_req)
+                if req_h < 0:
+                    raise ValueError("negative")
+            except (TypeError, ValueError):
+                errors.append(
+                    {
+                        "sheet_name": sheet_name,
+                        "row_number": r_num,
+                        "column_name": "Required hr",
+                        "message": f"Invalid Required hr value '{v_req}' (cannot be negative or non-numeric)",
+                        "raw_value": str(v_req),
+                    }
+                )
+                continue
+            if req_h > 0:
+                provided_fields.add("required_hr")
 
-        if v_req is None or str(v_req).strip() == "" or _is_err(v_req):
-            errors.append(
-                {
-                    "sheet_name": sheet_name,
-                    "row_number": r_num,
-                    "column_name": "Required hr",
-                    "message": "Required hr must be a positive number",
-                    "raw_value": str(v_req or ""),
-                }
-            )
-            continue
-        try:
-            req_h = float(v_req)
-            if req_h <= 0:
-                raise ValueError("must be > 0")
-        except (TypeError, ValueError):
-            errors.append(
-                {
-                    "sheet_name": sheet_name,
-                    "row_number": r_num,
-                    "column_name": "Required hr",
-                    "message": f"Invalid Required hr value '{v_req}'",
-                    "raw_value": str(v_req),
-                }
-            )
-            continue
-
+        # Completed hrs defaults to 0.0 when blank
         comp_h = 0.0
-        if v_comp is not None and str(v_comp).strip() != "":
+        has_comp = v_comp is not None and str(v_comp).strip() != ""
+        if has_comp:
             if _is_err(v_comp):
                 errors.append(
                     {
@@ -551,12 +608,14 @@ def parse_client_schedule_rows(
                         "sheet_name": sheet_name,
                         "row_number": r_num,
                         "column_name": "Completed hrs",
-                        "message": f"Invalid Completed hrs value '{v_comp}'",
+                        "message": f"Invalid Completed hrs value '{v_comp}' (cannot be negative or non-numeric)",
                         "raw_value": str(v_comp),
                     }
                 )
                 continue
+            provided_fields.add("completed_hrs")
 
+        # Machine assignment is optional; non-blank values must match an active machine
         raw_mach = str(v_mach or "").strip()
         matched_machine: Optional[Machine] = None
         if raw_mach:
@@ -574,8 +633,11 @@ def parse_client_schedule_rows(
                     }
                 )
                 continue
+            provided_fields.add("machine_name")
 
+        is_incomplete = req_h <= 0
         raw_stat = str(v_stat or "").strip()
+        row_warning: Optional[str] = None
         if raw_stat:
             norm_stat = raw_stat.upper()
             mapped_status = CLIENT_STATUS_ALIASES.get(norm_stat)
@@ -590,28 +652,54 @@ def parse_client_schedule_rows(
                     }
                 )
                 continue
+            provided_fields.add("work_status")
             # Safety rule for standalone import: never fabricate active RUNNING execution from a static file
             if mapped_status == "RUNNING":
-                mapped_status = "PAUSED" if comp_h > 0 else ("SCHEDULED" if matched_machine else "PENDING")
-        else:
-            if comp_h >= req_h:
-                mapped_status = "COMPLETED"
-            elif comp_h > 0:
-                mapped_status = "PAUSED"
-            elif matched_machine:
-                mapped_status = "SCHEDULED"
-            else:
+                mapped_status = "PAUSED" if comp_h > 0 else "PENDING"
+            if mapped_status == "SCHEDULED" and (is_incomplete or matched_machine is None):
                 mapped_status = "PENDING"
+                row_warning = "Saved as PENDING because scheduling requires Required hr > 0 and an active machine."
+        else:
+            mapped_status = "PENDING"
 
-        existing_job, canon_job_no = canonical_job_number(
-            db,
-            company_id=company_id,
-            job_order_no=order_str,
-            item_no=item_str,
-        )
-        if not existing_job and canon_job_no.lower() in allocated_job_numbers:
-            canon_job_no = f"{order_str}-{item_str}"
+        auto_generated_id = False
+        if order_raw_str:
+            existing_job, canon_job_no = canonical_job_number(
+                db,
+                company_id=company_id,
+                job_order_no=order_raw_str,
+                item_no=item_str,
+            )
+            if not existing_job and canon_job_no.lower() in allocated_job_numbers:
+                canon_job_no = f"{order_raw_str}-{item_str}"
+                if canon_job_no.lower() in allocated_job_numbers:
+                    canon_job_no = generate_auto_job_number(
+                        db, company_id=company_id, allocated_numbers=allocated_job_numbers
+                    )
+            order_str = order_raw_str
+        else:
+            existing_job = None
+            canon_job_no = generate_auto_job_number(
+                db, company_id=company_id, allocated_numbers=allocated_job_numbers
+            )
+            order_str = canon_job_no
+            auto_generated_id = True
+
         allocated_job_numbers.add(canon_job_no.lower())
+        if row_warning:
+            warnings.append({"sheet_name": sheet_name, "row_number": r_num, "message": row_warning})
+        elif is_incomplete:
+            warnings.append(
+                {
+                    "sheet_name": sheet_name,
+                    "row_number": r_num,
+                    "message": f"Incomplete job '{order_str}' (missing Required hr) — saved as draft/PENDING and excluded from scheduling until completed.",
+                }
+            )
+
+        bal_h = round(max(0.0, req_h - comp_h), 2) if req_h > 0 else 0.0
+        overrun_h = round(max(0.0, comp_h - req_h), 2) if req_h > 0 else 0.0
+
         parsed_rows.append(
             {
                 "row_number": r_num,
@@ -623,15 +711,18 @@ def parse_client_schedule_rows(
                 "tool_name": desc_str,
                 "required_hours": round(req_h, 2),
                 "completed_hours": round(comp_h, 2),
-                "remaining_hours": round(max(0.0, req_h - comp_h), 2),
-                "overrun_hours": round(max(0.0, comp_h - req_h), 2),
+                "remaining_hours": bal_h,
+                "overrun_hours": overrun_h,
                 "mapped_status": mapped_status,
                 "raw_status": raw_stat.upper() if raw_stat else "",
                 "machine_code": matched_machine.machine_code if matched_machine else None,
                 "machine_id": matched_machine.id if matched_machine else None,
                 "machine_name": matched_machine.machine_name if matched_machine else "",
+                "is_incomplete": is_incomplete,
+                "auto_generated_id": auto_generated_id,
                 "allocations_count": 0,
                 "_alloc_entries": [],
+                "_provided_fields": provided_fields,
             }
         )
 
@@ -640,4 +731,5 @@ def parse_client_schedule_rows(
         "sheet_name": sheet_name,
         "parsed_rows": parsed_rows,
         "errors": errors,
+        "warnings": warnings,
     }

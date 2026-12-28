@@ -489,6 +489,11 @@ def start_job(
         )
     if job.status not in ("PENDING", "SCHEDULED"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot start job in status {job.status}")
+    if job.required_minutes <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job {job.job_number} is incomplete. Enter Required Hours (> 0) before starting.",
+        )
 
     target_machine_id = machine_id or job.assigned_machine_id
     if not target_machine_id:
@@ -1060,6 +1065,11 @@ def _resume_job_impl(
     job = _lock_job(db, job_id)
     if job.status != "PAUSED":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Only a PAUSED job can be resumed (current: {job.status})")
+    if job.required_minutes <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job {job.job_number} is incomplete. Enter Required Hours (> 0) before resuming.",
+        )
     if not job.assigned_machine_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Job has no assigned machine")
 
@@ -2252,12 +2262,13 @@ def rebalance_machine_schedule(
             db.delete(seg)
     db.flush()
 
-    # 4. Fetch active jobs assigned to this machine in deterministic priority/execution/queue order
+    # 4. Fetch active schedulable jobs assigned to this machine in deterministic priority/execution/queue order
     active_jobs = db.scalars(
         select(ToolJob).where(
             ToolJob.assigned_machine_id == machine.id,
             ToolJob.deleted_at.is_(None),
             ToolJob.status.in_(["PENDING", "SCHEDULED", "RUNNING", "PAUSED"]),
+            ToolJob.required_minutes > 0,
         )
     ).all()
 
@@ -2919,6 +2930,11 @@ def auto_schedule_job(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool job not found")
     if job.status in ("COMPLETED", "CANCELLED"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot auto-schedule a {job.status} job.")
+    if job.required_minutes <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job {job.job_number} is incomplete. Enter Required Hours (> 0) before scheduling.",
+        )
 
     target_machine_id = machine_id or job.assigned_machine_id
     if not target_machine_id:
@@ -3142,6 +3158,7 @@ def auto_schedule_batch(
         ToolJob.assigned_machine_id.is_not(None),
         ToolJob.deleted_at.is_(None),
         ToolJob.status.in_(["PENDING", "SCHEDULED", "PAUSED"]),
+        ToolJob.required_minutes > 0,
         ToolJob.remaining_minutes > 0,
     )
     if job_ids:

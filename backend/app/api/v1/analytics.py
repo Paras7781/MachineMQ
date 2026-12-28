@@ -197,12 +197,12 @@ def get_dashboard_overview(
             )
         )
 
-        # Next scheduled job should point to highest-priority runnable PENDING/SCHEDULED job (not PAUSED/RUNNING)
+        # Next scheduled job should point to highest-priority runnable/schedulable PENDING/SCHEDULED job (not PAUSED/RUNNING/incomplete)
         next_job = next(
             (
                 j
                 for j in active_queue_jobs
-                if j.status in ("PENDING", "SCHEDULED") and (not current_job or j.id != current_job.id)
+                if j.status in ("PENDING", "SCHEDULED") and j.required_minutes > 0 and (not current_job or j.id != current_job.id)
             ),
             None,
         )
@@ -210,7 +210,7 @@ def get_dashboard_overview(
             (
                 j
                 for j in active_queue_jobs
-                if (j.is_urgent or j.priority == "URGENT") and j.status in ("PENDING", "SCHEDULED") and (not current_job or j.id != current_job.id)
+                if (j.is_urgent or j.priority == "URGENT") and j.status in ("PENDING", "SCHEDULED") and j.required_minutes > 0 and (not current_job or j.id != current_job.id)
             ),
             None,
         )

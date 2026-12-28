@@ -27,6 +27,7 @@ from app.reporting.client_schedule_codec import (
     VALID_CLIENT_WORK_STATUSES,
     _clean_item_no,
     canonical_job_number,
+    generate_auto_job_number,
     generate_client_schedule_csv,
     generate_client_schedule_excel,
 )
@@ -60,8 +61,9 @@ class SpreadsheetBatchSaveRequest(BaseModel):
 def _serialize_sheet_row(job: ToolJob, sr_no: int) -> Dict[str, Any]:
     req_h = round(minutes_to_hours(job.required_minutes), 2)
     comp_h = round(minutes_to_hours(job.completed_minutes), 2)
-    bal_h = round(minutes_to_hours(compute_remaining_minutes(job.required_minutes, job.completed_minutes)), 2)
-    overrun_h = round(minutes_to_hours(max(0, job.completed_minutes - job.required_minutes)), 2)
+    is_incomplete = job.required_minutes <= 0
+    bal_h = round(minutes_to_hours(compute_remaining_minutes(job.required_minutes, job.completed_minutes)), 2) if not is_incomplete else 0.0
+    overrun_h = round(minutes_to_hours(max(0, job.completed_minutes - job.required_minutes)), 2) if not is_incomplete else 0.0
     return {
         "sr_no": sr_no,
         "job_id": job.id,
@@ -72,6 +74,7 @@ def _serialize_sheet_row(job: ToolJob, sr_no: int) -> Dict[str, Any]:
         "required_hr": req_h,
         "completed_hrs": comp_h,
         "balance_hrs": bal_h,
+        "is_incomplete": is_incomplete,
         "is_overrun": bool(overrun_h > 0),
         "overrun_hours": overrun_h,
         "work_status": job.status,
@@ -179,64 +182,63 @@ def batch_save_spreadsheet_rows(
     created_count = 0
     updated_count = 0
     seen_batch_keys: set[tuple[str, str]] = set()
+    allocated_auto_nums: set[str] = set()
 
     for idx, row in enumerate(payload.rows, start=1):
-        order_no = _clean_item_no(row.job_order_no, "")
+        order_raw = _clean_item_no(row.job_order_no, "")
         item_desc = str(row.item_description or "").strip()
         item_no = _clean_item_no(row.item_no, "1")
+        raw_req_str = "" if row.required_hr is None else str(row.required_hr).strip()
+        raw_comp_str = "" if row.completed_hrs is None else str(row.completed_hrs).strip()
+        raw_stat = str(row.work_status or "").strip()
+        raw_mach = str(row.machine_name or "").strip()
 
-        if not order_no:
+        # Ignore completely empty draft rows (when creating a new job with zero fields entered)
+        if row.job_id is None and not any([order_raw, item_desc, raw_req_str, raw_mach, raw_stat and raw_stat.upper() != "PENDING"]) and (raw_comp_str in ("", "0", "0.0")):
             results.append({
                 "client_row_id": row.client_row_id,
-                "job_id": row.job_id,
-                "status": "error",
-                "column": "job_order_no",
-                "message": "Job order no is required.",
+                "job_id": None,
+                "status": "skipped",
+                "message": "Empty row ignored.",
             })
             continue
 
-        if not item_desc:
-            results.append({
-                "client_row_id": row.client_row_id,
-                "job_id": row.job_id,
-                "status": "error",
-                "column": "item_description",
-                "message": "Item description is required.",
-            })
-            continue
+        if order_raw:
+            batch_key = (order_raw.lower(), item_no.lower())
+            if batch_key in seen_batch_keys:
+                results.append({
+                    "client_row_id": row.client_row_id,
+                    "job_id": row.job_id,
+                    "status": "error",
+                    "column": "job_order_no",
+                    "message": f"Duplicate Job order no '{order_raw}' + Item no '{item_no}' in submitted changes.",
+                })
+                continue
+            seen_batch_keys.add(batch_key)
 
-        batch_key = (order_no.lower(), item_no.lower())
-        if batch_key in seen_batch_keys:
-            results.append({
-                "client_row_id": row.client_row_id,
-                "job_id": row.job_id,
-                "status": "error",
-                "column": "job_order_no",
-                "message": f"Duplicate Job order no '{order_no}' + Item no '{item_no}' in submitted changes.",
-            })
-            continue
-        seen_batch_keys.add(batch_key)
+        # Required hr is optional for incomplete/draft jobs; negative or non-numeric rejected
+        if raw_req_str == "":
+            req_h = 0.0
+        else:
+            try:
+                req_h = float(raw_req_str)
+                if req_h < 0:
+                    raise ValueError("negative")
+            except (TypeError, ValueError):
+                results.append({
+                    "client_row_id": row.client_row_id,
+                    "job_id": row.job_id,
+                    "status": "error",
+                    "column": "required_hr",
+                    "message": f"Required hr cannot be negative or non-numeric (got '{row.required_hr}').",
+                })
+                continue
 
-        try:
-            req_h = float(row.required_hr)
-            if req_h <= 0:
-                raise ValueError("positive")
-        except (TypeError, ValueError):
-            results.append({
-                "client_row_id": row.client_row_id,
-                "job_id": row.job_id,
-                "status": "error",
-                "column": "required_hr",
-                "message": f"Required hr must be greater than 0 (got '{row.required_hr}').",
-            })
-            continue
-
-        raw_comp = row.completed_hrs
-        if raw_comp is None or str(raw_comp).strip() == "":
+        if raw_comp_str == "":
             comp_h = 0.0
         else:
             try:
-                comp_h = float(raw_comp)
+                comp_h = float(raw_comp_str)
                 if comp_h < 0:
                     raise ValueError("negative")
             except (TypeError, ValueError):
@@ -245,11 +247,10 @@ def batch_save_spreadsheet_rows(
                     "job_id": row.job_id,
                     "status": "error",
                     "column": "completed_hrs",
-                    "message": f"Completed hrs must be 0 or greater (got '{raw_comp}').",
+                    "message": f"Completed hrs must be 0 or greater (got '{raw_comp_str}').",
                 })
                 continue
 
-        raw_mach = str(row.machine_name or "").strip()
         matched_machine: Optional[Machine] = None
         if raw_mach:
             mk = raw_mach.upper()
@@ -265,7 +266,6 @@ def batch_save_spreadsheet_rows(
                 })
                 continue
 
-        raw_stat = str(row.work_status or "").strip()
         if raw_stat:
             mapped_stat = CLIENT_STATUS_ALIASES.get(raw_stat.upper())
             if not mapped_stat:
@@ -280,19 +280,20 @@ def batch_save_spreadsheet_rows(
             requested_running = raw_stat.upper() == "RUNNING"
         else:
             requested_running = False
-            if comp_h >= req_h:
-                mapped_stat = "COMPLETED"
-            elif comp_h > 0:
-                mapped_stat = "PAUSED"
-            elif matched_machine:
-                mapped_stat = "SCHEDULED"
-            else:
-                mapped_stat = "PENDING"
+            mapped_stat = "PENDING"
 
         req_m = hours_to_minutes(req_h)
         comp_m = hours_to_minutes(comp_h)
-        rem_m = compute_remaining_minutes(req_m, comp_m)
-        overrun_m = max(0, comp_m - req_m)
+        rem_m = compute_remaining_minutes(req_m, comp_m) if req_m > 0 else 0
+        overrun_m = max(0, comp_m - req_m) if req_m > 0 else 0
+
+        # Auto-generate unique internal identifier if Job order no is blank
+        order_no = order_raw
+        if not order_no and row.job_id is None:
+            order_no = generate_auto_job_number(
+                db, company_id=actor.company_id, allocated_numbers=allocated_auto_nums
+            )
+            allocated_auto_nums.add(order_no.lower())
 
         # ---- UPDATE EXISTING JOB ----
         if row.job_id is not None:
@@ -327,6 +328,10 @@ def batch_save_spreadsheet_rows(
                     "server_row": _serialize_sheet_row(job, idx),
                 })
                 continue
+
+            # Keep existing job_order_no when editing and blanking isn't intended
+            if not order_no:
+                order_no = (job.job_order_no or job.job_number or "").strip()
 
             # Check duplicate (job_order_no, item_no) against OTHER active jobs
             dup_other = db.scalar(
@@ -373,13 +378,13 @@ def batch_save_spreadsheet_rows(
                     "message": "Work status 'RUNNING' can only be started via the Operator Workspace live timer.",
                 })
                 continue
-            if mapped_stat == "SCHEDULED" and matched_machine is None:
+            if mapped_stat == "SCHEDULED" and (matched_machine is None or req_m <= 0):
                 results.append({
                     "client_row_id": row.client_row_id,
                     "job_id": job.id,
                     "status": "error",
-                    "column": "machine_name",
-                    "message": "Work status 'SCHEDULED' requires an active Machine name.",
+                    "column": "required_hr" if req_m <= 0 else "machine_name",
+                    "message": "Work status 'SCHEDULED' requires Required hr > 0 and an active Machine name.",
                 })
                 continue
             if job.status == "CANCELLED" and mapped_stat != "CANCELLED":
@@ -391,7 +396,7 @@ def batch_save_spreadsheet_rows(
                     "message": "Cancelled jobs cannot be reopened from Spreadsheet View.",
                 })
                 continue
-            if job.status == "COMPLETED" and mapped_stat in {"PENDING", "SCHEDULED", "PAUSED"} and comp_m >= req_m:
+            if job.status == "COMPLETED" and mapped_stat in {"PENDING", "SCHEDULED", "PAUSED"} and req_m > 0 and comp_m >= req_m:
                 results.append({
                     "client_row_id": row.client_row_id,
                     "job_id": job.id,
@@ -460,7 +465,7 @@ def batch_save_spreadsheet_rows(
                         )
                     ):
                         db.add(JobMachineCompatibility(job_id=job.id, machine_id=incoming_machine_id))
-                    if job.status not in ("COMPLETED", "CANCELLED"):
+                    if job.status not in ("COMPLETED", "CANCELLED") and req_m > 0:
                         db.add(MachineJobQueue(machine_id=incoming_machine_id, job_id=job.id, queue_position=idx))
             if incoming_machine_id:
                 affected_machine_ids.add(incoming_machine_id)
@@ -500,13 +505,13 @@ def batch_save_spreadsheet_rows(
                 "message": "Work status 'RUNNING' can only be started via the Operator Workspace live timer.",
             })
             continue
-        if mapped_stat == "SCHEDULED" and matched_machine is None:
+        if mapped_stat == "SCHEDULED" and (matched_machine is None or req_m <= 0):
             results.append({
                 "client_row_id": row.client_row_id,
                 "job_id": None,
                 "status": "error",
-                "column": "machine_name",
-                "message": "Work status 'SCHEDULED' requires an active Machine name.",
+                "column": "required_hr" if req_m <= 0 else "machine_name",
+                "message": "Work status 'SCHEDULED' requires Required hr > 0 and an active Machine name.",
             })
             continue
 
@@ -549,9 +554,9 @@ def batch_save_spreadsheet_rows(
         db.flush()
         if matched_machine:
             db.add(JobMachineCompatibility(job_id=new_job.id, machine_id=matched_machine.id))
-            if mapped_stat not in ("COMPLETED", "CANCELLED"):
+            if mapped_stat not in ("COMPLETED", "CANCELLED") and req_m > 0:
                 db.add(MachineJobQueue(machine_id=matched_machine.id, job_id=new_job.id, queue_position=idx))
-            affected_machine_ids.add(matched_machine.id)
+                affected_machine_ids.add(matched_machine.id)
         if comp_m > 0:
             db.add(
                 JobProgressEntry(

@@ -228,6 +228,9 @@ export function DashboardPage({ planningYear, planningMonth, }) {
                       <div className="mt-0.5 text-[11px]">
                         {mc.paused_job.tool_name} • Confirmed: {mc.paused_job.completed_hours}h • Rem: {mc.paused_job.remaining_hours}h
                       </div>
+                      {mc.resume_blocked_by_urgent && (<div className="mt-1 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900 dark:bg-orange-950/60 dark:text-orange-200">
+                          Resume locked until urgent job {mc.resume_blocked_by_urgent.job_number} ({mc.resume_blocked_by_urgent.status}) completes.
+                        </div>)}
                     </div>) : (<div className="rounded bg-slate-50 p-2.5 text-slate-500 dark:bg-slate-800/40">
                       No job actively running on this machine.
                     </div>)}
@@ -298,8 +301,9 @@ export function DashboardPage({ planningYear, planningMonth, }) {
                     <Zap className="h-3 w-3"/> Start Urgent {mc.pending_urgent_job.job_number}
                   </button>)}
 
-                {!mc.current_job && mc.awaiting_resume_job && (<button type="button" disabled={Boolean(mc.resume_blocked_by_urgent)} title={mc.resume_blocked_by_urgent ? `Complete urgent job ${mc.resume_blocked_by_urgent.job_number} first` : undefined} onClick={() => {
+                {!mc.current_job && mc.awaiting_resume_job && (<button type="button" disabled={Boolean(mc.resume_blocked_by_urgent) || ["MAINTENANCE", "BREAKDOWN", "OFFLINE"].includes(mc.operational_status)} title={mc.resume_blocked_by_urgent ? `Complete urgent job ${mc.resume_blocked_by_urgent.job_number} first` : ["MAINTENANCE", "BREAKDOWN", "OFFLINE"].includes(mc.operational_status) ? `Machine is ${mc.operational_status}` : undefined} onClick={() => {
                     setActionError(null);
+                    setResumeConfirm(false);
                     setActionModal({
                         type: "resume",
                         machineId: mc.machine_id,
@@ -311,19 +315,44 @@ export function DashboardPage({ planningYear, planningMonth, }) {
                     <Play className="h-3 w-3"/> Resume {mc.awaiting_resume_job.job_number}
                   </button>)}
 
-                {!mc.current_job && !mc.awaiting_resume_job && mc.paused_job && (<button type="button" onClick={() => {
-                    setHoursInput(0);
-                    setActionError(null);
-                    setActionModal({
-                        type: "complete",
-                        machineId: mc.machine_id,
-                        jobId: mc.paused_job.id,
-                        jobNumber: mc.paused_job.job_number,
-                        toolName: mc.paused_job.tool_name,
-                    });
-                }} className="rounded bg-teal-600 px-2 py-1 font-semibold text-white hover:bg-teal-700">
-                    Complete {mc.paused_job.job_number}
-                  </button>)}
+                {!mc.current_job && !mc.awaiting_resume_job && mc.paused_job && (() => {
+                    const mUnavail = ["MAINTENANCE", "BREAKDOWN", "OFFLINE"].includes(mc.operational_status);
+                    const blockTip = mc.resume_blocked_by_urgent
+                        ? `Complete urgent job ${mc.resume_blocked_by_urgent.job_number} first`
+                        : mUnavail
+                            ? `Machine is ${mc.operational_status}`
+                            : Number(mc.paused_job.required_hours) <= 0
+                                ? "Enter Required Hours (> 0) before resuming"
+                                : undefined;
+                    return (<>
+                      <button type="button" disabled={Boolean(blockTip)} title={blockTip} onClick={() => {
+                            setActionError(null);
+                            setResumeConfirm(false);
+                            setActionModal({
+                                type: "resume",
+                                machineId: mc.machine_id,
+                                jobId: mc.paused_job.id,
+                                jobNumber: mc.paused_job.job_number,
+                                toolName: mc.paused_job.tool_name,
+                            });
+                        }} className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+                        <Play className="h-3 w-3"/> Resume {mc.paused_job.job_number}
+                      </button>
+                      <button type="button" onClick={() => {
+                            setHoursInput(0);
+                            setActionError(null);
+                            setActionModal({
+                                type: "complete",
+                                machineId: mc.machine_id,
+                                jobId: mc.paused_job.id,
+                                jobNumber: mc.paused_job.job_number,
+                                toolName: mc.paused_job.tool_name,
+                            });
+                        }} className="rounded bg-teal-600 px-2 py-1 font-semibold text-white hover:bg-teal-700">
+                        Complete {mc.paused_job.job_number}
+                      </button>
+                    </>);
+                })()}
 
                 {!mc.current_job && !mc.awaiting_resume_job && !mc.pending_urgent_job && mc.next_scheduled_job && (<button type="button" onClick={() => mc.next_scheduled_job.status === "PAUSED"
                     ? setActionModal({
