@@ -408,6 +408,7 @@ def download_client_schedule_template(
 @router.post("/imports/preview")
 async def import_preview(
     file: UploadFile = File(...),
+    overwrite_blanks: bool = Form(False),
     machine_mapping_json: Optional[str] = Form(None),
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
@@ -421,6 +422,7 @@ async def import_preview(
         file_bytes=content,
         actor=current_user,
         dry_run=True,
+        overwrite_blanks=overwrite_blanks,
         machine_mapping_overrides=overrides,
     )
 
@@ -429,6 +431,7 @@ async def import_preview(
 async def import_commit(
     file: UploadFile = File(...),
     update_existing: bool = Form(True),
+    overwrite_blanks: bool = Form(False),
     machine_mapping_json: Optional[str] = Form(None),
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
@@ -443,6 +446,7 @@ async def import_commit(
         actor=current_user,
         dry_run=False,
         update_existing=update_existing,
+        overwrite_blanks=overwrite_blanks,
         machine_mapping_overrides=overrides,
     )
 

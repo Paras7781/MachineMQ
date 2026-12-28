@@ -5,6 +5,7 @@ import { AppLayout } from "./layouts/AppLayout";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { LoginPage } from "./pages/LoginPage";
 import { LicenseBlockedScreen } from "./pages/LicenseBlockedScreen";
+import { ActivateAccountPage, ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from "./pages/AccountTokenPages";
 // Lazy-loaded functional pages for fast startup across shop-floor browsers
 const AdminPanelPage = lazy(() => import("./pages/AdminPanelPage").then((m) => ({ default: m.AdminPanelPage })));
 const CapacityDashboardPage = lazy(() => import("./pages/CapacityDashboardPage").then((m) => ({ default: m.CapacityDashboardPage })));
@@ -45,7 +46,13 @@ function AppRoutes() {
         return <LicenseBlockedScreen info={blockedInfo} onSignOut={async () => { queryClient.clear(); await logout(); }}/>;
     }
     if (!user) {
-        return <LoginPage />;
+        return (<Routes>
+          <Route path="/activate" element={<ActivateAccountPage />}/>
+          <Route path="/forgot-password" element={<ForgotPasswordPage />}/>
+          <Route path="/reset-password" element={<ResetPasswordPage />}/>
+          <Route path="/verify-email" element={<VerifyEmailPage />}/>
+          <Route path="*" element={<LoginPage />}/>
+        </Routes>);
     }
     // Separate owner-only Super Admin Panel (never accessible by normal clients)
     if (user.is_super_admin) {
@@ -59,6 +66,7 @@ function AppRoutes() {
     return (<Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading module...</div>}>
       <Routes>
         <Route path="/admin" element={<Navigate to="/" replace/>}/>
+        <Route path="/verify-email" element={<VerifyEmailPage />}/>
         <Route path="/" element={<AppLayout planningYear={planningYear} planningMonth={planningMonth} setPlanningYear={setPlanningYear} setPlanningMonth={setPlanningMonth}/>}>
           <Route index element={<CapacityDashboardPage planningYear={planningYear} planningMonth={planningMonth}/>}/>
           <Route path="machine-capacity" element={<MachineCapacityPage planningYear={planningYear} planningMonth={planningMonth}/>}/>

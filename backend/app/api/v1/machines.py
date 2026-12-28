@@ -834,6 +834,15 @@ def get_machine_history(
     current_user: WorkspaceActor = Depends(get_workspace_actor),
     db: Session = Depends(get_db),
 ):
+    m = db.scalar(
+        select(Machine).where(
+            Machine.id == machine_id,
+            Machine.company_id == current_user.company_id,
+            Machine.deleted_at.is_(None),
+        )
+    )
+    if not m:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
     sessions = db.scalars(
         select(JobExecutionSession)
         .options(joinedload(JobExecutionSession.job), joinedload(JobExecutionSession.operator))
@@ -842,21 +851,33 @@ def get_machine_history(
         .limit(100)
     ).unique().all()
 
-    return [
-        {
-            "session_id": s.id,
-            "job_id": s.job_id,
-            "job_number": s.job.job_number if s.job else None,
-            "tool_name": s.job.tool_name if s.job else None,
-            "operator_name": s.operator.full_name if s.operator else None,
-            "started_at": s.started_at,
-            "stopped_at": s.stopped_at,
-            "actual_machining_hours": minutes_to_hours(s.actual_machining_minutes),
-            "elapsed_seconds": s.elapsed_seconds,
-            "setup_hours": minutes_to_hours(s.setup_minutes),
-            "session_status": s.session_status,
-            "pause_reason": s.pause_reason,
-        }
-        for s in sessions
-    ]
+    now_utc = datetime.now(timezone.utc)
+    out = []
+    for s in sessions:
+        secs = int(s.elapsed_seconds or 0)
+        if s.session_status in ("ACTIVE", "SETUP") and s.started_at:
+            st = s.started_at if s.started_at.tzinfo else s.started_at.replace(tzinfo=timezone.utc)
+            secs = max(secs, int((now_utc - st).total_seconds()))
+        hrs = secs // 3600
+        mins = (secs % 3600) // 60
+        rem_s = secs % 60
+        out.append(
+            {
+                "id": s.id,
+                "session_id": s.id,
+                "job_id": s.job_id,
+                "job_number": s.job.job_number if s.job else None,
+                "tool_name": s.job.tool_name if s.job else None,
+                "operator_name": s.operator.full_name if s.operator else None,
+                "started_at": s.started_at,
+                "stopped_at": s.stopped_at,
+                "actual_machining_hours": minutes_to_hours(s.actual_machining_minutes),
+                "elapsed_seconds": secs,
+                "elapsed_hms": f"{hrs:02d}:{mins:02d}:{rem_s:02d}",
+                "setup_hours": minutes_to_hours(s.setup_minutes),
+                "session_status": s.session_status,
+                "pause_reason": s.pause_reason,
+            }
+        )
+    return out
 

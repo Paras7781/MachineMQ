@@ -48,6 +48,28 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     OPENAPI_ENABLED: bool = True
 
+    # Transactional email delivery (optional; never fakes delivery when unconfigured)
+    # EMAIL_PROVIDER: "auto" | "brevo_api" | "smtp" | "none"
+    # Render Free blocks outbound SMTP ports 25/465/587, so "brevo_api" (HTTPS 443) is recommended on Render.
+    APP_PUBLIC_URL: str = ""
+    EMAIL_PROVIDER: str = "auto"
+    EMAIL_FROM_EMAIL: str = ""
+    EMAIL_FROM_NAME: str = ""
+    EMAIL_TIMEOUT_SECONDS: int = 15
+    BREVO_API_KEY: str = ""
+    BREVO_API_URL: str = "https://api.brevo.com/v3/smtp/email"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "MachinaIQ"
+    ACTIVATION_TOKEN_TTL_HOURS: int = 48
+    PASSWORD_RESET_TOKEN_TTL_MINUTES: int = 60
+    EMAIL_VERIFY_TOKEN_TTL_HOURS: int = 24
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]

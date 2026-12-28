@@ -78,6 +78,7 @@ class WorkspaceActor:
     username: str = "workspace"
     employee_id: str = "SHOPFLOOR"
     full_name: str = "Workspace User"
+    role: str = "CLIENT_ADMIN"
     is_super_admin: bool = False
     session_id: Optional[int] = None
 
@@ -154,6 +155,15 @@ def resolve_session_actor(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account is deactivated",
         )
+    if (getattr(user, "activation_status", "ACTIVE") or "ACTIVE") == "PENDING_ACTIVATION":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is pending activation. Complete activation using the email link sent to your address.",
+        )
+
+    eff_role = "SUPER_ADMIN" if user.is_super_admin else ((getattr(user, "role", None) or "CLIENT_ADMIN").upper())
+    if eff_role not in ("SUPER_ADMIN", "CLIENT_ADMIN", "OPERATOR"):
+        eff_role = "OPERATOR"
 
     company: Optional[Company] = None
     if not user.is_super_admin:
@@ -178,6 +188,7 @@ def resolve_session_actor(
         username=user.username,
         employee_id=user.employee_id,
         full_name=user.full_name,
+        role=eff_role,
         is_super_admin=bool(user.is_super_admin),
         session_id=sess.id,
     )
@@ -237,6 +248,59 @@ def get_workspace_actor(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Authentication required",
     )
+
+
+def require_client_admin(
+    actor: WorkspaceActor = Depends(get_workspace_actor),
+) -> WorkspaceActor:
+    """Strict Client Admin dependency (blocks Super Admin and Operators with 403)."""
+    if actor.is_super_admin or actor.role != "CLIENT_ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Client Administrator privileges required for this action.",
+        )
+    return actor
+
+
+def require_operator_or_admin(
+    actor: WorkspaceActor = Depends(get_workspace_actor),
+) -> WorkspaceActor:
+    """Allows authorized production floor users (Operator or Client Admin) within their own company."""
+    if actor.is_super_admin or actor.role not in ("CLIENT_ADMIN", "OPERATOR"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authorized workspace member privileges required.",
+        )
+    return actor
+
+
+import re
+
+
+_OPERATOR_ALLOWED_ROUTES: list[tuple[str, re.Pattern[str]]] = [
+    ("*", re.compile(r"^/api/v1/auth/")),
+    ("GET", re.compile(r"^/api/v1/dashboard/overview$")),
+    ("GET", re.compile(r"^/api/v1/machines$")),
+    ("GET", re.compile(r"^/api/v1/machines/\d+/(queue|history)$")),
+    ("GET", re.compile(r"^/api/v1/jobs$")),
+    ("GET", re.compile(r"^/api/v1/jobs/\d+$")),
+    ("GET", re.compile(r"^/api/v1/jobs/\d+/history$")),
+    ("POST", re.compile(r"^/api/v1/jobs/\d+/(start|progress|pause|resume|complete)$")),
+    ("POST", re.compile(r"^/api/v1/jobs/breakdown$")),
+    ("GET", re.compile(r"^/api/v1/notifications$")),
+    ("POST", re.compile(r"^/api/v1/notifications/\d+/read$")),
+    ("POST", re.compile(r"^/api/v1/notifications/read-all$")),
+    ("GET", re.compile(r"^/api/v1/events/(since|stream)$")),
+]
+
+
+def is_operator_route_allowed(method: str, path: str) -> bool:
+    """Fail-closed allowlist for OPERATOR accounts (everything not listed returns 403)."""
+    m = method.upper()
+    for allowed_method, pattern in _OPERATOR_ALLOWED_ROUTES:
+        if (allowed_method == "*" or allowed_method == m) and pattern.match(path):
+            return True
+    return False
 
 
 def require_super_admin(

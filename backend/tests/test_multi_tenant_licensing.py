@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import re
 import zipfile
 
 from sqlalchemy import create_engine, text
 
 from app.core.database import get_session_factory
 from app.models.auth import Company
+from app.services import email_service
 from tests.conftest import auth_headers
 
 
@@ -29,22 +31,51 @@ def _owner_headers(client) -> dict:
 
 
 def _create_client_workspace(client, owner_h: dict, code: str, name: str, username: str, license_type: str = "DEMO", duration_days: int = 15):
-    r = client.post(
-        "/api/v1/admin/clients",
-        headers=owner_h,
-        json={
-            "code": code,
-            "name": name,
-            "contact_name": f"{name} Manager",
-            "contact_email": f"admin@{code.lower()}.example.com",
-            "license_type": license_type,
-            "duration_days": duration_days,
-            "admin_username": username,
-        },
-    )
+    captured = {}
+
+    def _fake_send(to_email, subject, body_text):
+        captured["to"] = to_email
+        captured["text"] = body_text
+        m = re.search(r"token=([A-Za-z0-9_\-]+)", body_text)
+        if m:
+            captured["token"] = m.group(1)
+        return {"email_sent": True, "delivery_status": "SENT", "message": "Email dispatched successfully."}
+
+    orig_cfg = email_service.is_email_configured
+    orig_send = email_service._send_smtp
+    email_service.is_email_configured = lambda: True
+    email_service._send_smtp = _fake_send
+    try:
+        r = client.post(
+            "/api/v1/admin/clients",
+            headers=owner_h,
+            json={
+                "code": code,
+                "name": name,
+                "contact_name": f"{name} Manager",
+                "contact_email": f"admin@{code.lower()}.example.com",
+                "license_type": license_type,
+                "duration_days": duration_days,
+                "admin_username": username,
+            },
+        )
+    finally:
+        email_service.is_email_configured = orig_cfg
+        email_service._send_smtp = orig_send
+
     assert r.status_code == 201, r.text
     data = r.json()
-    return data["client"], data["credentials"]["username"], data["credentials"]["temporary_password"]
+    # Owner NEVER receives a password or raw activation token!
+    assert "credentials" not in data
+    assert "temporary_password" not in json.dumps(data)
+    raw_token = captured["token"]
+    assert raw_token not in json.dumps(data)
+    assert data["admin_account"]["activation_status"] == "PENDING_ACTIVATION"
+    assert data["email_delivery"]["email_sent"] is True
+    chosen_pass = f"{code}Private!99"
+    act = client.post("/api/v1/auth/activate", json={"token": raw_token, "new_password": chosen_pass, "confirm_password": chosen_pass})
+    assert act.status_code == 200, act.text
+    return data["client"], data["admin_account"]["username"], chosen_pass
 
 
 def test_multi_tenant_isolation_and_owner_security(client):
@@ -138,8 +169,9 @@ def test_multi_tenant_isolation_and_owner_security(client):
     assert a_sync.status_code == 200 and {r["job_order_no"] for r in a_sync.json()["rows"]} == {"ALP-001"}
     assert b_sync.status_code == 200 and {r["job_order_no"] for r in b_sync.json()["rows"]} == {"BET-001"}
 
-    # Owner ZIP export isolation
-    exp = client.get(f"/api/v1/admin/clients/{alpha['company_id']}/export", headers=owner_h)
+    # Owner ZIP export BLOCKED (403) — Client Admin self-service export ALLOWED & isolated (200)
+    assert client.get(f"/api/v1/admin/clients/{alpha['company_id']}/export", headers=owner_h).status_code == 403
+    exp = client.get("/api/v1/workspace/export", headers=a_h)
     assert exp.status_code == 200
     with zipfile.ZipFile(io.BytesIO(exp.content)) as zf:
         jobs_json = zf.read("jobs.json").decode("utf-8")

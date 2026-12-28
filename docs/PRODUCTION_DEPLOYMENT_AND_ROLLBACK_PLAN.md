@@ -1,4 +1,83 @@
-# MachinaIQ Staged Fail-Closed Production Deployment & Rollback Plan (Render Free + Neon Free)
+# MachinaIQ Production Deployment & Rollback Plan (Render Free + Neon Free)
+
+## 0. Current Feature Release: Client Privacy & 3-Role RBAC Upgrade (`feat/client-privacy-rbac`)
+
+**Migration:** `h8d4e5f6a701` -> `i9e5f6a7b801` (non-destructive, idempotent; preserves all existing companies, machines, jobs, schedules, reports, and active user accounts!).
+- Existing `is_super_admin = true` accounts backfill to `role = 'SUPER_ADMIN'`, `activation_status = 'ACTIVE'`.
+- Existing client accounts backfill to `role = 'CLIENT_ADMIN'`, `activation_status = 'ACTIVE'`.
+- Adds `account_tokens` table (stores **SHA-256 salted hashes only** — never plaintext tokens).
+- Adds `audit_logs.audit_scope` (`PLATFORM` vs `CLIENT`) and backfills existing rows accurately.
+
+**Required Render Environment Variables for Email Delivery (Brevo HTTPS API):**
+> **Important:** Render Free blocks **all** outbound SMTP ports (**`25`**, **`465`**, and **`587`**). On Render Free, use **Brevo's HTTPS transactional API** (`https://api.brevo.com/v3/smtp/email`, outbound port **`443`**). The existing SMTP sender remains preserved in code as an optional provider for paid/self-hosted environments allowing outbound SMTP.
+> Until a provider is configured, onboarding & forgot-password flows honestly report `EMAIL_NOT_CONFIGURED` and never display passwords or tokens to the platform owner.
+
+**Recommended Setup — Brevo HTTPS API (Render Free Compatible, 300 free emails/day):**
+1. Create a free account at `https://www.brevo.com`, verify your sender email address under **Senders, Domains & Dedicated IPs**, and generate an **API Key** (not SMTP key) under **SMTP & API → API Keys**.
+2. In **Render Dashboard → Environment**, set:
+   - `APP_PUBLIC_URL=https://machinemq.onrender.com`
+   - `EMAIL_PROVIDER=brevo_api` *(or leave `auto` — automatically selects `brevo_api` when `BREVO_API_KEY` is set)*
+   - `BREVO_API_KEY=<your Brevo v3 API key>` *(mark secret)*
+   - `EMAIL_FROM_EMAIL=<verified sender email>`
+   - `EMAIL_FROM_NAME=MachinaIQ`
+
+**Optional SMTP Fallback (Paid Render / Self-Hosted Only — Blocked on Render Free):**
+- Set `EMAIL_PROVIDER=smtp`, `SMTP_HOST`, `SMTP_PORT` (`587`/`465`), `SMTP_USERNAME`, `SMTP_PASSWORD` *(secret)*, `SMTP_USE_TLS`, `SMTP_USE_SSL`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`.
+
+| Variable | Example / Default | Required | Purpose |
+| :--- | :--- | :---: | :--- |
+| `APP_PUBLIC_URL` | `https://machinemq.onrender.com` | Yes | Base URL used inside emailed activation, reset & verification links |
+| `EMAIL_PROVIDER` | `auto` (`brevo_api` \| `smtp` \| `none`) | Optional | Selects email transport (`auto` prefers `brevo_api`) |
+| `BREVO_API_KEY` | *(secret)* | Yes (Render Free) | Brevo v3 transactional HTTPS API key |
+| `BREVO_API_URL` | `https://api.brevo.com/v3/smtp/email` | Optional | Must use HTTPS (loopback HTTP allowed only for local tests) |
+| `EMAIL_FROM_EMAIL` | Verified sender email | Yes | Sender address (falls back to `SMTP_FROM_EMAIL`) |
+| `EMAIL_FROM_NAME` | `MachinaIQ` | Optional | Sender display name |
+| `EMAIL_TIMEOUT_SECONDS` | `15` | Optional | Bounded request timeout (`3`–`60` seconds) |
+
+**Optional Token TTL Overrides (defaults shown):**
+- `ACTIVATION_TOKEN_TTL_HOURS=48`
+- `PASSWORD_RESET_TOKEN_TTL_MINUTES=60`
+- `EMAIL_VERIFY_TOKEN_TTL_HOURS=24`
+
+**Hardening Confirmed on Release Candidate (`feat/client-privacy-rbac`):**
+- `POST /api/v1/admin/clients/{company_id}/users` returns **`403 Forbidden`** (audited as `ADMIN_CLIENT_USER_CREATE_DENIED`); owners cannot add admins or operators to existing client workspaces or redirect activation emails.
+- `PATCH /api/v1/admin/clients/{company_id}/users/{user_id}` accepts only `is_active` and ignores injected `email`, `role`, or `password` fields.
+- `POST /api/v1/admin/clients/{company_id}/users/{user_id}/resend-activation` accepts no email parameter, sends strictly to `user.email`, and fails `400` once activated.
+- `GET /api/v1/admin/audit-logs` enforces both `audit_scope == 'PLATFORM'` **and** an explicit platform-action allowlist plus metadata-safe `updated_values` key filtering; `i9e5f6a7b801` no longer marks arbitrary `company_id IS NULL` rows as `PLATFORM`.
+- Zero impersonation endpoints exist anywhere in `backend/app/api/`.
+- `ensure_system_baseline()` in `bootstrap_service.py` never overwrites existing `password_hash`, `email`, `activation_status`, or `is_active` on restarts.
+
+**Private Password Rotation Procedure for Existing Clients (Zero Owner Exposure):**
+1. Do **not** ask clients for their new passwords or reset them from Super Admin (blocked `403`).
+2. After deploying `i9e5f6a7b801` and configuring SMTP on Render, ask each existing client administrator (including `DEFAULT`):
+   - Sign in with their existing password **once**.
+   - Open **Settings → My Account & Security → Change Password**: enter current password, choose a new strong private password (8+ chars, letters & numbers), confirm, and click **Update Password** *(automatically signs out all other active devices)*.
+   - Open **Settings → My Account & Security → Update Recovery Email (Verified)**: enter current password + their own company email, then click the verification link delivered to that inbox.
+   - Verify future self-service recovery works via **Forgot password?** on `/login`.
+3. Optionally **revoke and regenerate** any legacy desktop `MachinaIQ_Sync.exe` tokens under **Settings → Windows Desktop Two-Way Sync**.
+4. **Once rotated, Render restart will NOT revert the password** — even if `DEFAULT_CLIENT_PASSWORD` still exists in Render env vars (and removing `DEFAULT_CLIENT_PASSWORD` from Render env after rotation is recommended for cleanliness).
+
+**Safe Cutover Steps (ONLY after explicit owner approval — not yet deployed):**
+1. Take a fresh Neon branch backup of `production` and run read-only `pg_dump` parity check.
+2. Set the SMTP environment variables above in **Render Dashboard → Environment** (or accept `EMAIL_NOT_CONFIGURED` until SMTP credentials are ready). Keep `Auto-Deploy = Off`.
+3. Merge `feat/client-privacy-rbac` into `main` and trigger **Manual Deploy → Deploy latest commit**.
+4. Container startup runs `alembic upgrade head` (`h8d4e5f6a701` -> `i9e5f6a7b801`). Verify `/api/health` (`200`), `/api/ready` (`200`), `/docs` (`404`).
+5. **Private Legacy Credential Rotation (Post-Deploy):**
+   - Existing `DEFAULT` client logs in once with its prior password, immediately changes it under **Settings → My Account & Security → Change Password**, and sets/verifies a registered recovery email.
+   - Revoke and re-issue any legacy desktop `MachinaIQ_Sync.exe` tokens from **Settings → Windows Desktop Two-Way Sync**.
+6. **Verify Privacy & RBAC Live:**
+   - Super Admin sees **no `ZIP` button**, **no password input**, **no password reset**, `403` on `/api/v1/machines`, `/jobs`, `/admin/clients/{id}/export`, `/admin/clients/{id}/users/{uid}/reset-password`, and only `PLATFORM` scope in `/api/v1/admin/audit-logs`.
+   - Client Admin sees all 17 pages + `Settings → Team & Employee Accounts` + `Export Company Data (ZIP)`.
+   - Operator sees 5 sidebar links and receives `403` on management/planning/reports/settings/export/admin endpoints.
+7. **Rollback Plan:**
+   - Revert deployment on Render to `ac3eadc` (keeping `Auto-Deploy = Off`).
+   - Only run `alembic downgrade h8d4e5f6a701` if zero new `account_tokens` or `OPERATOR` accounts need to be preserved; otherwise **fix forward** so no customer data or account audit history is lost.
+8. **Infrastructure Privacy Disclosure:**
+   - Application-level RBAC prevents platform owners from accessing client data, passwords, or exports **inside MachinaIQ**. However, anyone holding direct **Neon PostgreSQL owner credentials**, **Render Dashboard access**, raw database backups, or SMTP provider logs still possesses infrastructure-level access. Client-held encryption keys are not implemented without separate approval.
+
+---
+
+## Historical Cutover Record: Initial Release (`5bd6edc` -> `g7c3d4e5f601`)
 
 **Target Release:** `feat/client-requirements-upgrade` -> `main`  
 **Current Live `main`:** `5bd6edc` (`https://machinemq.onrender.com`, unauthenticated legacy code + 256-bit `SECRET_KEY`)  

@@ -28,7 +28,11 @@ export function AppLayout({ planningYear, planningMonth, setPlanningYear, setPla
     const queryClient = useQueryClient();
     const { user, logout } = useAuth();
     const [collapsed, setCollapsed] = useState(false);
-    const demoInfo = user?.company && user.access_state === "ACTIVE_DEMO" ? user.company : null;
+    const isOperator = user?.role === "OPERATOR";
+    const OPERATOR_ALLOWED_PATHS = new Set(["/live-overview", "/operator", "/paused", "/jobs", "/settings"]);
+    const visibleNavItems = isOperator
+        ? NAV_ITEMS.filter((item) => OPERATOR_ALLOWED_PATHS.has(item.to))
+        : NAV_ITEMS;
     const [darkMode, setDarkMode] = useState(false);
     const [showNotifs, setShowNotifs] = useState(false);
     const [nowStr, setNowStr] = useState("");
@@ -89,7 +93,7 @@ export function AppLayout({ planningYear, planningMonth, setPlanningYear, setPla
         </div>
 
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2.5">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             return (<NavLink key={item.to} to={item.to} end={item.to === "/"} className={({ isActive }) => `flex items-center gap-2.5 rounded px-2.5 py-2 text-xs font-medium transition-colors ${isActive
                     ? "bg-navy-700 text-white shadow-xs"
@@ -127,13 +131,19 @@ export function AppLayout({ planningYear, planningMonth, setPlanningYear, setPla
                 <span className="tabular-nums">{nowStr}</span>
                 <span>•</span>
                 <span>{user?.company ? `${user.company.company_code} Workspace` : "Shop-Floor Capacity Workspace"}</span>
-                {demoInfo && (<>
+                {user?.role && (<span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    {user.role === "CLIENT_ADMIN" ? "Client Admin" : user.role === "OPERATOR" ? "Operator" : user.role}
+                  </span>)}
+                {user?.company && user.access_state === "ACTIVE_DEMO" && (() => {
+                const demoInfo = user.company;
+                return (<>
                     <span>•</span>
                     <span data-testid="demo-expiry-banner" className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
                       Demo: {demoInfo.days_remaining !== null && demoInfo.days_remaining !== undefined ? `${demoInfo.days_remaining}d remaining` : "Active"}
                       {demoInfo.expires_at ? ` (ends ${new Date(demoInfo.expires_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })})` : ""}
                     </span>
-                  </>)}
+                  </>);
+            })()}
               </div>
             </div>
           </div>

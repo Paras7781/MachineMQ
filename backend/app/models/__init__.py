@@ -1,4 +1,4 @@
-from app.models.auth import AuthSession, Company, Permission, Role, RolePermission, User, UserRole
+from app.models.auth import AccountToken, AuthSession, Company, Permission, Role, RolePermission, User, UserRole
 from app.models.calendar import CapacityException, Holiday, MachineDowntime, MachineShiftAssignment, Shift
 from app.models.job import (
     DailyMachineAllocation,
@@ -30,6 +30,8 @@ __all__ = [
     "RolePermission",
     "User",
     "UserRole",
+    "AuthSession",
+    "AccountToken",
     "MachineCategory",
     "MachineFamily",
     "Machine",

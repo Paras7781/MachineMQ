@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper, flexRender, getCoreRowModel, getSortedRowModel, useReactTable, } from "@tanstack/react-table";
-import { CalendarClock, CheckCircle2, FileSpreadsheet, List, Plus, Search, Trash2 } from "lucide-react";
+import { CalendarClock, CheckCircle2, FileSpreadsheet, List, Play, Plus, Search, Trash2 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { SpreadsheetView } from "../components/jobs/SpreadsheetView";
 import { apiFetch } from "../services/api";
@@ -39,6 +39,9 @@ export function JobsPage({ fixedStatus }) {
     const [err, setErr] = useState(null);
     const [deleteJobTarget, setDeleteJobTarget] = useState(null);
     const [deleteJobErr, setDeleteJobErr] = useState(null);
+    const [resumeJobTarget, setResumeJobTarget] = useState(null);
+    const [resumeConfirm, setResumeConfirm] = useState(false);
+    const [resumeErr, setResumeErr] = useState(null);
     const [feedbackMsg, setFeedbackMsg] = useState(null);
     const [jobNumber, setJobNumber] = useState("");
     const [serialNumber, setSerialNumber] = useState("");
@@ -248,13 +251,47 @@ export function JobsPage({ fixedStatus }) {
         }),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ["jobs"] });
+            queryClient.invalidateQueries({ queryKey: ["jobs-spreadsheet"] });
             queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
             queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
             queryClient.invalidateQueries({ queryKey: ["planning"] });
             queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+            queryClient.invalidateQueries({ queryKey: ["machine-queue"] });
+            queryClient.invalidateQueries({ queryKey: ["machine-history"] });
             queryClient.invalidateQueries({ queryKey: ["utilization"] });
             queryClient.invalidateQueries({ queryKey: ["reports-status"] });
         },
+    });
+    const resumeMut = useMutation({
+        mutationFn: () => {
+            if (!resumeJobTarget)
+                throw new Error("No job selected.");
+            if (!resumeConfirm)
+                throw new Error("Please confirm tool setup and machine readiness before resuming.");
+            return apiFetch(`/jobs/${resumeJobTarget.id}/resume`, {
+                method: "POST",
+                body: JSON.stringify({ operator_confirmed: true }),
+            });
+        },
+        onSuccess: (res) => {
+            const label = resumeJobTarget ? `${resumeJobTarget.job_number}` : `Job #${res.job_id}`;
+            setResumeErr(null);
+            setResumeConfirm(false);
+            setResumeJobTarget(null);
+            setFeedbackMsg(`Resumed ${label} — status is now RUNNING (${res.remaining_hours}h remaining, live timer started).`);
+            queryClient.invalidateQueries({ queryKey: ["jobs"] });
+            queryClient.invalidateQueries({ queryKey: ["jobs-spreadsheet"] });
+            queryClient.invalidateQueries({ queryKey: ["capacity-dashboard"] });
+            queryClient.invalidateQueries({ queryKey: ["machine-capacity"] });
+            queryClient.invalidateQueries({ queryKey: ["planning"] });
+            queryClient.invalidateQueries({ queryKey: ["gantt"] });
+            queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+            queryClient.invalidateQueries({ queryKey: ["machine-queue"] });
+            queryClient.invalidateQueries({ queryKey: ["machine-history"] });
+            queryClient.invalidateQueries({ queryKey: ["utilization"] });
+            queryClient.invalidateQueries({ queryKey: ["reports-status"] });
+        },
+        onError: (e) => setResumeErr(e?.message || "Failed to resume job"),
     });
     const deleteJobMut = useMutation({
         mutationFn: (jobId) => apiFetch(`/jobs/${jobId}`, { method: "DELETE" }),
@@ -344,7 +381,9 @@ export function JobsPage({ fixedStatus }) {
         }),
         columnHelper.accessor("remaining_hours", {
             header: "Bal (h)",
-            cell: (info) => <span className="tabular-nums font-semibold">{info.getValue()}</span>,
+            cell: ({ row }) => row.original.required_hours <= 0
+                ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Incomplete</span>
+                : <span className="tabular-nums font-semibold">{row.original.remaining_hours}</span>,
         }),
         columnHelper.accessor("future_planned_hours", {
             header: "Future Plan (h)",
@@ -379,6 +418,14 @@ export function JobsPage({ fixedStatus }) {
             {row.original.status !== "COMPLETED" && row.original.status !== "CANCELLED" && (<button type="button" onClick={() => openScheduleModal(row.original)} className="inline-flex items-center gap-1 rounded bg-navy-800 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-navy-700">
                 <CalendarClock className="h-3 w-3"/>
                 Schedule
+              </button>)}
+            {row.original.status === "PAUSED" && (<button type="button" onClick={() => {
+                    setResumeErr(null);
+                    setResumeConfirm(false);
+                    setResumeJobTarget(row.original);
+                }} className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-700">
+                <Play className="h-3 w-3"/>
+                Resume
               </button>)}
             {row.original.status === "PAUSED" && (<button type="button" disabled={completeMut.isPending} onClick={() => completeMut.mutate(row.original.id)} className="rounded bg-teal-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-teal-800 disabled:opacity-50">
                 Complete
@@ -707,6 +754,43 @@ export function JobsPage({ fixedStatus }) {
                 </div>)}
             </div>
           </div>)}
+      </Modal>
+
+      <Modal open={Boolean(resumeJobTarget)} onClose={() => {
+            setResumeJobTarget(null);
+            setResumeErr(null);
+            setResumeConfirm(false);
+        }} title={`Resume Paused Job — ${resumeJobTarget?.job_number || ""}`} subtitle={resumeJobTarget ? `${resumeJobTarget.tool_name || "No description"} • ${resumeJobTarget.assigned_machine_code || "Unassigned"}` : ""}>
+        {resumeJobTarget && (() => {
+            const noMachine = !resumeJobTarget.assigned_machine_id;
+            const incomplete = resumeJobTarget.required_hours <= 0;
+            const blockMsg = noMachine
+                ? "Assign a machine in Edit before resuming this job."
+                : incomplete
+                    ? "Job is incomplete. Enter Required Hours (> 0) before resuming."
+                    : null;
+            return (<div className="space-y-3 text-xs">
+              {resumeErr && <div className="rounded border border-red-300 bg-red-50 p-2 text-red-800">{resumeErr}</div>}
+              {blockMsg && <div className="rounded border border-amber-300 bg-amber-50 p-2.5 font-medium text-amber-900">{blockMsg}</div>}
+              <div className="rounded bg-slate-50 p-3 dark:bg-slate-800">
+                <div><strong>Machine:</strong> {resumeJobTarget.assigned_machine_code ? `${resumeJobTarget.assigned_machine_code} — ${resumeJobTarget.assigned_machine_name || ""}` : "Unassigned"}</div>
+                <div><strong>Progress Preserved:</strong> {resumeJobTarget.completed_hours}h completed / {resumeJobTarget.remaining_hours}h remaining</div>
+                <div className="mt-1 text-[11px] text-slate-500">Resuming restarts a fresh server-synchronized HH:MM:SS timer without losing prior progress.</div>
+              </div>
+              <label className="flex items-center gap-2 rounded bg-emerald-50 p-2.5 font-medium text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                <input type="checkbox" checked={resumeConfirm} disabled={Boolean(blockMsg)} onChange={(e) => setResumeConfirm(e.target.checked)}/>
+                I confirm tool setup is verified and machine is ready to resume.
+              </label>
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => { setResumeJobTarget(null); setResumeErr(null); setResumeConfirm(false); }} className="rounded border px-3 py-1.5">
+                  Cancel
+                </button>
+                <button type="button" disabled={Boolean(blockMsg) || !resumeConfirm || resumeMut.isPending} onClick={() => resumeMut.mutate()} className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+                  <Play className="h-3.5 w-3.5"/> Confirm Resume
+                </button>
+              </div>
+            </div>);
+        })()}
       </Modal>
 
       <DeleteConfirmModal open={Boolean(deleteJobTarget)} onClose={() => {
