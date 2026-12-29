@@ -441,3 +441,131 @@ def test_alembic_j02_migration_and_historical_jobs():
                 assert rx.returncode == 0, f"{args}: {rx.stdout}\n{rx.stderr}"
         finally:
             eng.dispose()
+
+
+def test_is_expected_unique_violation_does_not_misclassify_other_errors():
+    from sqlalchemy.exc import IntegrityError
+    from app.api.v1.tools_catalog import (
+        _UQ_DESC,
+        _UQ_DESC_SQLITE,
+        _UQ_GROUP,
+        _UQ_GROUP_SQLITE,
+        _UQ_TOOL,
+        _UQ_TOOL_SQLITE,
+        _is_expected_unique_violation,
+    )
+
+    class _FakeDiag:
+        def __init__(self, constraint_name):
+            self.constraint_name = constraint_name
+
+    class _FakePgOrig(Exception):
+        def __init__(self, sqlstate, constraint_name):
+            self.sqlstate = sqlstate
+            self.diag = _FakeDiag(constraint_name)
+
+    def _ie(orig):
+        return IntegrityError("stmt", {}, orig)
+
+    # PostgreSQL exact matches
+    assert _is_expected_unique_violation(_ie(_FakePgOrig("23505", _UQ_TOOL)), _UQ_TOOL, _UQ_TOOL_SQLITE) is True
+    assert _is_expected_unique_violation(_ie(_FakePgOrig("23505", _UQ_DESC)), _UQ_DESC, _UQ_DESC_SQLITE) is True
+    assert _is_expected_unique_violation(_ie(_FakePgOrig("23505", _UQ_GROUP)), _UQ_GROUP, _UQ_GROUP_SQLITE) is True
+    # PostgreSQL non-matches (wrong constraint, FK error, NOT NULL, CHECK) MUST return False
+    assert _is_expected_unique_violation(_ie(_FakePgOrig("23505", "uq_some_other_table")), _UQ_GROUP, _UQ_GROUP_SQLITE) is False
+    assert _is_expected_unique_violation(_ie(_FakePgOrig("23503", _UQ_GROUP)), _UQ_GROUP, _UQ_GROUP_SQLITE) is False
+    assert _is_expected_unique_violation(_ie(_FakePgOrig("23502", _UQ_TOOL)), _UQ_TOOL, _UQ_TOOL_SQLITE) is False
+    assert _is_expected_unique_violation(_ie(_FakePgOrig("23514", _UQ_DESC)), _UQ_DESC, _UQ_DESC_SQLITE) is False
+
+    # SQLite exact matches
+    assert _is_expected_unique_violation(_ie(Exception(f"UNIQUE constraint failed: catalog_tools.company_id, catalog_tools.normalized_name")), _UQ_TOOL, _UQ_TOOL_SQLITE) is True
+    assert _is_expected_unique_violation(_ie(Exception(f"UNIQUE constraint failed: job_item_groups.company_id, job_item_groups.normalized_job_order_no, job_item_groups.normalized_name")), _UQ_GROUP, _UQ_GROUP_SQLITE) is True
+    # SQLite non-matches
+    assert _is_expected_unique_violation(_ie(Exception("NOT NULL constraint failed: job_item_groups.name")), _UQ_GROUP, _UQ_GROUP_SQLITE) is False
+    assert _is_expected_unique_violation(_ie(Exception("FOREIGN KEY constraint failed")), _UQ_DESC, _UQ_DESC_SQLITE) is False
+    assert _is_expected_unique_violation(_ie(Exception("UNIQUE constraint failed: tool_jobs.company_id, tool_jobs.job_number")), _UQ_GROUP, _UQ_GROUP_SQLITE) is False
+
+
+def test_concurrent_duplicate_tools_descriptions_and_groups_return_409_with_independent_sessions(client):
+    """Force real concurrent duplicate writes across independent DB sessions (bypassing pre-check race)."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from unittest.mock import patch
+    from fastapi import HTTPException
+    from sqlalchemy import func, select
+    from app.api.v1 import tools_catalog
+    from app.core.database import get_session_factory
+    from app.core.security import WorkspaceActor
+    from app.models.system import AuditLog, RealtimeEvent
+    from app.models.tools_catalog import CatalogItemDescription, CatalogTool, JobItemGroup, JobItemGroupDescription
+
+    def_h = auth_headers(client, "default_client", "ClientTestPass!9")
+    draw = client.get("/api/v1/tools-catalog/tree", headers=def_h).json()["tools"][0]
+    draw_id = draw["id"]
+    d0_id = draw["descriptions"][0]["id"]
+    SessionLocal = get_session_factory()
+    from app.models.auth import User
+    with SessionLocal() as db:
+        u = db.scalar(select(User).where(User.username == "default_client"))
+        actor = WorkspaceActor(
+            company_id=u.company_id,
+            id=u.id,
+            username=u.username,
+            full_name=u.full_name,
+            role=u.role,
+            is_super_admin=False,
+        )
+
+    def _run_race(fn, count=4):
+        barrier = threading.Barrier(count)
+
+        def _worker(i):
+            db = SessionLocal()
+            try:
+                barrier.wait(timeout=5)
+                return fn(db, i)
+            except HTTPException as exc:
+                return exc.status_code
+            finally:
+                db.close()
+
+        with ThreadPoolExecutor(max_workers=count) as ex:
+            return list(ex.map(_worker, range(count)))
+
+    # 1) Tool duplicate race
+    t_res = _run_race(lambda db, i: (tools_catalog.create_tool(tools_catalog.CatalogToolCreate(name="  Stamping  " if i % 2 == 0 else "stamping"), actor=actor, db=db), 201)[1])
+    assert sorted(t_res) == [201, 409, 409, 409], t_res
+
+    # 2) Item Description duplicate race
+    d_res = _run_race(lambda db, i: (tools_catalog.create_item_description(tools_catalog.CatalogDescriptionCreate(tool_id=draw_id, name="  Draw Pad " if i % 2 == 0 else "draw pad"), actor=actor, db=db), 201)[1])
+    assert sorted(d_res) == [201, 409, 409, 409], d_res
+
+    # 3) Group create duplicate race (with catalog_item_description_ids attached!)
+    g_res = _run_race(lambda db, i: (tools_catalog.create_job_group(tools_catalog.JobGroupCreate(job_order_no="JO-RACE", name="A1" if i % 2 == 0 else " a1 ", catalog_tool_id=draw_id, catalog_item_description_ids=[d0_id]), actor=actor, db=db), 201)[1])
+    assert sorted(g_res) == [201, 409, 409, 409], g_res
+
+    # 4) Group rename race: create G1 and G2, race renaming both to "RENAMED-TARGET"
+    g1_id = client.post("/api/v1/tools-catalog/groups", headers=def_h, json={"job_order_no": "JO-REN-RACE", "name": "G1"}).json()["id"]
+    g2_id = client.post("/api/v1/tools-catalog/groups", headers=def_h, json={"job_order_no": "JO-REN-RACE", "name": "G2"}).json()["id"]
+    # Simulate two concurrent PATCH sessions racing past pre-check
+    ren_res = _run_race(lambda db, i: (tools_catalog.update_job_group(g1_id if i == 0 else g2_id, tools_catalog.JobGroupUpdate(name="RENAMED-TARGET"), actor=actor, db=db), 200)[1], count=2)
+    assert sorted(ren_res) == [200, 409], ren_res
+
+    # 5) Verify zero partial/orphaned records, exact row counts & audit counts
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(CatalogTool.id)).where(CatalogTool.company_id == actor.company_id, CatalogTool.normalized_name == "stamping")) == 1
+        assert db.scalar(select(func.count(CatalogItemDescription.id)).where(CatalogItemDescription.company_id == actor.company_id, CatalogItemDescription.tool_id == draw_id, CatalogItemDescription.normalized_name == "draw pad")) == 1
+        assert db.scalar(select(func.count(JobItemGroup.id)).where(JobItemGroup.company_id == actor.company_id, JobItemGroup.normalized_job_order_no == "jo-race", JobItemGroup.normalized_name == "a1")) == 1
+        assert db.scalar(select(func.count(JobItemGroupDescription.id)).where(JobItemGroupDescription.company_id == actor.company_id)) == 1
+        assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.company_id == actor.company_id, AuditLog.action == "TOOL_CATALOG_CREATED")) == 1
+        assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.company_id == actor.company_id, AuditLog.action == "ITEM_DESCRIPTION_CREATED")) == 1
+        assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.company_id == actor.company_id, AuditLog.action == "JOB_ITEM_GROUP_CREATED")) == 3  # A1, G1, G2
+        assert db.scalar(select(func.count(RealtimeEvent.id)).where(RealtimeEvent.company_id == actor.company_id, RealtimeEvent.event_type == "catalog.updated")) == 2
+        names_after = sorted(db.scalars(select(JobItemGroup.name).where(JobItemGroup.id.in_([g1_id, g2_id]))).all())
+        assert "RENAMED-TARGET" in names_after and len(set(names_after)) == 2
+        assert ("G1" in names_after) or ("G2" in names_after)
+
+    # 6) Subsequent valid requests work normally
+    assert client.post("/api/v1/tools-catalog/tools", headers=def_h, json={"name": "Pierce"}).status_code == 201
+    assert client.post("/api/v1/tools-catalog/descriptions", headers=def_h, json={"tool_id": draw_id, "name": "Draw ring"}).status_code == 201
+    assert client.post("/api/v1/tools-catalog/groups", headers=def_h, json={"job_order_no": "JO-RACE", "name": "A2"}).status_code == 201

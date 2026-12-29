@@ -920,4 +920,58 @@ describe("MachinaIQ UI components", () => {
         expect(await screen.findByText(/Underlying jobs, catalog item descriptions, and machining hours will NOT be deleted/i)).toBeInTheDocument();
         spy.mockRestore();
     });
+    it("displays clear HTTP 409 duplicate validation messages for Tools and Groups", async () => {
+        // 1) Verify real apiFetch parses HTTP 409 JSON detail cleanly (bypass any earlier module spy)
+        const realApi = await vi.importActual("../src/services/api");
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(JSON.stringify({ detail: "Tool 'Draw' already exists in your workspace." }), {
+                status: 409,
+                headers: { "Content-Type": "application/json" },
+            })
+        );
+        await expect(realApi.apiFetch("/tools-catalog/tools", { method: "POST", body: JSON.stringify({ name: "Draw" }) }))
+            .rejects.toMatchObject({ status: 409, message: "Tool 'Draw' already exists in your workspace." });
+        fetchSpy.mockRestore();
+
+        // 2) Verify UI renders clear 409 validation messages (never generic server errors)
+        const tree = {
+            tools: [{ id: 1, name: "Draw", descriptions: [{ id: 10, tool_id: 1, name: "Lower casting" }] }],
+        };
+        const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path, opts) => {
+            if (path === "/tools-catalog/tree")
+                return Promise.resolve(tree);
+            if (path === "/tools-catalog/tools" && opts?.method === "POST")
+                return Promise.reject(new realApi.ApiError("Tool 'Draw' already exists in your workspace.", 409));
+            if (path === "/tools-catalog/descriptions" && opts?.method === "POST")
+                return Promise.reject(new realApi.ApiError("Item Description 'Lower casting' already exists under Tool 'Draw'.", 409));
+            if (path === "/tools-catalog/groups" && opts?.method === "POST")
+                return Promise.reject(new realApi.ApiError("Group 'A1' already exists for Job Order 'JO-DUP'.", 409));
+            if (path.startsWith("/tools-catalog/groups"))
+                return Promise.resolve({ groups: [] });
+            return Promise.resolve([]);
+        });
+        const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(<QueryClientProvider client={qc}>
+        <MemoryRouter><CapacityCheckerPage /></MemoryRouter>
+      </QueryClientProvider>);
+        // Duplicate Tool 409 message
+        fireEvent.click(await screen.findByRole("button", { name: "Add New Tool" }));
+        fireEvent.change(screen.getByPlaceholderText("Enter tools name"), { target: { value: "Draw" } });
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(await screen.findByText("Tool 'Draw' already exists in your workspace.")).toBeInTheDocument();
+        // Cancel exits addMode keeping Tools listbox open -> select Draw, verify duplicate Item Description 409 message
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        fireEvent.click(await screen.findByRole("option", { name: "Draw" }));
+        fireEvent.click(screen.getByRole("button", { name: "Add New Item Description" }));
+        fireEvent.change(screen.getByPlaceholderText("Enter item description name"), { target: { value: "Lower casting" } });
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(await screen.findByText("Item Description 'Lower casting' already exists under Tool 'Draw'.")).toBeInTheDocument();
+        // Duplicate Group 409 message
+        fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-DUP" } });
+        fireEvent.click(screen.getByRole("button", { name: /Create New Group/i }));
+        fireEvent.change(screen.getByLabelText(/B\. Group Name/i), { target: { value: "A1" } });
+        fireEvent.click(screen.getByRole("button", { name: "Create Group" }));
+        expect(await screen.findByText("Group 'A1' already exists for Job Order 'JO-DUP'.")).toBeInTheDocument();
+        spy.mockRestore();
+    });
 });
