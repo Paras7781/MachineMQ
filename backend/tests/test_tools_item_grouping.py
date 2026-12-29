@@ -300,11 +300,65 @@ def test_pre_job_group_by_catalog_item_descriptions_and_isolation(client):
     assert [d["name"] for d in g["item_descriptions"]] == ["Lower casting", "Upper casting", "Lower die with D2", "Draw pad"]
     assert g["members_count"] == 0
 
-    # Group creation MUST NOT create jobs, assign machines, or schedule hours
+    # Group creation MUST NOT create jobs, assign machines, reserve capacity, or allocate hours
+    assert client.get("/api/v1/jobs", headers=def_h).json()["total"] == jobs_before
+    d_start = date.today().isoformat()
+    d_end = (date.today() + timedelta(days=10)).isoformat()
+    cap_before = client.post("/api/v1/capacity/checker/evaluate", headers=def_h, json={
+        "job_order": "JO-CAP-CHECK", "required_hours": 10, "setup_hours": 0,
+        "selected_machine_id": m1["id"], "earliest_start_date": d_start, "delivery_deadline": d_end,
+    }).json()["candidates"][0]
+    g_cap = client.post("/api/v1/tools-catalog/groups", headers=def_h, json={
+        "job_order_no": "JO-CAP-CHECK",
+        "name": "CAP-G",
+        "catalog_tool_id": draw_id,
+        "catalog_item_description_ids": [desc_ids[0], desc_ids[1]],
+    })
+    assert g_cap.status_code == 201
+    cap_after = client.post("/api/v1/capacity/checker/evaluate", headers=def_h, json={
+        "job_order": "JO-CAP-CHECK", "required_hours": 10, "setup_hours": 0,
+        "selected_machine_id": m1["id"], "earliest_start_date": d_start, "delivery_deadline": d_end,
+    }).json()["candidates"][0]
+    assert cap_after["window_allocated_hours"] == cap_before["window_allocated_hours"]
+    assert cap_after["window_available_hours"] == cap_before["window_available_hours"]
     assert client.get("/api/v1/jobs", headers=def_h).json()["total"] == jobs_before
 
-    # Schedule an actual job later and manually attach it to pre-created group A1
-    d_end = (date.today() + timedelta(days=10)).isoformat()
+    # Scheduling into catalog-based group MUST validate Tool and Item Description against group definition
+    # 1) Missing Tool -> 400
+    assert client.post("/api/v1/capacity/checker/accept", headers=def_h, json={
+        "job_order": "JO-PRE-1", "required_hours": 10, "setup_hours": 0, "machine_id": m1["id"],
+        "delivery_deadline": d_end, "group_id": gid, "confirm_late_delivery": True,
+    }).status_code == 400
+    # 2) Wrong Tool -> 400
+    assert client.post("/api/v1/capacity/checker/accept", headers=def_h, json={
+        "job_order": "JO-PRE-1", "required_hours": 10, "setup_hours": 0, "machine_id": m1["id"],
+        "delivery_deadline": d_end, "catalog_tool_id": trim_id, "catalog_item_description_id": trim_desc_id,
+        "group_id": gid, "confirm_late_delivery": True,
+    }).status_code == 400
+    # 3) Right Tool, missing Item Description -> 400
+    assert client.post("/api/v1/capacity/checker/accept", headers=def_h, json={
+        "job_order": "JO-PRE-1", "required_hours": 10, "setup_hours": 0, "machine_id": m1["id"],
+        "delivery_deadline": d_end, "catalog_tool_id": draw_id,
+        "group_id": gid, "confirm_late_delivery": True,
+    }).status_code == 400
+    # 4) Right Tool, Item Description NOT in group A1 (Blank holder desc_ids[2] is excluded from A1) -> 400
+    assert client.post("/api/v1/capacity/checker/accept", headers=def_h, json={
+        "job_order": "JO-PRE-1", "required_hours": 10, "setup_hours": 0, "machine_id": m1["id"],
+        "delivery_deadline": d_end, "catalog_tool_id": draw_id, "catalog_item_description_id": desc_ids[2],
+        "group_id": gid, "confirm_late_delivery": True,
+    }).status_code == 400
+
+    # Backward compatibility: legacy job-membership-only group (no tool & no descriptions) still accepts job without Tool/Desc
+    g_legacy = client.post("/api/v1/tools-catalog/groups", headers=def_h, json={
+        "job_order_no": "JO-LEGACY-COMPAT", "name": "LEGACY-1", "job_ids": [],
+    })
+    assert g_legacy.status_code == 201
+    assert client.post("/api/v1/capacity/checker/accept", headers=def_h, json={
+        "job_order": "JO-LEGACY-COMPAT", "required_hours": 6, "setup_hours": 0, "machine_id": m1["id"],
+        "delivery_deadline": d_end, "group_id": g_legacy.json()["id"], "confirm_late_delivery": True,
+    }).status_code == 201
+
+    # Schedule an actual job later and manually attach it to pre-created group A1 (matching Tool + Description!)
     acc = client.post("/api/v1/capacity/checker/accept", headers=def_h, json={
         "job_order": "JO-PRE-1", "required_hours": 15, "setup_hours": 0, "machine_id": m1["id"],
         "delivery_deadline": d_end, "catalog_tool_id": draw_id, "catalog_item_description_id": desc_ids[0],
