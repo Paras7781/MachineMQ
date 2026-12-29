@@ -590,6 +590,8 @@ def accept_and_schedule_checked_job(
             company_id=current_user.company_id,
             group_id=payload.group_id,
             job_order_no=order_label,
+            catalog_tool_id=cat_tool_id,
+            catalog_item_description_id=cat_desc_id,
         )
         if payload.group_id is not None
         else None

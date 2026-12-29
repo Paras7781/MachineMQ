@@ -794,7 +794,7 @@ describe("MachinaIQ UI components", () => {
         expect(acceptedPayload?.confirm_late_delivery).toBe(true);
         spy.mockRestore();
     });
-    it("supports Tools -> Item Description (no Item Type) and manual job grouping lifecycle", async () => {
+    it("supports Tools -> Item Description (no Item Type) and pre-job grouping by item descriptions with search & Select All", async () => {
         const tree = {
             tools: [
                 {
@@ -803,34 +803,59 @@ describe("MachinaIQ UI components", () => {
                     descriptions: [
                         { id: 10, tool_id: 1, name: "Lower casting" },
                         { id: 11, tool_id: 1, name: "Upper casting" },
+                        { id: 12, tool_id: 1, name: "Blank holder" },
+                        { id: 13, tool_id: 1, name: "Lower buck" },
+                        { id: 14, tool_id: 1, name: "Upper buck" },
+                        { id: 15, tool_id: 1, name: "Lower die with D2" },
+                        { id: 16, tool_id: 1, name: "Upper die with D2" },
+                        { id: 17, tool_id: 1, name: "Blank holder with D2" },
                     ],
                 },
             ],
         };
         let groups = [];
+        let createdBody = null;
+        let patchedBody = null;
         const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path, opts) => {
             if (path === "/tools-catalog/tree")
                 return Promise.resolve(tree);
-            if (path.startsWith("/tools-catalog/eligible-items")) {
-                return Promise.resolve({
-                    items: [
-                        { job_id: 1, job_number: "J-1", tool_name: "Lower casting", catalog_tool_name: "Draw", catalog_item_description_name: "Lower casting", required_hours: 12, status: "SCHEDULED", groups: [] },
-                        { job_id: 2, job_number: "J-2", tool_name: "Upper casting", catalog_tool_name: "Draw", catalog_item_description_name: "Upper casting", required_hours: 14, status: "SCHEDULED", groups: [] },
-                    ],
-                });
+            if (path === "/tools-catalog/descriptions" && opts?.method === "POST") {
+                const body = JSON.parse(opts.body);
+                const created = { id: 18, tool_id: body.tool_id, name: body.name };
+                tree.tools[0].descriptions = [...tree.tools[0].descriptions, created];
+                return Promise.resolve(created);
             }
             if (path.startsWith("/tools-catalog/groups") && (!opts || opts.method === undefined)) {
                 return Promise.resolve({ groups });
             }
             if (path === "/tools-catalog/groups" && opts?.method === "POST") {
-                const body = JSON.parse(opts.body);
+                createdBody = JSON.parse(opts.body);
+                const descList = tree.tools[0].descriptions.filter((d) => createdBody.catalog_item_description_ids.includes(d.id));
                 const g = {
                     id: 50,
-                    job_order_no: body.job_order_no,
-                    name: body.name,
-                    members_count: body.job_ids.length,
-                    job_ids: body.job_ids,
-                    members: body.job_ids.map((id) => ({ membership_id: id * 10, job_id: id, job_number: `J-${id}`, tool_name: id === 1 ? "Lower casting" : "Upper casting", required_hours: id === 1 ? 12 : 14 })),
+                    job_order_no: createdBody.job_order_no,
+                    name: createdBody.name,
+                    catalog_tool_id: createdBody.catalog_tool_id,
+                    catalog_tool_name: "Draw",
+                    descriptions_count: descList.length,
+                    item_description_ids: descList.map((d) => d.id),
+                    item_descriptions: descList,
+                    members_count: 0,
+                    job_ids: [],
+                    members: [],
+                };
+                groups = [g];
+                return Promise.resolve(g);
+            }
+            if (path === "/tools-catalog/groups/50" && opts?.method === "PATCH") {
+                patchedBody = JSON.parse(opts.body);
+                const descList = tree.tools[0].descriptions.filter((d) => patchedBody.catalog_item_description_ids.includes(d.id));
+                const g = {
+                    ...groups[0],
+                    name: patchedBody.name,
+                    descriptions_count: descList.length,
+                    item_description_ids: descList.map((d) => d.id),
+                    item_descriptions: descList,
                 };
                 groups = [g];
                 return Promise.resolve(g);
@@ -852,18 +877,101 @@ describe("MachinaIQ UI components", () => {
         fireEvent.click(await screen.findByRole("button", { name: "Tools" }));
         fireEvent.click(await screen.findByRole("option", { name: "Draw" }));
         expect(screen.getByRole("button", { name: "Item Description" })).toBeEnabled();
-        // Enter Job Order -> Create New Group manually with checkboxes
+        // Enter Job Order (NO saved jobs exist!) -> Create New Group opens multi-select with all 8 Draw descriptions
         fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-104" } });
         fireEvent.click(await screen.findByRole("button", { name: /Create New Group/i }));
-        const boxes = await screen.findAllByRole("checkbox");
-        fireEvent.click(boxes[0]);
-        fireEvent.click(boxes[1]);
+        fireEvent.click(screen.getByRole("button", { name: "Select Items to Group" }));
+        const listbox = await screen.findByRole("listbox", { name: "Group Item Description options" });
+        expect(listbox.querySelectorAll('[role="option"]').length).toBe(8);
+        // Search filters descriptions & Select All matching selects both die items
+        fireEvent.change(screen.getByLabelText("Search item descriptions to group"), { target: { value: "die" } });
+        expect(listbox.querySelectorAll('[role="option"]').length).toBe(2);
+        fireEvent.click(screen.getByLabelText("Select All matching (2)"));
+        // Clear search -> all 8 visible, toggle Select All (8) to verify select/deselect works
+        fireEvent.click(screen.getByLabelText("Clear item description search"));
+        expect(listbox.querySelectorAll('[role="option"]').length).toBe(8);
+        fireEvent.click(screen.getByLabelText("Select All (8)"));
+        // Submit group A1 with all 8 Draw descriptions
         fireEvent.change(screen.getByLabelText(/B\. Group Name/i), { target: { value: "A1" } });
         fireEvent.click(screen.getByRole("button", { name: "Create Group" }));
         expect(await screen.findByText(/Group: A1/i)).toBeInTheDocument();
-        // Remove group confirmation dialog -> preserves jobs
+        expect(createdBody).toEqual({
+            job_order_no: "JO-104",
+            name: "A1",
+            catalog_tool_id: 1,
+            catalog_item_description_ids: [15, 16, 10, 11, 12, 13, 14, 17],
+        });
+        expect(screen.getByText(/8 items • 0 linked jobs/i)).toBeInTheDocument();
+        // Edit group -> rename to A2 and keep only Lower casting
+        fireEvent.click(screen.getByRole("button", { name: "Edit Group" }));
+        fireEvent.click(screen.getByRole("button", { name: "Select Items to Group" }));
+        fireEvent.click(screen.getByLabelText("Select All (8)")); // deselect all
+        fireEvent.click(screen.getByRole("option", { name: "Lower casting" }));
+        fireEvent.change(screen.getByLabelText(/B\. Group Name/i), { target: { value: "A2" } });
+        fireEvent.click(screen.getByRole("button", { name: "Save Group" }));
+        expect(await screen.findByText(/Group: A2/i)).toBeInTheDocument();
+        expect(patchedBody).toEqual({
+            name: "A2",
+            catalog_tool_id: 1,
+            catalog_item_description_ids: [10],
+        });
+        // Remove group confirmation dialog -> preserves jobs and catalog descriptions
         fireEvent.click(screen.getByRole("button", { name: "Remove Group" }));
-        expect(await screen.findByText(/Underlying jobs and machining hours will NOT be deleted/i)).toBeInTheDocument();
+        expect(await screen.findByText(/Underlying jobs, catalog item descriptions, and machining hours will NOT be deleted/i)).toBeInTheDocument();
+        spy.mockRestore();
+    });
+    it("displays clear HTTP 409 duplicate validation messages for Tools and Groups", async () => {
+        // 1) Verify real apiFetch parses HTTP 409 JSON detail cleanly (bypass any earlier module spy)
+        const realApi = await vi.importActual("../src/services/api");
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(JSON.stringify({ detail: "Tool 'Draw' already exists in your workspace." }), {
+                status: 409,
+                headers: { "Content-Type": "application/json" },
+            })
+        );
+        await expect(realApi.apiFetch("/tools-catalog/tools", { method: "POST", body: JSON.stringify({ name: "Draw" }) }))
+            .rejects.toMatchObject({ status: 409, message: "Tool 'Draw' already exists in your workspace." });
+        fetchSpy.mockRestore();
+
+        // 2) Verify UI renders clear 409 validation messages (never generic server errors)
+        const tree = {
+            tools: [{ id: 1, name: "Draw", descriptions: [{ id: 10, tool_id: 1, name: "Lower casting" }] }],
+        };
+        const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path, opts) => {
+            if (path === "/tools-catalog/tree")
+                return Promise.resolve(tree);
+            if (path === "/tools-catalog/tools" && opts?.method === "POST")
+                return Promise.reject(new realApi.ApiError("Tool 'Draw' already exists in your workspace.", 409));
+            if (path === "/tools-catalog/descriptions" && opts?.method === "POST")
+                return Promise.reject(new realApi.ApiError("Item Description 'Lower casting' already exists under Tool 'Draw'.", 409));
+            if (path === "/tools-catalog/groups" && opts?.method === "POST")
+                return Promise.reject(new realApi.ApiError("Group 'A1' already exists for Job Order 'JO-DUP'.", 409));
+            if (path.startsWith("/tools-catalog/groups"))
+                return Promise.resolve({ groups: [] });
+            return Promise.resolve([]);
+        });
+        const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(<QueryClientProvider client={qc}>
+        <MemoryRouter><CapacityCheckerPage /></MemoryRouter>
+      </QueryClientProvider>);
+        // Duplicate Tool 409 message
+        fireEvent.click(await screen.findByRole("button", { name: "Add New Tool" }));
+        fireEvent.change(screen.getByPlaceholderText("Enter tools name"), { target: { value: "Draw" } });
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(await screen.findByText("Tool 'Draw' already exists in your workspace.")).toBeInTheDocument();
+        // Cancel exits addMode keeping Tools listbox open -> select Draw, verify duplicate Item Description 409 message
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        fireEvent.click(await screen.findByRole("option", { name: "Draw" }));
+        fireEvent.click(screen.getByRole("button", { name: "Add New Item Description" }));
+        fireEvent.change(screen.getByPlaceholderText("Enter item description name"), { target: { value: "Lower casting" } });
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        expect(await screen.findByText("Item Description 'Lower casting' already exists under Tool 'Draw'.")).toBeInTheDocument();
+        // Duplicate Group 409 message
+        fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-DUP" } });
+        fireEvent.click(screen.getByRole("button", { name: /Create New Group/i }));
+        fireEvent.change(screen.getByLabelText(/B\. Group Name/i), { target: { value: "A1" } });
+        fireEvent.click(screen.getByRole("button", { name: "Create Group" }));
+        expect(await screen.findByText("Group 'A1' already exists for Job Order 'JO-DUP'.")).toBeInTheDocument();
         spy.mockRestore();
     });
 });

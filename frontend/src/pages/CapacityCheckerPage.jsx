@@ -262,7 +262,7 @@ export function CapacityCheckerPage() {
           <NestedClassificationSelect id="checker-item-desc-select" label="Item Description" addLabel="Add New Item Description" value={catalogDescId} onChange={(val) => setCatalogDescId(val)} options={descriptionOptions} disabled={!catalogToolId} disabledHint="Select Tool first" loading={toolsLoading} placeholder="Optional — select item description" emptyText="No descriptions under selected tool" onAddNew={(name) => addDescMut.mutateAsync({ tool_id: catalogToolId, name })} adding={addDescMut.isPending}/>
         </div>
 
-        <JobGroupingSection jobOrder={jobOrder} selectedGroupId={selectedGroupId} onSelectGroupId={setSelectedGroupId}/>
+        <JobGroupingSection jobOrder={jobOrder} selectedGroupId={selectedGroupId} onSelectGroupId={setSelectedGroupId} catalogTools={catalogTools} catalogToolId={catalogToolId} toolsLoading={toolsLoading}/>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
           <div className="text-xs text-slate-500">

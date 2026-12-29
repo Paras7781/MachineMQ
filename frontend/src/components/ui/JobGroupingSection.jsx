@@ -1,22 +1,262 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FolderPlus, Layers, Pencil, Trash2 } from "lucide-react";
+import { ChevronDown, FolderPlus, Layers, Pencil, Search, Trash2, X } from "lucide-react";
 import { apiFetch } from "../../services/api";
 import { Modal } from "./Modal";
 
 /**
- * Manual organizational grouping section for a Job Order inside Capacity Checker.
- * - Never auto-generates group names.
- * - Never auto-selects or auto-groups items.
- * - Never combines or recalculates machining hours.
- * - Removing a group NEVER deletes underlying jobs.
+ * Searchable multi-select checkbox dropdown with Select All for a Tool's Item Descriptions.
  */
-export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId }) {
+function ItemDescriptionMultiSelect({
+  id,
+  options,
+  selectedIds,
+  onChange,
+  disabled = false,
+  disabledHint = "Select a Tool above first",
+  loading = false,
+  emptyText = "No item descriptions configured for this tool",
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const containerRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const selectAllRef = useRef(null);
+
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+        setSearch("");
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+      setSearch("");
+    }
+  }, [disabled, open]);
+
+  useEffect(() => {
+    if (open) searchInputRef.current?.focus();
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => String(o.name || "").toLowerCase().includes(q));
+  }, [options, search]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds.map(Number)), [selectedIds]);
+  const selectedOptions = useMemo(
+    () => options.filter((o) => selectedSet.has(Number(o.id))),
+    [options, selectedSet]
+  );
+
+  const filteredIds = useMemo(() => filtered.map((o) => Number(o.id)), [filtered]);
+  const matchedSelectedCount = useMemo(
+    () => filteredIds.filter((fid) => selectedSet.has(fid)).length,
+    [filteredIds, selectedSet]
+  );
+  const allFilteredSelected = filteredIds.length > 0 && matchedSelectedCount === filteredIds.length;
+  const someFilteredSelected = matchedSelectedCount > 0 && !allFilteredSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someFilteredSelected;
+    }
+  }, [someFilteredSelected, open, filteredIds.length]);
+
+  const toggleOne = (descId) => {
+    const numId = Number(descId);
+    if (selectedSet.has(numId)) {
+      onChange(selectedIds.filter((x) => Number(x) !== numId));
+    } else {
+      onChange([...selectedIds, numId]);
+    }
+  };
+
+  const toggleSelectAll = () => {
+    if (filteredIds.length === 0) return;
+    if (allFilteredSelected) {
+      const drop = new Set(filteredIds);
+      onChange(selectedIds.filter((x) => !drop.has(Number(x))));
+    } else {
+      const next = new Set(selectedIds.map(Number));
+      filteredIds.forEach((fid) => next.add(fid));
+      onChange(Array.from(next));
+    }
+  };
+
+  const triggerLabel = useMemo(() => {
+    if (disabled) return disabledHint;
+    if (loading) return "Loading item descriptions...";
+    if (selectedOptions.length === 0) return "Search and select item descriptions...";
+    if (selectedOptions.length <= 2) {
+      return selectedOptions.map((o) => o.name).join(", ");
+    }
+    return `${selectedOptions.length} descriptions selected (${selectedOptions
+      .slice(0, 2)
+      .map((o) => o.name)
+      .join(", ")}, ...)`;
+  }, [disabled, disabledHint, loading, selectedOptions]);
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Escape" && open) {
+      e.preventDefault();
+      setOpen(false);
+      setSearch("");
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="relative" onKeyDown={handleKeyDown}>
+      <button
+        id={id}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Select Items to Group"
+        onClick={() => {
+          if (!disabled) setOpen((prev) => !prev);
+        }}
+        className="flex w-full items-center justify-between gap-2 rounded border border-slate-300 bg-white px-2.5 py-2 text-left text-xs text-slate-900 focus:border-navy-700 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:disabled:bg-slate-800/50 dark:disabled:text-slate-400"
+      >
+        <span className={selectedOptions.length === 0 || disabled ? "truncate text-slate-500 dark:text-slate-400" : "truncate font-medium"}>
+          {triggerLabel}
+        </span>
+        <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+
+      {open && !disabled && (
+        <div className="absolute z-40 mt-1 w-full rounded-md border border-slate-300 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
+          <div className="flex items-center gap-1.5 border-b border-slate-200 px-2.5 py-1.5 dark:border-slate-700">
+            <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search item descriptions..."
+              aria-label="Search item descriptions to group"
+              className="w-full bg-transparent text-xs text-slate-900 focus:outline-none dark:text-slate-100"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="Clear item description search"
+                onClick={() => setSearch("")}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          {filtered.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 border-b border-slate-100 bg-slate-50/80 px-2.5 py-2 text-[11px] font-semibold text-navy-900 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800/70 dark:text-blue-300 dark:hover:bg-slate-800">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                checked={allFilteredSelected}
+                onChange={toggleSelectAll}
+                aria-label={search.trim() ? `Select All matching (${filtered.length})` : `Select All (${filtered.length})`}
+              />
+              <span>
+                {search.trim() ? `Select All matching (${filtered.length})` : `Select All (${filtered.length})`}
+              </span>
+            </label>
+          )}
+
+          <div
+            role="listbox"
+            aria-label="Group Item Description options"
+            aria-multiselectable="true"
+            className="max-h-52 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800"
+          >
+            {loading ? (
+              <div className="px-3 py-2.5 text-[11px] text-slate-500">Loading item descriptions...</div>
+            ) : filtered.length === 0 ? (
+              <div className="px-3 py-2.5 text-[11px] text-slate-500">
+                {options.length === 0 ? emptyText : "No matching item descriptions"}
+              </div>
+            ) : (
+              filtered.map((opt) => {
+                const optId = Number(opt.id);
+                const checked = selectedSet.has(optId);
+                return (
+                  <label
+                    key={optId}
+                    role="option"
+                    aria-selected={checked}
+                    className={`flex cursor-pointer items-center gap-2 px-2.5 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
+                      checked ? "bg-blue-50/60 dark:bg-blue-950/30" : ""
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleOne(optId)}
+                    />
+                    <span className="truncate font-medium text-slate-900 dark:text-slate-100">{opt.name}</span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {selectedOptions.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {selectedOptions.map((opt) => (
+            <span
+              key={opt.id}
+              className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-900 dark:bg-blue-950/60 dark:text-blue-200"
+            >
+              <span>{opt.name}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${opt.name}`}
+                onClick={() => toggleOne(opt.id)}
+                className="text-blue-700 hover:text-blue-950 dark:text-blue-300 dark:hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Manual organizational grouping section for a Job Order inside Capacity Checker.
+ * - Selects catalog Item Descriptions for the chosen Tool (available BEFORE creating/scheduling jobs).
+ * - Preserves existing job-level group memberships and historical data.
+ * - Never auto-generates group names, creates jobs, assigns machines, or allocates hours.
+ * - Removing a group NEVER deletes underlying jobs or catalog item descriptions.
+ */
+export function JobGroupingSection({
+  jobOrder,
+  selectedGroupId,
+  onSelectGroupId,
+  catalogTools = [],
+  catalogToolId = "",
+  toolsLoading = false,
+}) {
   const queryClient = useQueryClient();
   const trimmedOrder = (jobOrder || "").trim();
   const [mode, setMode] = useState(null); // null | "create" | "edit"
   const [groupName, setGroupName] = useState("");
-  const [checkedJobIds, setCheckedJobIds] = useState([]);
+  const [checkedDescIds, setCheckedDescIds] = useState([]);
+  const [editToolId, setEditToolId] = useState("");
   const [groupErr, setGroupErr] = useState(null);
   const [groupMsg, setGroupMsg] = useState(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -32,21 +272,30 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
     [groupsResp]
   );
 
-  const { data: eligibleResp, isLoading: itemsLoading } = useQuery({
-    queryKey: ["tools-catalog-eligible-items", trimmedOrder.toLowerCase()],
-    queryFn: () =>
-      apiFetch(`/tools-catalog/eligible-items?job_order=${encodeURIComponent(trimmedOrder)}`),
-    enabled: Boolean(trimmedOrder) && (mode === "create" || mode === "edit"),
-  });
-  const eligibleItems = useMemo(
-    () => (Array.isArray(eligibleResp?.items) ? eligibleResp.items : []),
-    [eligibleResp]
-  );
-
   const activeGroup = useMemo(
     () => groups.find((g) => String(g.id) === String(selectedGroupId)) || null,
     [groups, selectedGroupId]
   );
+
+  const effectiveToolId = mode === "edit" ? editToolId : String(catalogToolId || "");
+  const effectiveTool = useMemo(
+    () => catalogTools.find((t) => String(t.id) === String(effectiveToolId)) || null,
+    [catalogTools, effectiveToolId]
+  );
+  const toolDescriptions = useMemo(
+    () => (Array.isArray(effectiveTool?.descriptions) ? effectiveTool.descriptions : []),
+    [effectiveTool]
+  );
+
+  // Clear incompatible selected descriptions when the Tool changes during Create mode
+  const prevCreateToolRef = useRef(String(catalogToolId || ""));
+  useEffect(() => {
+    const curr = String(catalogToolId || "");
+    if (mode === "create" && prevCreateToolRef.current !== curr) {
+      setCheckedDescIds([]);
+    }
+    prevCreateToolRef.current = curr;
+  }, [catalogToolId, mode]);
 
   useEffect(() => {
     if (selectedGroupId && !groups.some((g) => String(g.id) === String(selectedGroupId))) {
@@ -58,7 +307,8 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
     if (!trimmedOrder && mode) {
       setMode(null);
       setGroupName("");
-      setCheckedJobIds([]);
+      setCheckedDescIds([]);
+      setEditToolId("");
       setGroupErr(null);
     }
   }, [trimmedOrder, mode]);
@@ -75,12 +325,16 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
         body: JSON.stringify({
           job_order_no: trimmedOrder,
           name: groupName.trim(),
-          job_ids: checkedJobIds,
+          catalog_tool_id: effectiveToolId ? Number(effectiveToolId) : null,
+          catalog_item_description_ids: checkedDescIds,
         }),
       }),
     onSuccess: (created) => {
+      const descCount = created.descriptions_count ?? created.item_descriptions?.length ?? 0;
       setGroupErr(null);
-      setGroupMsg(`Created manual group '${created.name}' with ${created.members_count} item(s).`);
+      setGroupMsg(
+        `Created manual group '${created.name}' with ${descCount} item description(s).`
+      );
       queryClient.setQueryData(["tools-catalog-groups", trimmedOrder.toLowerCase()], (prev) => {
         const existing = Array.isArray(prev?.groups) ? prev.groups : [];
         if (existing.some((g) => String(g.id) === String(created.id))) return prev;
@@ -89,7 +343,8 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
       onSelectGroupId(String(created.id));
       setMode(null);
       setGroupName("");
-      setCheckedJobIds([]);
+      setCheckedDescIds([]);
+      setEditToolId("");
       invalidate();
     },
     onError: (e) => setGroupErr(e?.message || "Could not create group."),
@@ -101,12 +356,16 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
         method: "PATCH",
         body: JSON.stringify({
           name: groupName.trim(),
-          job_ids: checkedJobIds,
+          catalog_tool_id: effectiveToolId ? Number(effectiveToolId) : null,
+          catalog_item_description_ids: checkedDescIds,
         }),
       }),
     onSuccess: (updated) => {
+      const descCount = updated.descriptions_count ?? updated.item_descriptions?.length ?? 0;
       setGroupErr(null);
-      setGroupMsg(`Updated group '${updated.name}' (${updated.members_count} item(s)).`);
+      setGroupMsg(
+        `Updated group '${updated.name}' (${descCount} item description(s), ${updated.members_count ?? 0} linked job(s)).`
+      );
       queryClient.setQueryData(["tools-catalog-groups", trimmedOrder.toLowerCase()], (prev) => {
         const existing = Array.isArray(prev?.groups) ? prev.groups : [];
         return {
@@ -115,7 +374,8 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
       });
       setMode(null);
       setGroupName("");
-      setCheckedJobIds([]);
+      setCheckedDescIds([]);
+      setEditToolId("");
       invalidate();
     },
     onError: (e) => setGroupErr(e?.message || "Could not update group."),
@@ -129,7 +389,7 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
     onSuccess: (res) => {
       setConfirmDeleteOpen(false);
       setGroupErr(null);
-      setGroupMsg(`Removed group '${res.name}'. All underlying jobs were preserved.`);
+      setGroupMsg(`Removed group '${res.name}'. All underlying jobs and item descriptions were preserved.`);
       queryClient.setQueryData(["tools-catalog-groups", trimmedOrder.toLowerCase()], (prev) => {
         const existing = Array.isArray(prev?.groups) ? prev.groups : [];
         return {
@@ -146,17 +406,13 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
     },
   });
 
-  const toggleJob = (jid) => {
-    setCheckedJobIds((prev) =>
-      prev.includes(jid) ? prev.filter((x) => x !== jid) : [...prev, jid]
-    );
-  };
-
   const openCreate = () => {
     setGroupErr(null);
     setGroupMsg(null);
     setGroupName("");
-    setCheckedJobIds([]);
+    setCheckedDescIds([]);
+    setEditToolId("");
+    prevCreateToolRef.current = String(catalogToolId || "");
     setMode("create");
   };
 
@@ -165,8 +421,22 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
     setGroupErr(null);
     setGroupMsg(null);
     setGroupName(activeGroup.name);
-    setCheckedJobIds([...(activeGroup.job_ids || [])]);
+    const groupToolId = activeGroup.catalog_tool_id
+      ? String(activeGroup.catalog_tool_id)
+      : String(catalogToolId || "");
+    setEditToolId(groupToolId);
+    const existingIds = Array.isArray(activeGroup.item_description_ids)
+      ? activeGroup.item_description_ids.map(Number)
+      : [];
+    setCheckedDescIds(existingIds);
     setMode("edit");
+  };
+
+  const formatGroupOption = (g) => {
+    const descCount = g.descriptions_count ?? g.item_descriptions?.length ?? 0;
+    const jobCount = g.members_count ?? g.members?.length ?? 0;
+    const toolSuffix = g.catalog_tool_name ? ` [${g.catalog_tool_name}]` : "";
+    return `${g.name}${toolSuffix} — ${descCount} item${descCount === 1 ? "" : "s"}, ${jobCount} job${jobCount === 1 ? "" : "s"}`;
   };
 
   return (
@@ -177,7 +447,7 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
           <span>Group (Optional Manual Organization)</span>
         </div>
         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-          Organizational metadata only — machining hours are not combined or recalculated.
+          Organizational metadata only — creating a group never creates jobs or schedules hours.
         </span>
       </div>
 
@@ -216,7 +486,7 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
                 </option>
                 {groups.map((g) => (
                   <option key={g.id} value={String(g.id)}>
-                    {g.name} ({g.members_count} item{g.members_count === 1 ? "" : "s"})
+                    {formatGroupOption(g)}
                   </option>
                 ))}
               </select>
@@ -263,63 +533,48 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
           {/* Create / Edit Group Inline Form */}
           {mode && (
             <div className="space-y-3 rounded-md border border-slate-300 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
-              <div className="font-bold text-navy-900 dark:text-blue-300">
-                {mode === "create"
-                  ? `Create New Manual Group for ${trimmedOrder}`
-                  : `Edit Group — ${activeGroup?.name}`}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-navy-900 dark:text-blue-300">
+                  {mode === "create"
+                    ? `Create New Manual Group for ${trimmedOrder}`
+                    : `Edit Group — ${activeGroup?.name}`}
+                </div>
+                {effectiveTool && (
+                  <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                    Tool: {effectiveTool.name}
+                  </span>
+                )}
               </div>
 
               <div>
-                <div className="mb-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                <label
+                  htmlFor="group-item-descriptions-select"
+                  className="mb-1.5 block font-semibold text-slate-700 dark:text-slate-200"
+                >
                   A. Select Items to Group
-                </div>
-                {itemsLoading ? (
-                  <div className="text-[11px] text-slate-500">Loading eligible job items...</div>
-                ) : eligibleItems.length === 0 ? (
-                  <div className="rounded border border-dashed border-slate-300 px-3 py-2 text-[11px] text-slate-500 dark:border-slate-700">
-                    No saved job items found for Job Order &ldquo;{trimmedOrder}&rdquo; yet. You can create this empty group now and add jobs to it when confirming scheduling.
-                  </div>
+                </label>
+                <ItemDescriptionMultiSelect
+                  id="group-item-descriptions-select"
+                  options={toolDescriptions}
+                  selectedIds={checkedDescIds}
+                  onChange={setCheckedDescIds}
+                  disabled={!effectiveToolId}
+                  disabledHint="Select a Tool above first"
+                  loading={toolsLoading}
+                  emptyText={
+                    effectiveTool
+                      ? `No item descriptions under Tool "${effectiveTool.name}" yet`
+                      : "Select a Tool above first"
+                  }
+                />
+                {!effectiveToolId ? (
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Select a Tool in the Tools dropdown above to choose its item descriptions.
+                  </p>
                 ) : (
-                  <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto rounded border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
-                    {eligibleItems.map((item) => {
-                      const checked = checkedJobIds.includes(item.job_id);
-                      return (
-                        <label
-                          key={item.job_id}
-                          className="flex cursor-pointer items-start gap-2.5 px-2.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleJob(item.job_id)}
-                            className="mt-0.5"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
-                              <span>
-                                {item.catalog_item_description_name || item.tool_name}
-                              </span>
-                              <span className="font-mono text-[10px] font-normal text-slate-500">
-                                ({item.job_number} · ID #{item.job_id})
-                              </span>
-                              {item.catalog_tool_name && (
-                                <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
-                                  {item.catalog_tool_name}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {item.required_hours}h · {item.status}
-                              {item.assigned_machine_code ? ` · ${item.assigned_machine_code}` : ""}
-                              {item.groups?.length
-                                ? ` · Currently in: ${item.groups.map((g) => g.name).join(", ")}`
-                                : ""}
-                            </div>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Groups can be defined before creating or scheduling any jobs. Newly added Item Descriptions appear here automatically.
+                  </p>
                 )}
               </div>
 
@@ -349,7 +604,8 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
                   onClick={() => {
                     setMode(null);
                     setGroupName("");
-                    setCheckedJobIds([]);
+                    setCheckedDescIds([]);
+                    setEditToolId("");
                     setGroupErr(null);
                   }}
                   className="rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800"
@@ -379,41 +635,76 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
 
           {/* Selected Group Display */}
           {activeGroup && !mode && (
-            <div className="rounded-md border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900">
+            <div className="space-y-2 rounded-md border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold text-navy-900 dark:text-blue-300">
-                  Group: {activeGroup.name}
-                  <span className="ml-2 text-[10px] font-normal text-slate-500">
-                    ({activeGroup.members_count} item{activeGroup.members_count === 1 ? "" : "s"})
+                <div className="flex flex-wrap items-center gap-2 font-bold text-navy-900 dark:text-blue-300">
+                  <span>Group: {activeGroup.name}</span>
+                  {activeGroup.catalog_tool_name && (
+                    <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                      {activeGroup.catalog_tool_name}
+                    </span>
+                  )}
+                  <span className="text-[10px] font-normal text-slate-500">
+                    ({activeGroup.descriptions_count ?? activeGroup.item_descriptions?.length ?? 0} item
+                    {(activeGroup.descriptions_count ?? activeGroup.item_descriptions?.length ?? 0) === 1 ? "" : "s"}
+                    {" • "}
+                    {activeGroup.members_count ?? activeGroup.members?.length ?? 0} linked job
+                    {(activeGroup.members_count ?? activeGroup.members?.length ?? 0) === 1 ? "" : "s"})
                   </span>
                 </div>
                 <span className="text-[10px] text-slate-500">
                   Confirming a new job below attaches it to this group
                 </span>
               </div>
-              {activeGroup.members.length === 0 ? (
-                <div className="mt-1.5 text-[11px] text-slate-500">
-                  No job items assigned to this group yet.
+
+              {/* Stored Catalog Item Descriptions */}
+              {Array.isArray(activeGroup.item_descriptions) && activeGroup.item_descriptions.length > 0 ? (
+                <div>
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Grouped Item Descriptions
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeGroup.item_descriptions.map((d) => (
+                      <span
+                        key={d.id}
+                        className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-800 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        {d.name}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               ) : (
-                <ul className="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2">
-                  {activeGroup.members.map((m) => (
-                    <li
-                      key={m.membership_id}
-                      className="flex items-center justify-between rounded bg-slate-50 px-2 py-1 text-[11px] dark:bg-slate-800"
-                    >
-                      <span className="truncate font-medium">
-                        {m.catalog_item_description_name || m.tool_name}
-                        <span className="ml-1 font-mono text-[10px] text-slate-500">
-                          ({m.job_number})
+                <div className="text-[11px] text-slate-500">
+                  No catalog item descriptions selected for this group yet.
+                </div>
+              )}
+
+              {/* Preserved Historical / Confirmed Job-Level Memberships */}
+              {Array.isArray(activeGroup.members) && activeGroup.members.length > 0 && (
+                <div className="border-t border-slate-100 pt-2 dark:border-slate-800">
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Linked Scheduled Jobs
+                  </div>
+                  <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {activeGroup.members.map((m) => (
+                      <li
+                        key={m.membership_id}
+                        className="flex items-center justify-between rounded bg-slate-50 px-2 py-1 text-[11px] dark:bg-slate-800"
+                      >
+                        <span className="truncate font-medium">
+                          {m.catalog_item_description_name || m.tool_name}
+                          <span className="ml-1 font-mono text-[10px] text-slate-500">
+                            ({m.job_number})
+                          </span>
                         </span>
-                      </span>
-                      <span className="ml-2 shrink-0 tabular-nums text-slate-500">
-                        {m.required_hours}h
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                        <span className="ml-2 shrink-0 tabular-nums text-slate-500">
+                          {m.required_hours}h
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
             </div>
           )}
@@ -425,13 +716,14 @@ export function JobGroupingSection({ jobOrder, selectedGroupId, onSelectGroupId 
         open={confirmDeleteOpen && Boolean(activeGroup)}
         onClose={() => setConfirmDeleteOpen(false)}
         title={`Remove Group — ${activeGroup?.name}`}
-        subtitle="Underlying jobs and machining hours will NOT be deleted."
+        subtitle="Underlying jobs, catalog item descriptions, and machining hours will NOT be deleted."
         maxWidthClass="max-w-sm"
       >
         <div className="space-y-3 text-xs">
           <p className="text-slate-600 dark:text-slate-300">
             Are you sure you want to remove group <strong>{activeGroup?.name}</strong> from Job Order{" "}
             <strong>{activeGroup?.job_order_no}</strong>? All{" "}
+            <strong>{activeGroup?.descriptions_count ?? activeGroup?.item_descriptions?.length ?? 0}</strong> item description definition(s) and{" "}
             <strong>{activeGroup?.members_count ?? 0}</strong> linked job record(s) will remain intact.
           </p>
           <div className="flex justify-end gap-2">
