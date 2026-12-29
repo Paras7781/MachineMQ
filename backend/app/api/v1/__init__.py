@@ -13,6 +13,7 @@ from app.api.v1 import (
     spreadsheet,
     sync,
     system,
+    tools_catalog,
     workspace,
 )
 
@@ -26,6 +27,7 @@ api_v1_router.include_router(jobs.router)
 api_v1_router.include_router(planning.router)
 api_v1_router.include_router(calendar.router)
 api_v1_router.include_router(capacity.router)
+api_v1_router.include_router(tools_catalog.router)
 api_v1_router.include_router(analytics.router)
 api_v1_router.include_router(reports.router)
 api_v1_router.include_router(sync.router)

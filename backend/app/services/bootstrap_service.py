@@ -6,6 +6,7 @@ from app.core.config import get_settings
 from app.core.security import hash_password
 from app.models.auth import Company, User
 from app.services.licensing_service import ensure_company_default_settings
+from app.services.tools_catalog_service import ensure_default_tools_catalog
 
 
 def ensure_system_baseline(db: Session) -> Company:
@@ -47,6 +48,7 @@ def ensure_system_baseline(db: Session) -> Company:
             pass
 
     ensure_company_default_settings(db, company.id)
+    ensure_default_tools_catalog(db, company.id)
 
     # Bootstrap Application Owner (Super Admin) STRICTLY from environment variables (never hardcoded!)
     owner_user = (settings.OWNER_ADMIN_USERNAME or "").strip()

@@ -22,6 +22,7 @@ from app.models.reporting import (
 )
 from app.models.sync import SyncClient, SyncConflict, SyncDeletedJob, SyncOperationLog
 from app.models.system import ApplicationSetting, AuditLog, Notification, RealtimeEvent
+from app.models.tools_catalog import CatalogItemDescription, CatalogTool, JobItemGroup, JobItemGroupMember
 
 __all__ = [
     "Company",
@@ -64,5 +65,9 @@ __all__ = [
     "AuditLog",
     "ApplicationSetting",
     "RealtimeEvent",
+    "CatalogTool",
+    "CatalogItemDescription",
+    "JobItemGroup",
+    "JobItemGroupMember",
 ]
 

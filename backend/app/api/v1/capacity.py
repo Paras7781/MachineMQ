@@ -19,6 +19,7 @@ from app.models.job import (
     ToolJob,
 )
 from app.models.machine import Machine, MachineCategory
+from app.models.tools_catalog import JobItemGroupMember
 from app.scheduling.calculations import (
     build_capacity_context,
     compute_balance_minutes,
@@ -33,6 +34,7 @@ from app.scheduling.engine import _ensure_in_queue, rebalance_machine_schedule, 
 from app.services.audit_service import record_audit
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
+from app.services.tools_catalog_service import validate_existing_group_for_company, validate_tool_and_description
 
 router = APIRouter(prefix="/capacity", tags=["Capacity Planning First"])
 
@@ -71,6 +73,9 @@ class AcceptCheckedJobRequest(BaseModel):
     serial_number: Optional[str] = None
     tool_name: Optional[str] = Field(None, max_length=200)
     operation_type: str = "General machining"
+    catalog_tool_id: Optional[int] = None
+    catalog_item_description_id: Optional[int] = None
+    group_id: Optional[int] = None
     required_hours: float = Field(..., gt=0)
     setup_hours: float = Field(0.0, ge=0)
     machine_id: int
@@ -573,6 +578,22 @@ def accept_and_schedule_checked_job(
     req_mins = hours_to_minutes(payload.required_hours)
     setup_mins = hours_to_minutes(payload.setup_hours)
     deadline_dt = datetime.combine(payload.delivery_deadline, datetime.max.time().replace(microsecond=0), tzinfo=tz)
+    cat_tool_id, cat_desc_id = validate_tool_and_description(
+        db,
+        company_id=current_user.company_id,
+        catalog_tool_id=payload.catalog_tool_id,
+        catalog_item_description_id=payload.catalog_item_description_id,
+    )
+    target_group = (
+        validate_existing_group_for_company(
+            db,
+            company_id=current_user.company_id,
+            group_id=payload.group_id,
+            job_order_no=order_label,
+        )
+        if payload.group_id is not None
+        else None
+    )
 
     job = ToolJob(
         company_id=current_user.company_id,
@@ -581,6 +602,8 @@ def accept_and_schedule_checked_job(
         job_order_no=order_label,
         tool_name=order_label,
         operation_type=payload.operation_type,
+        catalog_tool_id=cat_tool_id,
+        catalog_item_description_id=cat_desc_id,
         required_minutes=req_mins,
         completed_minutes=0,
         remaining_minutes=req_mins,
@@ -599,6 +622,16 @@ def accept_and_schedule_checked_job(
     compat_ids = set(payload.compatible_machine_ids) | {machine.id}
     for mid in compat_ids:
         db.add(JobMachineCompatibility(job_id=job.id, machine_id=mid))
+
+    if target_group is not None:
+        exists_mem = db.scalar(
+            select(JobItemGroupMember.id).where(
+                JobItemGroupMember.group_id == target_group.id,
+                JobItemGroupMember.job_id == job.id,
+            )
+        )
+        if not exists_mem:
+            db.add(JobItemGroupMember(company_id=current_user.company_id, group_id=target_group.id, job_id=job.id))
 
     _ensure_in_queue(db, machine.id, job.id, front=(payload.priority == "URGENT"))
     db.add(JobStatusHistory(job_id=job.id, from_status=None, to_status="SCHEDULED", changed_by_id=current_user.id, reason="Accepted via Capacity Checker"))
@@ -652,4 +685,7 @@ def accept_and_schedule_checked_job(
         "job_number": job.job_number,
         "machine_code": machine.machine_code,
         "allocations_created": len(payload.allocations),
+        "catalog_tool_id": job.catalog_tool_id,
+        "catalog_item_description_id": job.catalog_item_description_id,
+        "group_id": target_group.id if target_group else None,
     }

@@ -43,6 +43,8 @@ class ToolJob(Base, TimestampMixin):
     customer_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     project_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     operation_type: Mapped[str] = mapped_column(String(100), default="General machining", nullable=False)
+    catalog_tool_id: Mapped[Optional[int]] = mapped_column(ForeignKey("catalog_tools.id", ondelete="SET NULL"), nullable=True, index=True)
+    catalog_item_description_id: Mapped[Optional[int]] = mapped_column(ForeignKey("catalog_item_descriptions.id", ondelete="SET NULL"), nullable=True, index=True)
     sync_revision: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
     last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -73,6 +75,8 @@ class ToolJob(Base, TimestampMixin):
     assigned_machine = relationship("Machine", foreign_keys=[assigned_machine_id])
     assigned_operator = relationship("User", foreign_keys=[assigned_operator_id])
     created_by = relationship("User", foreign_keys=[created_by_id])
+    catalog_tool = relationship("CatalogTool", foreign_keys=[catalog_tool_id])
+    catalog_item_description = relationship("CatalogItemDescription", foreign_keys=[catalog_item_description_id])
     operations: Mapped[List["JobOperation"]] = relationship(
         back_populates="job", cascade="all, delete-orphan"
     )

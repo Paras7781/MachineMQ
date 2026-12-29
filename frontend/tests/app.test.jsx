@@ -40,6 +40,12 @@ vi.mock("../src/services/api", () => ({
         }
         if (path === "/settings")
             return Promise.resolve([]);
+        if (path === "/tools-catalog/tree")
+            return Promise.resolve({ tools: [] });
+        if (path.startsWith("/tools-catalog/groups"))
+            return Promise.resolve({ groups: [] });
+        if (path.startsWith("/tools-catalog/eligible-items"))
+            return Promise.resolve({ items: [] });
         return Promise.resolve({
             period: "monthly",
             start_date: "2026-12-01",
@@ -533,6 +539,10 @@ describe("MachinaIQ UI components", () => {
                     { id: 20, code: "TURN", name: "Turning Lathe", sort_order: 2 },
                 ]);
             }
+            if (path === "/tools-catalog/tree")
+                return Promise.resolve({ tools: [] });
+            if (path.startsWith("/tools-catalog/groups"))
+                return Promise.resolve({ groups: [] });
             if (path.startsWith("/machines")) {
                 return Promise.resolve([
                     {
@@ -690,6 +700,10 @@ describe("MachinaIQ UI components", () => {
             if (path.startsWith("/machines/categories")) {
                 return Promise.resolve([{ id: 1, code: "FIN", name: "Finish Machining", sort_order: 1 }]);
             }
+            if (path === "/tools-catalog/tree")
+                return Promise.resolve({ tools: [] });
+            if (path.startsWith("/tools-catalog/groups"))
+                return Promise.resolve({ groups: [] });
             if (path.startsWith("/machines")) {
                 return Promise.resolve([
                     { id: 1, machine_code: "OKUMA-01", machine_name: "Okuma 1", category_id: 1, category_name: "Finish Machining", daily_available_hours: 22, operational_status: "IDLE", is_active: true, supported_operations: [], sort_order: 1 },
@@ -778,6 +792,78 @@ describe("MachinaIQ UI components", () => {
         fireEvent.click(confirmBtn);
         expect(await screen.findByText(/Confirmed and scheduled Job Order 'JO-TEST-001'/i)).toBeInTheDocument();
         expect(acceptedPayload?.confirm_late_delivery).toBe(true);
+        spy.mockRestore();
+    });
+    it("supports Tools -> Item Description (no Item Type) and manual job grouping lifecycle", async () => {
+        const tree = {
+            tools: [
+                {
+                    id: 1,
+                    name: "Draw",
+                    descriptions: [
+                        { id: 10, tool_id: 1, name: "Lower casting" },
+                        { id: 11, tool_id: 1, name: "Upper casting" },
+                    ],
+                },
+            ],
+        };
+        let groups = [];
+        const spy = vi.spyOn(apiModule, "apiFetch").mockImplementation((path, opts) => {
+            if (path === "/tools-catalog/tree")
+                return Promise.resolve(tree);
+            if (path.startsWith("/tools-catalog/eligible-items")) {
+                return Promise.resolve({
+                    items: [
+                        { job_id: 1, job_number: "J-1", tool_name: "Lower casting", catalog_tool_name: "Draw", catalog_item_description_name: "Lower casting", required_hours: 12, status: "SCHEDULED", groups: [] },
+                        { job_id: 2, job_number: "J-2", tool_name: "Upper casting", catalog_tool_name: "Draw", catalog_item_description_name: "Upper casting", required_hours: 14, status: "SCHEDULED", groups: [] },
+                    ],
+                });
+            }
+            if (path.startsWith("/tools-catalog/groups") && (!opts || opts.method === undefined)) {
+                return Promise.resolve({ groups });
+            }
+            if (path === "/tools-catalog/groups" && opts?.method === "POST") {
+                const body = JSON.parse(opts.body);
+                const g = {
+                    id: 50,
+                    job_order_no: body.job_order_no,
+                    name: body.name,
+                    members_count: body.job_ids.length,
+                    job_ids: body.job_ids,
+                    members: body.job_ids.map((id) => ({ membership_id: id * 10, job_id: id, job_number: `J-${id}`, tool_name: id === 1 ? "Lower casting" : "Upper casting", required_hours: id === 1 ? 12 : 14 })),
+                };
+                groups = [g];
+                return Promise.resolve(g);
+            }
+            if (path === "/tools-catalog/groups/50" && opts?.method === "DELETE") {
+                groups = [];
+                return Promise.resolve({ deleted: true, group_id: 50, name: "A1", jobs_preserved: true });
+            }
+            return Promise.resolve([]);
+        });
+        const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(<QueryClientProvider client={qc}>
+        <MemoryRouter><CapacityCheckerPage /></MemoryRouter>
+      </QueryClientProvider>);
+        // No Item Type field!
+        expect(screen.queryByRole("button", { name: "Item Type" })).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Item Description" })).toBeDisabled();
+        // Select Draw -> enables Item Description with descriptions
+        fireEvent.click(await screen.findByRole("button", { name: "Tools" }));
+        fireEvent.click(await screen.findByRole("option", { name: "Draw" }));
+        expect(screen.getByRole("button", { name: "Item Description" })).toBeEnabled();
+        // Enter Job Order -> Create New Group manually with checkboxes
+        fireEvent.change(screen.getByLabelText(/Job Order \*/i), { target: { value: "JO-104" } });
+        fireEvent.click(await screen.findByRole("button", { name: /Create New Group/i }));
+        const boxes = await screen.findAllByRole("checkbox");
+        fireEvent.click(boxes[0]);
+        fireEvent.click(boxes[1]);
+        fireEvent.change(screen.getByLabelText(/B\. Group Name/i), { target: { value: "A1" } });
+        fireEvent.click(screen.getByRole("button", { name: "Create Group" }));
+        expect(await screen.findByText(/Group: A1/i)).toBeInTheDocument();
+        // Remove group confirmation dialog -> preserves jobs
+        fireEvent.click(screen.getByRole("button", { name: "Remove Group" }));
+        expect(await screen.findByText(/Underlying jobs and machining hours will NOT be deleted/i)).toBeInTheDocument();
         spy.mockRestore();
     });
 });

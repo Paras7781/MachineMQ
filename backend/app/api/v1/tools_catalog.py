@@ -1,0 +1,509 @@
+"""Company-scoped Tools, Item Descriptions, and Manual Job Item Grouping API (Client Admin only)."""
+from __future__ import annotations
+
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.database import get_db
+from app.core.security import WorkspaceActor, require_client_admin
+from app.models.job import ToolJob
+from app.models.tools_catalog import CatalogItemDescription, CatalogTool, JobItemGroup, JobItemGroupMember
+from app.scheduling.calculations import minutes_to_hours
+from app.services.audit_service import record_audit
+from app.services.realtime_service import emit_realtime_event
+from app.services.tools_catalog_service import normalize_label, validate_group_job_ids
+
+router = APIRouter(prefix="/tools-catalog", tags=["Tools, Item Descriptions & Manual Grouping"])
+
+
+class CatalogToolCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+
+
+class CatalogDescriptionCreate(BaseModel):
+    tool_id: int
+    name: str = Field(..., min_length=1, max_length=120)
+
+
+class JobGroupCreate(BaseModel):
+    job_order_no: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=120)
+    job_ids: List[int] = Field(default_factory=list)
+
+
+class JobGroupUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    job_ids: Optional[List[int]] = None
+
+
+def _serialize_group(group: JobItemGroup, company_id: int) -> dict:
+    members = []
+    for m in group.members:
+        j = m.job
+        if m.company_id != company_id or j is None or j.deleted_at is not None or j.company_id != company_id:
+            continue
+        members.append(
+            {
+                "membership_id": m.id,
+                "job_id": j.id,
+                "job_number": j.job_number,
+                "job_order_no": j.job_order_no or j.job_number,
+                "tool_name": j.tool_name,
+                "catalog_tool_name": j.catalog_tool.name if j.catalog_tool else None,
+                "catalog_item_description_name": (
+                    j.catalog_item_description.name if j.catalog_item_description else None
+                ),
+                "required_hours": minutes_to_hours(j.required_minutes),
+                "status": j.status,
+                "assigned_machine_code": j.assigned_machine.machine_code if j.assigned_machine else None,
+            }
+        )
+    return {
+        "id": group.id,
+        "job_order_no": group.job_order_no,
+        "name": group.name,
+        "members_count": len(members),
+        "job_ids": [x["job_id"] for x in members],
+        "members": members,
+        "created_at": group.created_at.isoformat() if group.created_at else None,
+        "updated_at": group.updated_at.isoformat() if group.updated_at else None,
+    }
+
+
+@router.get("/tree")
+def get_tools_tree(
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    tools = (
+        db.scalars(
+            select(CatalogTool)
+            .options(joinedload(CatalogTool.descriptions))
+            .where(CatalogTool.company_id == actor.company_id)
+            .order_by(CatalogTool.id)
+        )
+        .unique()
+        .all()
+    )
+    return {
+        "tools": [
+            {
+                "id": t.id,
+                "name": t.name,
+                "descriptions": [
+                    {"id": d.id, "tool_id": d.tool_id, "name": d.name}
+                    for d in t.descriptions
+                    if d.company_id == actor.company_id
+                ],
+            }
+            for t in tools
+        ]
+    }
+
+
+@router.post("/tools", status_code=status.HTTP_201_CREATED)
+def create_tool(
+    payload: CatalogToolCreate,
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    name, norm = normalize_label(payload.name, field_name="Tool name")
+    dup = db.scalar(
+        select(CatalogTool.id).where(
+            CatalogTool.company_id == actor.company_id,
+            CatalogTool.normalized_name == norm,
+        )
+    )
+    if dup:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Tool '{name}' already exists in your workspace.",
+        )
+    row = CatalogTool(
+        company_id=actor.company_id,
+        name=name,
+        normalized_name=norm,
+        created_by_id=actor.id,
+    )
+    db.add(row)
+    db.flush()
+    record_audit(
+        db,
+        company_id=actor.company_id,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="TOOL_CATALOG_CREATED",
+        entity_type="catalog_tool",
+        entity_id=row.id,
+        updated_values={"name": row.name},
+        audit_scope="CLIENT",
+    )
+    emit_realtime_event(
+        db,
+        company_id=actor.company_id,
+        event_type="catalog.updated",
+        entity_type="catalog_tool",
+        entity_id=row.id,
+        payload={"level": "tool", "id": row.id},
+    )
+    db.commit()
+    return {"id": row.id, "name": row.name, "descriptions": []}
+
+
+@router.post("/descriptions", status_code=status.HTTP_201_CREATED)
+def create_item_description(
+    payload: CatalogDescriptionCreate,
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    tool = db.scalar(
+        select(CatalogTool).where(
+            CatalogTool.id == payload.tool_id,
+            CatalogTool.company_id == actor.company_id,
+        )
+    )
+    if not tool:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Selected Tool was not found in your workspace.",
+        )
+    name, norm = normalize_label(payload.name, field_name="Item description")
+    dup = db.scalar(
+        select(CatalogItemDescription.id).where(
+            CatalogItemDescription.company_id == actor.company_id,
+            CatalogItemDescription.tool_id == tool.id,
+            CatalogItemDescription.normalized_name == norm,
+        )
+    )
+    if dup:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Item Description '{name}' already exists under Tool '{tool.name}'.",
+        )
+    row = CatalogItemDescription(
+        company_id=actor.company_id,
+        tool_id=tool.id,
+        name=name,
+        normalized_name=norm,
+        created_by_id=actor.id,
+    )
+    db.add(row)
+    db.flush()
+    record_audit(
+        db,
+        company_id=actor.company_id,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="ITEM_DESCRIPTION_CREATED",
+        entity_type="catalog_item_description",
+        entity_id=row.id,
+        updated_values={"tool_id": tool.id, "name": row.name},
+        audit_scope="CLIENT",
+    )
+    emit_realtime_event(
+        db,
+        company_id=actor.company_id,
+        event_type="catalog.updated",
+        entity_type="catalog_item_description",
+        entity_id=row.id,
+        payload={"level": "description", "id": row.id, "tool_id": tool.id},
+    )
+    db.commit()
+    return {"id": row.id, "tool_id": row.tool_id, "name": row.name}
+
+
+@router.get("/eligible-items")
+def list_eligible_items_for_grouping(
+    job_order: str = Query(..., min_length=1),
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    """Return active ToolJob items matching the given Job Order for manual checkbox selection."""
+    order_clean, order_norm = normalize_label(job_order, field_name="Job Order", max_length=64)
+    jobs = (
+        db.scalars(
+            select(ToolJob)
+            .options(
+                joinedload(ToolJob.assigned_machine),
+                joinedload(ToolJob.catalog_tool),
+                joinedload(ToolJob.catalog_item_description),
+            )
+            .where(
+                ToolJob.company_id == actor.company_id,
+                ToolJob.deleted_at.is_(None),
+                or_(
+                    func.lower(func.trim(ToolJob.job_order_no)) == order_norm,
+                    func.lower(func.trim(ToolJob.job_number)) == order_norm,
+                ),
+            )
+            .order_by(ToolJob.id)
+        )
+        .unique()
+        .all()
+    )
+    if not jobs:
+        return {"job_order_no": order_clean, "items": []}
+
+    job_ids = [j.id for j in jobs]
+    m_rows = db.scalars(
+        select(JobItemGroupMember)
+        .options(joinedload(JobItemGroupMember.group))
+        .where(
+            JobItemGroupMember.company_id == actor.company_id,
+            JobItemGroupMember.job_id.in_(job_ids),
+        )
+    ).all()
+    groups_by_job: dict[int, list[dict]] = {}
+    for mr in m_rows:
+        if mr.group:
+            groups_by_job.setdefault(mr.job_id, []).append({"id": mr.group.id, "name": mr.group.name})
+
+    return {
+        "job_order_no": order_clean,
+        "items": [
+            {
+                "job_id": j.id,
+                "job_number": j.job_number,
+                "job_order_no": j.job_order_no or j.job_number,
+                "tool_name": j.tool_name,
+                "catalog_tool_name": j.catalog_tool.name if j.catalog_tool else None,
+                "catalog_item_description_name": (
+                    j.catalog_item_description.name if j.catalog_item_description else None
+                ),
+                "required_hours": minutes_to_hours(j.required_minutes),
+                "status": j.status,
+                "assigned_machine_code": j.assigned_machine.machine_code if j.assigned_machine else None,
+                "groups": groups_by_job.get(j.id, []),
+            }
+            for j in jobs
+        ],
+    }
+
+
+@router.get("/groups")
+def list_job_groups(
+    job_order: Optional[str] = Query(None),
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    stmt = (
+        select(JobItemGroup)
+        .options(
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.assigned_machine),
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.catalog_tool),
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.catalog_item_description),
+        )
+        .where(JobItemGroup.company_id == actor.company_id)
+    )
+    if job_order and job_order.strip():
+        _, order_norm = normalize_label(job_order, field_name="Job Order", max_length=64)
+        stmt = stmt.where(JobItemGroup.normalized_job_order_no == order_norm)
+    rows = db.scalars(stmt.order_by(JobItemGroup.id)).unique().all()
+    return {"groups": [_serialize_group(g, actor.company_id) for g in rows]}
+
+
+@router.post("/groups", status_code=status.HTTP_201_CREATED)
+def create_job_group(
+    payload: JobGroupCreate,
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    order_clean, order_norm = normalize_label(payload.job_order_no, field_name="Job Order", max_length=64)
+    name, name_norm = normalize_label(payload.name, field_name="Group name", max_length=120)
+    dup = db.scalar(
+        select(JobItemGroup.id).where(
+            JobItemGroup.company_id == actor.company_id,
+            JobItemGroup.normalized_job_order_no == order_norm,
+            JobItemGroup.normalized_name == name_norm,
+        )
+    )
+    if dup:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Group '{name}' already exists for Job Order '{order_clean}'.",
+        )
+    valid_job_ids = validate_group_job_ids(db, company_id=actor.company_id, job_ids=payload.job_ids)
+    grp = JobItemGroup(
+        company_id=actor.company_id,
+        job_order_no=order_clean,
+        normalized_job_order_no=order_norm,
+        name=name,
+        normalized_name=name_norm,
+        created_by_id=actor.id,
+    )
+    db.add(grp)
+    db.flush()
+    for jid in valid_job_ids:
+        db.add(JobItemGroupMember(company_id=actor.company_id, group_id=grp.id, job_id=jid))
+    record_audit(
+        db,
+        company_id=actor.company_id,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="JOB_ITEM_GROUP_CREATED",
+        entity_type="job_item_group",
+        entity_id=grp.id,
+        updated_values={"job_order_no": order_clean, "name": name, "job_ids": valid_job_ids},
+        audit_scope="CLIENT",
+    )
+    emit_realtime_event(
+        db,
+        company_id=actor.company_id,
+        event_type="job_group.updated",
+        entity_type="job_item_group",
+        entity_id=grp.id,
+        payload={"group_id": grp.id, "job_order_no": order_clean},
+    )
+    db.commit()
+    loaded = db.scalar(
+        select(JobItemGroup)
+        .options(
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.assigned_machine),
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.catalog_tool),
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.catalog_item_description),
+        )
+        .where(JobItemGroup.id == grp.id)
+    )
+    return _serialize_group(loaded, actor.company_id)
+
+
+@router.patch("/groups/{group_id}")
+def update_job_group(
+    group_id: int,
+    payload: JobGroupUpdate,
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    grp = db.scalar(
+        select(JobItemGroup)
+        .options(joinedload(JobItemGroup.members))
+        .where(JobItemGroup.id == group_id, JobItemGroup.company_id == actor.company_id)
+    )
+    if not grp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found in your workspace.")
+
+    updates: dict = {}
+    if payload.name is not None:
+        new_name, new_norm = normalize_label(payload.name, field_name="Group name", max_length=120)
+        dup = db.scalar(
+            select(JobItemGroup.id).where(
+                JobItemGroup.company_id == actor.company_id,
+                JobItemGroup.normalized_job_order_no == grp.normalized_job_order_no,
+                JobItemGroup.normalized_name == new_norm,
+                JobItemGroup.id != grp.id,
+            )
+        )
+        if dup:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Group '{new_name}' already exists for Job Order '{grp.job_order_no}'.",
+            )
+        grp.name = new_name
+        grp.normalized_name = new_norm
+        updates["name"] = new_name
+
+    if payload.job_ids is not None:
+        valid_ids = validate_group_job_ids(db, company_id=actor.company_id, job_ids=payload.job_ids)
+        for existing_m in list(grp.members):
+            db.delete(existing_m)
+        grp.members.clear()
+        db.flush()
+        for jid in valid_ids:
+            db.add(JobItemGroupMember(company_id=actor.company_id, group_id=grp.id, job_id=jid))
+        updates["job_ids"] = valid_ids
+
+    record_audit(
+        db,
+        company_id=actor.company_id,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="JOB_ITEM_GROUP_UPDATED",
+        entity_type="job_item_group",
+        entity_id=grp.id,
+        updated_values=updates,
+        audit_scope="CLIENT",
+    )
+    emit_realtime_event(
+        db,
+        company_id=actor.company_id,
+        event_type="job_group.updated",
+        entity_type="job_item_group",
+        entity_id=grp.id,
+        payload={"group_id": grp.id, "job_order_no": grp.job_order_no},
+    )
+    db.commit()
+    db.expire_all()
+    loaded = db.scalar(
+        select(JobItemGroup)
+        .options(
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.assigned_machine),
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.catalog_tool),
+            joinedload(JobItemGroup.members)
+            .joinedload(JobItemGroupMember.job)
+            .joinedload(ToolJob.catalog_item_description),
+        )
+        .where(JobItemGroup.id == grp.id)
+    )
+    return _serialize_group(loaded, actor.company_id)
+
+
+@router.delete("/groups/{group_id}")
+def delete_job_group(
+    group_id: int,
+    actor: WorkspaceActor = Depends(require_client_admin),
+    db: Session = Depends(get_db),
+):
+    """Remove group metadata & membership links ONLY — NEVER deletes underlying ToolJob records."""
+    grp = db.scalar(
+        select(JobItemGroup).where(
+            JobItemGroup.id == group_id,
+            JobItemGroup.company_id == actor.company_id,
+        )
+    )
+    if not grp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found in your workspace.")
+    g_name = grp.name
+    order_no = grp.job_order_no
+    db.delete(grp)
+    record_audit(
+        db,
+        company_id=actor.company_id,
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        action="JOB_ITEM_GROUP_DELETED",
+        entity_type="job_item_group",
+        entity_id=group_id,
+        updated_values={"job_order_no": order_no, "name": g_name},
+        reason="Deleted manual group metadata only; underlying jobs preserved",
+        audit_scope="CLIENT",
+    )
+    emit_realtime_event(
+        db,
+        company_id=actor.company_id,
+        event_type="job_group.deleted",
+        entity_type="job_item_group",
+        entity_id=group_id,
+        payload={"group_id": group_id, "job_order_no": order_no},
+    )
+    db.commit()
+    return {"deleted": True, "group_id": group_id, "name": g_name, "jobs_preserved": True}

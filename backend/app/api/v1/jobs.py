@@ -56,6 +56,7 @@ from app.schemas.job import (
 from app.services.audit_service import record_audit
 from app.services.realtime_service import emit_realtime_event
 from app.services.report_queue_service import enqueue_report_regeneration
+from app.services.tools_catalog_service import validate_tool_and_description
 
 router = APIRouter(prefix="/jobs", tags=["Tool Jobs & Execution"])
 
@@ -117,6 +118,12 @@ def _serialize_job(
         customer_name=job.customer_name,
         project_name=job.project_name,
         operation_type=job.operation_type,
+        catalog_tool_id=job.catalog_tool_id,
+        catalog_tool_name=job.catalog_tool.name if job.catalog_tool else None,
+        catalog_item_description_id=job.catalog_item_description_id,
+        catalog_item_description_name=(
+            job.catalog_item_description.name if job.catalog_item_description else None
+        ),
         required_hours=minutes_to_hours(job.required_minutes),
         completed_hours=minutes_to_hours(job.completed_minutes),
         remaining_hours=minutes_to_hours(job.remaining_minutes),
@@ -166,6 +173,8 @@ def list_jobs(
         joinedload(ToolJob.assigned_machine),
         joinedload(ToolJob.assigned_operator),
         joinedload(ToolJob.compatible_machines),
+        joinedload(ToolJob.catalog_tool),
+        joinedload(ToolJob.catalog_item_description),
     ).where(ToolJob.company_id == current_user.company_id, ToolJob.deleted_at.is_(None))
     if search:
         pattern = f"%{search.strip()}%"
@@ -273,6 +282,13 @@ def create_job(
                 detail="Assigned machine is not in the compatible machine list.",
             )
 
+    cat_tool_id, cat_desc_id = validate_tool_and_description(
+        db,
+        company_id=current_user.company_id,
+        catalog_tool_id=payload.catalog_tool_id,
+        catalog_item_description_id=payload.catalog_item_description_id,
+    )
+
     job = ToolJob(
         company_id=current_user.company_id,
         job_number=payload.job_number,
@@ -285,6 +301,8 @@ def create_job(
         customer_name=payload.customer_name,
         project_name=payload.project_name,
         operation_type=payload.operation_type,
+        catalog_tool_id=cat_tool_id,
+        catalog_item_description_id=cat_desc_id,
         required_minutes=req_mins,
         completed_minutes=0,
         remaining_minutes=req_mins,
@@ -336,7 +354,13 @@ def create_job(
 
     loaded = db.scalar(
         select(ToolJob)
-        .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
+        .options(
+            joinedload(ToolJob.assigned_machine),
+            joinedload(ToolJob.assigned_operator),
+            joinedload(ToolJob.compatible_machines),
+            joinedload(ToolJob.catalog_tool),
+            joinedload(ToolJob.catalog_item_description),
+        )
         .where(ToolJob.id == job.id)
     )
     a_tot, a_fut, o_setup = _job_allocation_totals(db, loaded)
@@ -351,7 +375,13 @@ def get_job(
 ):
     job = db.scalar(
         select(ToolJob)
-        .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
+        .options(
+            joinedload(ToolJob.assigned_machine),
+            joinedload(ToolJob.assigned_operator),
+            joinedload(ToolJob.compatible_machines),
+            joinedload(ToolJob.catalog_tool),
+            joinedload(ToolJob.catalog_item_description),
+        )
         .where(
             ToolJob.id == job_id,
             ToolJob.company_id == current_user.company_id,
@@ -399,6 +429,21 @@ def update_job(
         job.project_name = payload.project_name
     if payload.operation_type is not None:
         job.operation_type = payload.operation_type
+    if any(k in payload.model_fields_set for k in ("catalog_tool_id", "catalog_item_description_id")):
+        new_t = payload.catalog_tool_id if "catalog_tool_id" in payload.model_fields_set else job.catalog_tool_id
+        new_d = (
+            payload.catalog_item_description_id
+            if "catalog_item_description_id" in payload.model_fields_set
+            else job.catalog_item_description_id
+        )
+        t_id, d_id = validate_tool_and_description(
+            db,
+            company_id=current_user.company_id,
+            catalog_tool_id=new_t,
+            catalog_item_description_id=new_d,
+        )
+        job.catalog_tool_id = t_id
+        job.catalog_item_description_id = d_id
     if payload.required_hours is not None:
         new_req = hours_to_minutes(payload.required_hours)
         if new_req != job.required_minutes:
@@ -500,7 +545,13 @@ def update_job(
 
     loaded = db.scalar(
         select(ToolJob)
-        .options(joinedload(ToolJob.assigned_machine), joinedload(ToolJob.assigned_operator), joinedload(ToolJob.compatible_machines))
+        .options(
+            joinedload(ToolJob.assigned_machine),
+            joinedload(ToolJob.assigned_operator),
+            joinedload(ToolJob.compatible_machines),
+            joinedload(ToolJob.catalog_tool),
+            joinedload(ToolJob.catalog_item_description),
+        )
         .where(ToolJob.id == job.id)
     )
     a_tot, a_fut, o_setup = _job_allocation_totals(db, loaded)
