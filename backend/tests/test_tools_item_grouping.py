@@ -239,6 +239,102 @@ def test_manual_grouping_lifecycle_preserves_jobs_hours_and_isolates_tenants(cli
     assert client.get("/api/v1/jobs", headers=def_h).json()["total"] == tot_before
 
 
+def test_pre_job_group_by_catalog_item_descriptions_and_isolation(client):
+    """Groups can be defined using catalog item descriptions BEFORE any jobs exist."""
+    def_h = auth_headers(client, "default_client", "ClientTestPass!9")
+    owner_h = _owner_headers(client)
+    _beta, beta_h = _create_and_activate_client(client, owner_h, "BETAD", "Beta Desc", "betad_adm", "betad@example.test")
+
+    tree = client.get("/api/v1/tools-catalog/tree", headers=def_h).json()["tools"]
+    draw_id = tree[0]["id"]
+    draw_descs = tree[0]["descriptions"]
+    assert [d["name"] for d in draw_descs] == EXPECTED_EIGHT_DESCRIPTIONS
+    desc_ids = [d["id"] for d in draw_descs]
+
+    # Add a second tool "Trim" with its own description for mismatch validation
+    trim_id = client.post("/api/v1/tools-catalog/tools", headers=def_h, json={"name": "Trim"}).json()["id"]
+    trim_desc_id = client.post("/api/v1/tools-catalog/descriptions", headers=def_h, json={"tool_id": trim_id, "name": "Trim punch"}).json()["id"]
+
+    # Add a new description under Draw -> must be immediately usable in grouping
+    new_draw_desc = client.post("/api/v1/tools-catalog/descriptions", headers=def_h, json={"tool_id": draw_id, "name": "Draw pad"})
+    assert new_draw_desc.status_code == 201
+    new_draw_desc_id = new_draw_desc.json()["id"]
+
+    # Count jobs & allocations BEFORE creating any group
+    jobs_before = client.get("/api/v1/jobs", headers=def_h).json()["total"]
+    m1 = client.get("/api/v1/machines", headers=def_h).json()[0]
+
+    # Validation checks
+    assert client.post("/api/v1/tools-catalog/groups", headers=def_h, json={
+        "job_order_no": "JO-PRE-1", "name": "BadDup", "catalog_tool_id": draw_id,
+        "catalog_item_description_ids": [desc_ids[0], desc_ids[0]],
+    }).status_code == 400
+    assert client.post("/api/v1/tools-catalog/groups", headers=def_h, json={
+        "job_order_no": "JO-PRE-1", "name": "NoTool",
+        "catalog_item_description_ids": [desc_ids[0]],
+    }).status_code == 400
+    assert client.post("/api/v1/tools-catalog/groups", headers=def_h, json={
+        "job_order_no": "JO-PRE-1", "name": "WrongTool", "catalog_tool_id": draw_id,
+        "catalog_item_description_ids": [desc_ids[0], trim_desc_id],
+    }).status_code == 400
+    # Cross-tenant isolation
+    assert client.post("/api/v1/tools-catalog/groups", headers=beta_h, json={
+        "job_order_no": "JO-PRE-1", "name": "Steal", "catalog_tool_id": draw_id,
+        "catalog_item_description_ids": [desc_ids[0]],
+    }).status_code == 404
+
+    # Create group A1 with 3 Draw descriptions + newly added "Draw pad" BEFORE any jobs exist for JO-PRE-1
+    created = client.post("/api/v1/tools-catalog/groups", headers=def_h, json={
+        "job_order_no": "JO-PRE-1",
+        "name": "A1",
+        "catalog_tool_id": draw_id,
+        "catalog_item_description_ids": [desc_ids[0], desc_ids[1], desc_ids[5], new_draw_desc_id],
+    })
+    assert created.status_code == 201, created.text
+    g = created.json()
+    gid = g["id"]
+    assert g["name"] == "A1"
+    assert g["catalog_tool_id"] == draw_id
+    assert g["catalog_tool_name"] == "Draw"
+    assert g["descriptions_count"] == 4
+    assert [d["name"] for d in g["item_descriptions"]] == ["Lower casting", "Upper casting", "Lower die with D2", "Draw pad"]
+    assert g["members_count"] == 0
+
+    # Group creation MUST NOT create jobs, assign machines, or schedule hours
+    assert client.get("/api/v1/jobs", headers=def_h).json()["total"] == jobs_before
+
+    # Schedule an actual job later and manually attach it to pre-created group A1
+    d_end = (date.today() + timedelta(days=10)).isoformat()
+    acc = client.post("/api/v1/capacity/checker/accept", headers=def_h, json={
+        "job_order": "JO-PRE-1", "required_hours": 15, "setup_hours": 0, "machine_id": m1["id"],
+        "delivery_deadline": d_end, "catalog_tool_id": draw_id, "catalog_item_description_id": desc_ids[0],
+        "group_id": gid, "confirm_late_delivery": True,
+    })
+    assert acc.status_code == 201, acc.text
+    jid = acc.json()["job_id"]
+    assert acc.json()["group_id"] == gid
+
+    # Updating catalog_item_description_ids MUST preserve existing job-level membership!
+    upd = client.patch(f"/api/v1/tools-catalog/groups/{gid}", headers=def_h, json={
+        "name": "A1-Draw",
+        "catalog_item_description_ids": [desc_ids[0], desc_ids[2]],
+    })
+    assert upd.status_code == 200, upd.text
+    uj = upd.json()
+    assert uj["name"] == "A1-Draw"
+    assert [d["name"] for d in uj["item_descriptions"]] == ["Lower casting", "Blank holder"]
+    assert uj["job_ids"] == [jid]
+    assert uj["members_count"] == 1
+
+    # Remove group -> underlying job AND catalog descriptions remain intact!
+    rm = client.delete(f"/api/v1/tools-catalog/groups/{gid}", headers=def_h)
+    assert rm.status_code == 200 and rm.json()["jobs_preserved"] is True
+    assert client.get(f"/api/v1/jobs/{jid}", headers=def_h).status_code == 200
+    after_tree = client.get("/api/v1/tools-catalog/tree", headers=def_h).json()["tools"]
+    draw_after = [d["name"] for d in next(t for t in after_tree if t["id"] == draw_id)["descriptions"]]
+    assert "Draw pad" in draw_after and len(draw_after) == 9
+
+
 def test_alembic_j02_migration_and_historical_jobs():
     backend_dir = Path(__file__).resolve().parents[1]
     py_exe = backend_dir / ".venv" / "Scripts" / "python.exe"
@@ -260,19 +356,33 @@ def test_alembic_j02_migration_and_historical_jobs():
                 def_cid = conn.execute(text("SELECT id FROM companies WHERE code='DEFAULT'")).scalar()
                 conn.execute(text("INSERT INTO tool_jobs (company_id, job_number, serial_number, tool_name, operation_type, required_minutes, completed_minutes, remaining_minutes, setup_minutes, is_overrun, overrun_minutes, priority, status, awaiting_resume, is_urgent, sync_revision, created_at, updated_at) VALUES (:c, 'HIST-J', '1', 'Legacy Die', 'VMC', 1800, 900, 900, 0, 0, 0, 'NORMAL', 'PAUSED', 0, 0, 1, datetime('now'), datetime('now'))"), {"c": def_cid})
 
-            r2 = subprocess.run([str(py_exe), "-m", "alembic", "upgrade", "head"], cwd=str(backend_dir), env=env, capture_output=True, text=True)
+            # Upgrade to j0f6a7b8c902 first and insert a historical job-based group
+            r2 = subprocess.run([str(py_exe), "-m", "alembic", "upgrade", "j0f6a7b8c902"], cwd=str(backend_dir), env=env, capture_output=True, text=True)
             assert r2.returncode == 0, f"{r2.stdout}\n{r2.stderr}"
+
+            with eng.begin() as conn:
+                def_cid = conn.execute(text("SELECT id FROM companies WHERE code='DEFAULT'")).scalar()
+                hist_jid = conn.execute(text("SELECT id FROM tool_jobs WHERE job_number='HIST-J'")).scalar()
+                conn.execute(text("INSERT INTO job_item_groups (company_id, job_order_no, normalized_job_order_no, name, normalized_name, created_at, updated_at) VALUES (:c, 'JO-HIST', 'jo-hist', 'LEGACY-G', 'legacy-g', datetime('now'), datetime('now'))"), {"c": def_cid})
+                hist_gid = conn.execute(text("SELECT id FROM job_item_groups WHERE name='LEGACY-G'")).scalar()
+                conn.execute(text("INSERT INTO job_item_group_members (company_id, group_id, job_id, created_at) VALUES (:c, :g, :j, datetime('now'))"), {"c": def_cid, "g": hist_gid, "j": hist_jid})
+
+            # Upgrade to head (k1a7b8c9d003) -> preserves historical group & job membership!
+            r3 = subprocess.run([str(py_exe), "-m", "alembic", "upgrade", "head"], cwd=str(backend_dir), env=env, capture_output=True, text=True)
+            assert r3.returncode == 0, f"{r3.stdout}\n{r3.stderr}"
 
             with eng.connect() as conn:
                 other_cid = conn.execute(text("SELECT id FROM companies WHERE code='OTHER'")).scalar()
                 descs = [r[0] for r in conn.execute(text("SELECT name FROM catalog_item_descriptions WHERE company_id=:c ORDER BY id"), {"c": def_cid}).fetchall()]
                 assert descs == EXPECTED_EIGHT_DESCRIPTIONS
                 assert conn.execute(text("SELECT COUNT(*) FROM catalog_tools WHERE company_id=:c"), {"c": other_cid}).scalar() == 0
-                assert conn.execute(text("SELECT COUNT(*) FROM job_item_groups")).scalar() == 0
+                assert conn.execute(text("SELECT catalog_tool_id FROM job_item_groups WHERE name='LEGACY-G'")).scalar() is None
+                assert conn.execute(text("SELECT COUNT(*) FROM job_item_group_members")).scalar() == 1
+                assert conn.execute(text("SELECT COUNT(*) FROM job_item_group_descriptions")).scalar() == 0
                 hist = conn.execute(text("SELECT completed_minutes, catalog_tool_id, catalog_item_description_id FROM tool_jobs WHERE job_number='HIST-J'")).fetchone()
                 assert hist == (900, None, None)
 
-            for args in (["upgrade", "head"], ["downgrade", "i9e5f6a7b801"], ["upgrade", "head"]):
+            for args in (["upgrade", "head"], ["downgrade", "j0f6a7b8c902"], ["upgrade", "head"]):
                 rx = subprocess.run([str(py_exe), "-m", "alembic", *args], cwd=str(backend_dir), env=env, capture_output=True, text=True)
                 assert rx.returncode == 0, f"{args}: {rx.stdout}\n{rx.stderr}"
         finally:

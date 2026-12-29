@@ -45,7 +45,7 @@ class CatalogItemDescription(Base, TimestampMixin):
 
 
 class JobItemGroup(Base, TimestampMixin):
-    """Organizational metadata grouping individual ToolJob records manually under a Job Order."""
+    """Organizational metadata grouping catalog item descriptions (and/or ToolJobs) manually under a Job Order."""
 
     __tablename__ = "job_item_groups"
     __table_args__ = (
@@ -59,16 +59,51 @@ class JobItemGroup(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    catalog_tool_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("catalog_tools.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     job_order_no: Mapped[str] = mapped_column(String(64), nullable=False)
     normalized_job_order_no: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     normalized_name: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
+    catalog_tool: Mapped[Optional["CatalogTool"]] = relationship(foreign_keys=[catalog_tool_id])
+    description_links: Mapped[List["JobItemGroupDescription"]] = relationship(
+        back_populates="group",
+        cascade="all, delete-orphan",
+        order_by="JobItemGroupDescription.id",
+    )
     members: Mapped[List["JobItemGroupMember"]] = relationship(
         back_populates="group",
         cascade="all, delete-orphan",
         order_by="JobItemGroupMember.id",
+    )
+
+
+class JobItemGroupDescription(Base):
+    """Join row linking a manual group definition to a CatalogItemDescription (can exist before any jobs)."""
+
+    __tablename__ = "job_item_group_descriptions"
+    __table_args__ = (
+        UniqueConstraint("group_id", "catalog_item_description_id", name="uq_job_item_group_description"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("job_item_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    catalog_item_description_id: Mapped[int] = mapped_column(
+        ForeignKey("catalog_item_descriptions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    group: Mapped["JobItemGroup"] = relationship(back_populates="description_links")
+    catalog_item_description: Mapped["CatalogItemDescription"] = relationship(
+        foreign_keys=[catalog_item_description_id]
     )
 
 

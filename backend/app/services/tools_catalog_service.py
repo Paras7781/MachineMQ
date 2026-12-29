@@ -160,6 +160,64 @@ def validate_group_job_ids(
     return raw_list
 
 
+def validate_group_catalog_selection(
+    db: Session,
+    *,
+    company_id: int,
+    catalog_tool_id: Optional[int],
+    catalog_item_description_ids: Iterable[int],
+) -> Tuple[Optional[int], List[int]]:
+    """Validate optional catalog tool and description IDs belong to company and match the selected tool."""
+    raw_ids = [int(x) for x in catalog_item_description_ids]
+    if len(raw_ids) != len(set(raw_ids)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Duplicate item descriptions cannot be added to the same group.",
+        )
+
+    tool: Optional[CatalogTool] = None
+    if catalog_tool_id is not None:
+        tool = db.scalar(
+            select(CatalogTool).where(
+                CatalogTool.id == catalog_tool_id,
+                CatalogTool.company_id == company_id,
+            )
+        )
+        if not tool:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Selected Tool was not found in your workspace.",
+            )
+
+    if not raw_ids:
+        return (tool.id if tool else None, [])
+
+    if tool is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Select a Tool before selecting Item Descriptions for a group.",
+        )
+
+    descs = db.scalars(
+        select(CatalogItemDescription).where(
+            CatalogItemDescription.id.in_(raw_ids),
+            CatalogItemDescription.company_id == company_id,
+        )
+    ).all()
+    if len(descs) != len(raw_ids):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="One or more selected Item Descriptions were not found in your workspace.",
+        )
+    if any(d.tool_id != tool.id for d in descs):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="One or more selected Item Descriptions do not belong to the selected Tool.",
+        )
+
+    return tool.id, raw_ids
+
+
 def validate_existing_group_for_company(
     db: Session,
     *,
