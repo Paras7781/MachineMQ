@@ -14,6 +14,8 @@ class JobCreate(BaseModel):
     customer_name: Optional[str] = None
     project_name: Optional[str] = None
     operation_type: str = "General machining"
+    catalog_tool_id: Optional[int] = None
+    catalog_item_description_id: Optional[int] = None
     required_hours: float = Field(..., gt=0)
     setup_hours: float = Field(0.0, ge=0)
     assigned_machine_id: Optional[int] = None
@@ -51,6 +53,8 @@ class JobUpdate(BaseModel):
     customer_name: Optional[str] = None
     project_name: Optional[str] = None
     operation_type: Optional[str] = None
+    catalog_tool_id: Optional[int] = None
+    catalog_item_description_id: Optional[int] = None
     required_hours: Optional[float] = Field(None, gt=0)
     setup_hours: Optional[float] = Field(None, ge=0)
     assigned_machine_id: Optional[int] = None
@@ -86,6 +90,10 @@ class JobOut(BaseModel):
     customer_name: Optional[str] = None
     project_name: Optional[str] = None
     operation_type: str
+    catalog_tool_id: Optional[int] = None
+    catalog_tool_name: Optional[str] = None
+    catalog_item_description_id: Optional[int] = None
+    catalog_item_description_name: Optional[str] = None
     required_hours: float
     completed_hours: float
     remaining_hours: float

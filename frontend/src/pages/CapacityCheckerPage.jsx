@@ -5,6 +5,8 @@ import { AlertTriangle, Calculator, CheckCircle2, Info, Sparkles } from "lucide-
 import { apiFetch } from "../services/api";
 import { StatusBadge } from "../components/ui/Badges";
 import { SearchableSelect } from "../components/ui/SearchableSelect";
+import { NestedClassificationSelect } from "../components/ui/NestedClassificationSelect";
+import { JobGroupingSection } from "../components/ui/JobGroupingSection";
 export function CapacityCheckerPage() {
     const queryClient = useQueryClient();
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -15,6 +17,9 @@ export function CapacityCheckerPage() {
     })();
     const [jobOrder, setJobOrder] = useState("");
     const [jobNumber, setJobNumber] = useState("");
+    const [catalogToolId, setCatalogToolId] = useState("");
+    const [catalogDescId, setCatalogDescId] = useState("");
+    const [selectedGroupId, setSelectedGroupId] = useState("");
     const [requiredHours, setRequiredHours] = useState(24);
     const [setupHours, setSetupHours] = useState(0.5);
     const [categoryId, setCategoryId] = useState("");
@@ -33,6 +38,61 @@ export function CapacityCheckerPage() {
     const { data: machines = [] } = useQuery({
         queryKey: ["machines", false],
         queryFn: () => apiFetch("/machines?include_inactive=false"),
+    });
+    const { data: toolsTree, isLoading: toolsLoading } = useQuery({
+        queryKey: ["tools-catalog-tree"],
+        queryFn: () => apiFetch("/tools-catalog/tree"),
+    });
+    const catalogTools = useMemo(() => (Array.isArray(toolsTree?.tools) ? toolsTree.tools : []), [toolsTree]);
+    const selectedTool = useMemo(() => catalogTools.find((t) => String(t.id) === String(catalogToolId)) || null, [catalogTools, catalogToolId]);
+    const availableDescriptions = useMemo(() => selectedTool?.descriptions || [], [selectedTool]);
+    const toolOptions = useMemo(() => catalogTools.map((t) => ({ value: String(t.id), label: t.name })), [catalogTools]);
+    const descriptionOptions = useMemo(() => availableDescriptions.map((d) => ({ value: String(d.id), label: d.name })), [availableDescriptions]);
+    useEffect(() => {
+        if (catalogToolId && !selectedTool && catalogTools.length > 0) {
+            setCatalogToolId("");
+            setCatalogDescId("");
+        }
+        else if (catalogDescId && !availableDescriptions.some((d) => String(d.id) === String(catalogDescId)) && availableDescriptions.length > 0) {
+            setCatalogDescId("");
+        }
+    }, [catalogTools, selectedTool, availableDescriptions, catalogToolId, catalogDescId]);
+    const addToolMut = useMutation({
+        mutationFn: (name) => apiFetch("/tools-catalog/tools", {
+            method: "POST",
+            body: JSON.stringify({ name }),
+        }),
+        onSuccess: (created) => {
+            queryClient.setQueryData(["tools-catalog-tree"], (prev) => {
+                const existing = Array.isArray(prev?.tools) ? prev.tools : [];
+                if (existing.some((t) => String(t.id) === String(created.id)))
+                    return prev;
+                return { tools: [...existing, { id: created.id, name: created.name, descriptions: [] }] };
+            });
+            queryClient.invalidateQueries({ queryKey: ["tools-catalog-tree"] });
+        },
+    });
+    const addDescMut = useMutation({
+        mutationFn: ({ tool_id, name }) => apiFetch("/tools-catalog/descriptions", {
+            method: "POST",
+            body: JSON.stringify({ tool_id: Number(tool_id), name }),
+        }),
+        onSuccess: (created) => {
+            queryClient.setQueryData(["tools-catalog-tree"], (prev) => {
+                const existing = Array.isArray(prev?.tools) ? prev.tools : [];
+                return {
+                    tools: existing.map((t) => String(t.id) !== String(created.tool_id)
+                        ? t
+                        : {
+                            ...t,
+                            descriptions: t.descriptions.some((d) => String(d.id) === String(created.id))
+                                ? t.descriptions
+                                : [...t.descriptions, { id: created.id, tool_id: created.tool_id, name: created.name }],
+                        }),
+                };
+            });
+            queryClient.invalidateQueries({ queryKey: ["tools-catalog-tree"] });
+        },
     });
     const categoryOptions = useMemo(() => [
         { value: "", label: "All Categories", sublabel: "Compare across all machine categories" },
@@ -115,6 +175,9 @@ export function CapacityCheckerPage() {
                 job_order: jobOrder.trim(),
                 tool_name: jobOrder.trim(),
                 operation_type: cand.category_name || "General machining",
+                catalog_tool_id: catalogToolId ? Number(catalogToolId) : null,
+                catalog_item_description_id: catalogDescId ? Number(catalogDescId) : null,
+                group_id: selectedGroupId ? Number(selectedGroupId) : null,
                 required_hours: Number(requiredHours),
                 setup_hours: Number(setupHours),
                 machine_id: cand.machine_id,
@@ -190,6 +253,16 @@ export function CapacityCheckerPage() {
             </select>
           </div>
         </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 text-xs sm:grid-cols-2 dark:border-slate-800">
+          <NestedClassificationSelect id="checker-tools-select" label="Tools" addLabel="Add New Tool" value={catalogToolId} onChange={(val) => {
+            setCatalogToolId(val);
+            setCatalogDescId("");
+        }} options={toolOptions} loading={toolsLoading} placeholder="Optional — select tool" emptyText="No tools configured yet" onAddNew={(name) => addToolMut.mutateAsync(name)} adding={addToolMut.isPending}/>
+          <NestedClassificationSelect id="checker-item-desc-select" label="Item Description" addLabel="Add New Item Description" value={catalogDescId} onChange={(val) => setCatalogDescId(val)} options={descriptionOptions} disabled={!catalogToolId} disabledHint="Select Tool first" loading={toolsLoading} placeholder="Optional — select item description" emptyText="No descriptions under selected tool" onAddNew={(name) => addDescMut.mutateAsync({ tool_id: catalogToolId, name })} adding={addDescMut.isPending}/>
+        </div>
+
+        <JobGroupingSection jobOrder={jobOrder} selectedGroupId={selectedGroupId} onSelectGroupId={setSelectedGroupId}/>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
           <div className="text-xs text-slate-500">
